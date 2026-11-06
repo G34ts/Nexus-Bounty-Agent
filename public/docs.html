@@ -464,11 +464,20 @@
         heights still left one agent twice the size of the rest.
       </p>
       <p class="docs-note">
+        Characters draw at an integer scale — the 57×82 sheet at 1×, the 16×32 sheets at
+        2×. A fractional factor with smoothing off makes the browser merge source rows,
+        and the sprite looks half rendered; the canvas backing store is also kept equal
+        to its CSS box, so a card that boots inside a hidden view cannot be stretched.
+      </p>
+      <p class="docs-note">
         Furina's sheet is baked from a 57×87 bead-pattern chart by
         <code>scripts/make-furina-sprite.py</code>: the script carries the recovered
         palette grid so the sheet regenerates from the repository alone, and derives the
         back view by painting over the face inside the head box (she sits facing the
-        monitor, so the camera sees the back of her head).
+        monitor, so the camera sees the back of her head). The chart is cropped to the
+        artwork's outline, so each 57×82 cell is padded by 2 transparent pixels — without
+        that margin the walk cycle's ±1px sway sliced a column off the hair on every
+        frame, which is what made the sprite look chopped in half.
       </p>
     </section>
 

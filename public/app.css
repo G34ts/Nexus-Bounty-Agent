@@ -1633,7 +1633,10 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
     linear-gradient(180deg, rgba(43, 91, 255, 0.10), rgba(6, 12, 26, 0.85)),
     repeating-linear-gradient(90deg, rgba(140, 168, 255, 0.07) 0 1px, transparent 1px 22px);
 }
-.crew-seat { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; }
+/* Seat boxes differ in height (Furina's cell is 61x86, the 16x32 sheets are shown
+   at 4x = 64x128), so park the content at the bottom: that keeps every name tag
+   on one baseline instead of letting the short sheet float its label upward. */
+.crew-seat { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 /* The sheet is 112x96 = 7 frames (16px) x 3 rows (32px). Background sizing shows
    exactly frame 0 of the down row: 4x scale, no cropping maths in JS. */
 .crew-desk {
@@ -1656,11 +1659,15 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
   width: 64px;
   height: 128px;
 }
-/* Furina's sheet is 57x82 frames, so everything scales from a different base */
+/* Furina's sheet is 7x3 cells of 61x86 (57x82 art plus a 2px pad so the walk
+   sway cannot clip the hair). Shown at 1x: the art is 57x82, so 1x keeps every
+   pixel square, where the old 1.33x65 box softened the edges. */
 .crew-desk[data-char='furina'] {
-  width: 76px;
-  height: 110px;
-  background-size: 532px 330px;
+  /* exactly one cell: a taller box would show the next row's sprite above it */
+  width: 61px;
+  height: 86px;
+  background-position: 0 0;
+  background-size: 427px 258px;
 }
 .crew-desk[data-char='furina'] { background-image: url('/office/characters/char_0.png'); }
 .crew-desk[data-char='zhuyuan'] { background-image: url('/office/characters/char_1.png'); }

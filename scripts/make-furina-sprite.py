@@ -10,7 +10,8 @@ This script carries that extracted grid as compact palette indices, so the
 sheet can be regenerated from the repository alone -- the source PNG is not
 redistributed. Output layout matches the rest of public/office/characters:
 
-    7 frames (42x64 each) x 3 rows  ->  294 x 192 px sheet
+    7 cells (61x86 each) x 3 rows  ->  427 x 258 px sheet
+    (57x82 art plus a 2px transparent pad, so the walk sway cannot clip it)
 
     cols 0-2  walk
     cols 3-4  typing (seated at a desk)
@@ -144,6 +145,15 @@ INDEX_CHARS = "0123456789abcdefghij"
 
 FRAME_W, FRAME_H = 57, 82
 SHEET_COLS, SHEET_ROWS = 7, 3
+
+# The bead chart is cropped to the artwork's bounding box, so the drawing's own
+# outline sits exactly on the frame border. Two consequences: the walk cycle's
+# +/-1px sway sliced a full column off the hair, and the sprite read as chopped
+# even when it was standing still. Pad every cell by PAD transparent pixels so
+# nothing the animator moves can hit the edge. Cells stay a fixed size, so the
+# sheet is still an exact 7x3 grid and the renderer needs no change.
+PAD = 2
+CELL_W, CELL_H = FRAME_W + PAD * 2, FRAME_H + PAD * 2
 
 
 def load_native():
@@ -300,7 +310,7 @@ def main():
     leg_cols = [x for y in range(hip, FRAME_H) for x in range(FRAME_W) if small[y][x] != empty]
     leg_cx = (min(leg_cols) + max(leg_cols)) // 2 if leg_cols else FRAME_W // 2
 
-    sheet = [[(0, 0, 0, 0)] * (FRAME_W * SHEET_COLS) for _ in range(FRAME_H * SHEET_ROWS)]
+    sheet = [[(0, 0, 0, 0)] * (CELL_W * SHEET_COLS) for _ in range(CELL_H * SHEET_ROWS)]
 
     # Walk cycle. Translating the whole figure rather than shearing the legs:
     # the earlier per-leg shift tore the silhouette and left stray fragments.
@@ -309,7 +319,10 @@ def main():
     back = to_back_view(small, FRAME_W, FRAME_H)
     for row_i in range(SHEET_ROWS):
         for col_i in range(SHEET_COLS):
-            ox, oy = col_i * FRAME_W, row_i * FRAME_H
+            # PAD is the safety margin, so the sway lands inside the cell instead
+            # of eating the outermost hair column.
+            ox = col_i * CELL_W + PAD
+            oy = row_i * CELL_H + PAD
             if col_i < 3:
                 dx, bob = walk[col_i]
             elif col_i < 5:
@@ -319,12 +332,12 @@ def main():
             # row 1 is the back view: she sits facing the monitor, so the desk
             # side that faces away from the camera shows the back of her head.
             body = back if row_i == 1 else small
-            blit(sheet, FRAME_W * SHEET_COLS, FRAME_H * SHEET_ROWS, body, FRAME_W, FRAME_H,
+            blit(sheet, CELL_W * SHEET_COLS, CELL_H * SHEET_ROWS, body, FRAME_W, FRAME_H,
                  ox=ox + dx, oy=oy + bob)
 
-    write_png(sheet, FRAME_W * SHEET_COLS, FRAME_H * SHEET_ROWS, OUT)
-    print(f'wrote {os.path.normpath(OUT)}  {FRAME_W * SHEET_COLS}x{FRAME_H * SHEET_ROWS}')
-    print(f'source {w}x{h} -> frame {FRAME_W}x{FRAME_H}, hip row {hip}, leg centre {leg_cx}')
+    write_png(sheet, CELL_W * SHEET_COLS, CELL_H * SHEET_ROWS, OUT)
+    print(f'wrote {os.path.normpath(OUT)}  {CELL_W * SHEET_COLS}x{CELL_H * SHEET_ROWS}')
+    print(f'source {w}x{h} -> cell {CELL_W}x{CELL_H} (art {FRAME_W}x{FRAME_H} + {PAD}px pad), hip row {hip}, leg centre {leg_cx}')
 
 
 def write_png(px, w, h, path):

@@ -132,8 +132,13 @@
             /* keep the frame-box fallback */
           }
 
-          const TARGET_H = 58;
-          const scale = TARGET_H / bodyH;
+          /* Draw on whole pixels. 58/82 = 0.707 was a fractional downscale, and
+             with imageSmoothingEnabled = false the browser drops and merges
+             source rows: that is the "half rendered", glitchy sprite. Rounding
+             to the nearest integer multiple means every source pixel becomes a
+             clean NxN block — 1x for the 57x82 sheet, 2x for the 16x32 ones. */
+          const TARGET_H = 64;
+          const scale = Math.max(1, Math.round(TARGET_H / bodyH));
 
           this.sheets.set(member.tool, {
             img,

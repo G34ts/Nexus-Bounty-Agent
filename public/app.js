@@ -540,6 +540,14 @@
            state without reaching into closure state. */
         window.__nexusOffice = scene;
         window.addEventListener('resize', () => state.office?.resize());
+        /* The card lives in a hidden view, so at boot the canvas is laid out at
+           0px and resize() falls back to 640. When the Agent view is opened
+           nothing fires and the browser stretches 640 internal pixels across a
+           653px box — a 1.02x resample that turns the sprite to mush. Watch the
+           box and keep the backing store equal to it. */
+        if (typeof ResizeObserver === 'function' && canvas.parentElement) {
+          new ResizeObserver(() => scene.resize()).observe(canvas.parentElement);
+        }
       } catch (err) {
         officeFallback(err && err.message ? err.message : 'office init failed');
         return;

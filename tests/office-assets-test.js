@@ -148,8 +148,29 @@ for (const sheet of SHEETS) {
 
 check('furina sheet carries the baked reference design', () => {
   const img = readPng(path.join(DIR, 'char_0.png'));
-  assert.equal(img.width, 399, `expected 399px wide, got ${img.width}`);
-  assert.equal(img.height, 246, `expected 246px tall, got ${img.height}`);
+  assert.equal(img.width, 427, `expected 427px wide, got ${img.width}`);
+  assert.equal(img.height, 258, `expected 258px tall, got ${img.height}`);
+});
+
+/* Cells are 61x86 = 57x82 art + a 2px pad. Without the pad the walk cycle's
+   +/-1px sway sliced the outermost hair column off every frame, which is what
+   made the sprite read as half rendered. */
+check('furina frames keep a transparent margin on all four sides', () => {
+  const img = readPng(path.join(DIR, 'char_0.png'));
+  const fw = img.width / FRAME_COLS;
+  const fh = img.height / FRAME_ROWS;
+  for (let row = 0; row < FRAME_ROWS; row += 1) {
+    for (let col = 0; col < FRAME_COLS; col += 1) {
+      for (let y = 0; y < fh; y += 1) {
+        for (let x = 0; x < fw; x += 1) {
+          const edge = x === 0 || y === 0 || x === fw - 1 || y === fh - 1;
+          if (!edge) continue;
+          const a = img.data[((row * fh + y) * img.width + (col * fw + x)) * 4 + 3];
+          assert.equal(a, 0, `frame ${row}x${col} has ink on its border at ${x},${y}`);
+        }
+      }
+    }
+  }
 });
 
 /* The card used to sit on "Loading sprites…" forever when the renderer script
@@ -157,6 +178,7 @@ check('furina sheet carries the baked reference design', () => {
    hint was hidden and nothing fell back to the strip. Keep those guards. */
 const APP = path.join(__dirname, '..', 'public', 'app.js');
 const INDEX = path.join(__dirname, '..', 'public', 'index.html');
+const RENDERER = path.join(__dirname, '..', 'public', 'office', 'office-renderer.js');
 
 check('app.js guards against a missing office renderer', () => {
   const src = fs.readFileSync(APP, 'utf8');
@@ -180,6 +202,19 @@ check('index.html canvas matches the renderer room height', () => {
   const canvas = html.match(/<canvas id="office-canvas"[^>]*width="(\d+)"[^>]*height="(\d+)"/);
   assert.ok(canvas, 'office canvas not found');
   assert.equal(canvas[2], '470', `canvas height ${canvas[2]} does not match the 470px room layout`);
+});
+
+/* Fractional scaling of pixel art with smoothing off makes the browser merge
+   source rows; that was the "half rendered" sprite. Keep the scale integral, and
+   keep the backing store tied to the CSS box (a hidden view boots at 0px wide). */
+check('renderer draws sprites at an integer scale', () => {
+  const src = fs.readFileSync(RENDERER, 'utf8');
+  assert.match(src, /Math\.round\(TARGET_H \/ bodyH\)/, 'sprite scale is not rounded to an integer');
+});
+
+check('canvas backing store follows its CSS box', () => {
+  const src = fs.readFileSync(APP, 'utf8');
+  assert.match(src, /new ResizeObserver\(\(\) => scene\.resize\(\)\)/, 'no ResizeObserver on the office canvas');
 });
 
 console.log(`\n  ${passed} passed, ${failed} failed`);
