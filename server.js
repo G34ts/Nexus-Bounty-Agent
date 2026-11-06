@@ -3210,10 +3210,86 @@ app.get('/api/burp/status', asyncRoute(async (req, res) => {
 app.get('/api/burp/tools', asyncRoute(async (req, res) => {
   try {
     const tools = await burpBridge.bridge().listTools({ refresh: req.query.refresh === '1' });
-    res.json({ ok: true, count: tools.length, tools });
+    res.json({ ok: true, count: tools.length, tools, capabilities: burpBridge.capabilities(tools) });
   } catch (err) {
     const code = err.code === 'NOT_CONFIGURED' ? 409 : 502;
     res.status(code).json({ ok: false, error: err.code || 'BURP_ERROR', detail: clean(err.message) });
+  }
+}));
+
+/* ---- Proxy -------------------------------------------------------------- */
+/* History is paginated inside Burp; counts are passed straight through so the
+   UI can page without inventing an offset scheme of its own. */
+app.get('/api/burp/proxy/history', asyncRoute(async (req, res) => {
+  const count = Math.min(Math.max(Number(req.query.count) || 50, 1), 200);
+  const offset = Math.max(Number(req.query.offset) || 0, 0);
+  const regex = typeof req.query.regex === 'string' ? req.query.regex.slice(0, 200) : '';
+  const tool = regex ? burpBridge.TOOLS.proxy.historyRegex : burpBridge.TOOLS.proxy.history;
+  try {
+    const args = regex ? { regex, count, offset } : { count, offset };
+    const result = await burpBridge.bridge().callTool(tool, args);
+    res.json({ ok: true, tool, count, offset, regex: regex || null, entries: burpBridge.parseHistory(result), raw: result });
+  } catch (err) {
+    res.status(err.code === 'NOT_CONFIGURED' ? 409 : 502)
+      .json({ ok: false, error: err.code || 'BURP_ERROR', detail: clean(err.message) });
+  }
+}));
+
+app.post('/api/burp/proxy/intercept', asyncRoute(async (req, res) => {
+  const intercepting = req.body?.intercepting;
+  if (typeof intercepting !== 'boolean') {
+    return res.status(400).json({ ok: false, error: 'BAD_REQUEST', detail: 'body needs { intercepting: true|false }' });
+  }
+  try {
+    const result = await burpBridge.bridge().callTool(burpBridge.TOOLS.proxy.intercept, { intercepting });
+    store.audit('burp.intercept', { intercepting });
+    res.json({ ok: true, intercepting, result });
+  } catch (err) {
+    res.status(err.code === 'NOT_CONFIGURED' ? 409 : 502)
+      .json({ ok: false, error: err.code || 'BURP_ERROR', detail: clean(err.message) });
+  }
+}));
+
+/* ---- Repeater ----------------------------------------------------------- */
+/* The raw-request shape Burp expects: request line, headers, blank line, body.
+   Callers pass it verbatim; this route does not rewrite bytes. */
+app.post('/api/burp/repeater', asyncRoute(async (req, res) => {
+  const { content, targetHostname, targetPort, usesHttps, tabName, http2 } = req.body || {};
+  if (typeof content !== 'string' || !content.trim()) {
+    return res.status(400).json({ ok: false, error: 'BAD_REQUEST', detail: 'body needs { content: "<raw HTTP request>" }' });
+  }
+  if (!targetHostname || !targetPort) {
+    return res.status(400).json({ ok: false, error: 'BAD_REQUEST', detail: 'targetHostname and targetPort are required' });
+  }
+  const tool = http2 ? burpBridge.TOOLS.repeater.http2 : burpBridge.TOOLS.repeater.http1;
+  try {
+    const args = { content, targetHostname, targetPort: Number(targetPort), usesHttps: Boolean(usesHttps), tabName: tabName || null };
+    const result = await burpBridge.bridge().callTool(tool, args);
+    store.audit('burp.repeater', { host: targetHostname, port: Number(targetPort), tab: tabName || null });
+    res.json({ ok: true, tool, tab: tabName || null, result });
+  } catch (err) {
+    res.status(err.code === 'NOT_CONFIGURED' ? 409 : 502)
+      .json({ ok: false, error: err.code || 'BURP_ERROR', detail: clean(err.message) });
+  }
+}));
+
+/* ---- Intruder ----------------------------------------------------------- */
+app.post('/api/burp/intruder', asyncRoute(async (req, res) => {
+  const { content, targetHostname, targetPort, usesHttps, tabName } = req.body || {};
+  if (typeof content !== 'string' || !content.trim()) {
+    return res.status(400).json({ ok: false, error: 'BAD_REQUEST', detail: 'body needs { content: "<raw HTTP request>" }' });
+  }
+  if (!targetHostname || !targetPort) {
+    return res.status(400).json({ ok: false, error: 'BAD_REQUEST', detail: 'targetHostname and targetPort are required' });
+  }
+  try {
+    const args = { content, targetHostname, targetPort: Number(targetPort), usesHttps: Boolean(usesHttps), tabName: tabName || null };
+    const result = await burpBridge.bridge().callTool(burpBridge.TOOLS.intruder.send, args);
+    store.audit('burp.intruder', { host: targetHostname, port: Number(targetPort) });
+    res.json({ ok: true, tool: burpBridge.TOOLS.intruder.send, result });
+  } catch (err) {
+    res.status(err.code === 'NOT_CONFIGURED' ? 409 : 502)
+      .json({ ok: false, error: err.code || 'BURP_ERROR', detail: clean(err.message) });
   }
 }));
 

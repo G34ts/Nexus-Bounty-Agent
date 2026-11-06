@@ -1572,6 +1572,52 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
 .family-row[data-state='hit'] .fr-hits { color: var(--ok); }
 .family-row[data-state='hit'] .fr-bar i { background: var(--ok); }
 
+/* ------------------------------------------------------- live office mode */
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.seg-btn {
+  appearance: none;
+  border: 0;
+  padding: 4px 10px;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 160ms var(--ease), color 160ms var(--ease);
+}
+.seg-btn + .seg-btn { border-left: 1px solid var(--line-2); }
+.seg-btn:hover { color: var(--ink); }
+.seg-btn[aria-pressed='true'] { background: rgba(255, 122, 0, 0.16); color: #ffc48a; }
+
+.crew-live { position: relative; }
+.crew-live[hidden] { display: none; }
+#office-canvas {
+  display: block;
+  width: 100%;
+  height: 280px;
+  border-radius: 12px;
+  border: 1px solid rgba(140, 168, 255, 0.16);
+  background: #070b19;
+  image-rendering: pixelated;
+}
+.office-hint {
+  position: absolute;
+  inset: auto 0 12px 0;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.office-hint[hidden] { display: none; }
+
 /* ------------------------------------------------------------ pixel office */
 .crew-card { grid-column: 1 / -1; }
 .crew-body { padding: 16px 18px 18px; }
@@ -1587,13 +1633,28 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
     repeating-linear-gradient(90deg, rgba(140, 168, 255, 0.07) 0 1px, transparent 1px 22px);
 }
 .crew-seat { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; }
-.crew-desk { position: relative; display: flex; align-items: flex-end; justify-content: center; height: 96px; }
+/* The sheet is 112x96 (7 frames x 3 rows). The box is exactly one 16x32 frame
+   at 4x, so only the down-facing idle frame shows: the sheet is drawn at 4x and
+   clipped by the box, which needs no per-frame image slicing. */
+.crew-desk {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 128px;
+  overflow: hidden;
+}
 .crew-sprite {
-  width: 96px;
-  height: 96px;
+  width: 448px;
+  height: 384px;
+  max-width: none;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
-  transform: translateY(2px);
+  /* the box is one frame (64x128); showing frame 0 of row 0 means aligning the
+     4x sheet's top-left corner with the box's top-left corner */
+  place-self: start start;
+  object-fit: none;
+  object-position: left top;
   filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.45));
   transition: filter 200ms var(--ease), opacity 200ms var(--ease);
 }
@@ -1623,6 +1684,43 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
 .crew-seat[data-state='failed'] .crew-sprite { opacity: 1; filter: drop-shadow(0 0 12px rgba(255, 107, 129, 0.45)); }
 .crew-seat[data-state='failed'] .crew-tag span { color: var(--danger); }
 .crew-note { margin: 12px 2px 0; font-size: 12px; line-height: 1.6; color: var(--ink-3); max-width: 90ch; }
+
+/* -------------------------------------------------------- burp features */
+.burp-feature { grid-column: span 1; }
+.burp-row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+.burp-row .input { flex: 1 1 140px; min-width: 0; }
+.input--num { flex: 0 0 78px !important; }
+.burp-raw {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  min-height: 150px;
+  resize: vertical;
+  white-space: pre;
+  overflow-x: auto;
+}
+.burp-history { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow: auto; }
+.burp-entry {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) 42px 62px;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.burp-entry:hover { border-color: rgba(255, 122, 0, 0.4); background: rgba(255, 122, 0, 0.06); }
+.be-method { color: #ffc48a; font-weight: 700; }
+.be-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.be-status { color: var(--ok); text-align: right; }
+.be-mime { color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ----------------------------------------------------------- rag recall */
 .rag-card { grid-column: 1 / -1; }

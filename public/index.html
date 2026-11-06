@@ -448,22 +448,46 @@
           </div>
         </section>
 
-        <section class="card burp-call-card" aria-labelledby="burp-call-title">
+        <section class="card burp-feature" aria-labelledby="burp-proxy-title">
           <div class="card-head">
-            <h2 id="burp-call-title">Call a tool</h2>
-            <span class="status status--faint" id="burp-call-state">idle</span>
+            <h2 id="burp-proxy-title">Proxy</h2>
+            <span class="badge neutral" id="burp-proxy-badge">—</span>
+            <span class="spacer"></span>
+            <button class="btn ghost sm" id="btn-burp-intercept" type="button">Intercept off</button>
+            <button class="btn ghost sm" id="btn-burp-history" type="button">Pull history</button>
           </div>
           <div class="card-body">
-            <label class="field">
-              <span>Tool</span>
-              <input class="input" id="burp-tool-name" type="text" placeholder="burp_get_sitemap" autocomplete="off" />
-            </label>
-            <label class="field">
-              <span>Arguments (JSON)</span>
-              <textarea class="input" id="burp-args" rows="4" spellcheck="false">{}</textarea>
-            </label>
-            <button class="btn primary" id="btn-burp-call" type="button">Run</button>
-            <pre class="burp-result" id="burp-result" hidden></pre>
+            <div class="burp-row">
+              <input class="input" id="burp-history-regex" type="text" placeholder="filter regex (optional), e.g. login" autocomplete="off" />
+              <input class="input input--num" id="burp-history-count" type="number" min="1" max="200" value="50" />
+            </div>
+            <div class="burp-history" id="burp-history">
+              <div class="empty"><span>Connect, then pull the proxy history.</span></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card burp-feature" aria-labelledby="burp-repeater-title">
+          <div class="card-head">
+            <h2 id="burp-repeater-title">Repeater</h2>
+            <span class="badge neutral" id="burp-repeater-badge">—</span>
+          </div>
+          <div class="card-body">
+            <div class="burp-row">
+              <input class="input" id="burp-target-host" type="text" placeholder="target host" autocomplete="off" />
+              <input class="input input--num" id="burp-target-port" type="number" min="1" max="65535" value="80" />
+              <label class="checkline checkline--compact"><input type="checkbox" id="burp-target-tls" class="checkbox-sm" /> TLS</label>
+            </div>
+            <textarea class="input burp-raw" id="burp-request" rows="8" spellcheck="false" placeholder="GET / HTTP/1.1&#10;Host: target&#10;&#10;">GET / HTTP/1.1
+Host: target
+
+</textarea>
+            <div class="burp-row">
+              <input class="input" id="burp-tab-name" type="text" placeholder="tab name (optional)" autocomplete="off" />
+              <button class="btn primary sm" id="btn-burp-repeater" type="button">Send to Repeater</button>
+              <button class="btn ghost sm" id="btn-burp-intruder" type="button">Send to Intruder</button>
+            </div>
+            <pre class="burp-result" id="burp-send-result" hidden></pre>
           </div>
         </section>
       </div>
@@ -515,14 +539,23 @@
             <h2 id="crew-title">Pixel office</h2>
             <span class="badge neutral" id="crew-badge">5 crew</span>
             <span class="spacer"></span>
+            <div class="seg" role="group" aria-label="Office mode">
+              <button class="seg-btn" type="button" data-office-mode="strip" aria-pressed="false">Strip</button>
+              <button class="seg-btn" type="button" data-office-mode="live" aria-pressed="true">Live office</button>
+            </div>
             <span class="status status--faint" id="crew-state">no active scan</span>
           </div>
           <div class="card-body crew-body">
-            <div class="crew-floor" id="crew-office" aria-label="Tool agents"></div>
+            <div class="crew-live" id="crew-live">
+              <canvas id="office-canvas" width="900" height="260" aria-label="Live pixel office"></canvas>
+              <div class="office-hint" id="office-hint">Loading sprites…</div>
+            </div>
+            <div class="crew-floor" id="crew-office" aria-label="Tool agents" hidden></div>
             <p class="crew-note">
-              One character per binary: idle while their stage waits, typing while it runs,
-              settled when it finishes. Same stage events as the progress rows above, so the
-              office never disagrees with the pipeline.
+              One character per binary. The live office draws the same stage events as the
+              progress rows with the upstream 16x32 sprite format, so a stage that runs is a
+              character typing and a finished stage is one reading. Strip mode is the flat
+              fallback for narrow windows.
             </p>
           </div>
         </section>
@@ -901,7 +934,8 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="/app.js" defer></script>
+<script src="/office/office-renderer.js" defer></script>
+  <script src="/app.js" defer></script>
 
   <div class="modal" id="report-modal" hidden>
     <div class="modal-back" data-close="1"></div>
