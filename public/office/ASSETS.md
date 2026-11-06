@@ -6,24 +6,25 @@ permissively licensed source, so the provenance is auditable.
 ## Characters — generated
 
 `characters/char_0.png` … `char_4.png` are produced by
-`scripts/make-office-sprites.py`. They are original designs built from
+`scripts/make-uma-sprites.py`. They are original designs built from
 primitives (palette + silhouette): no ripped game art, no traced assets.
 
-The five are named after the operator's roster choice, but each sprite is an
-original pixel construction — pale-blue hair with a naval top hat for Furina,
-navy bob with a police cap for Zhu Yuan, silver twin-tails with a violet tiara
-for Iuno, black ponytail with a red streak for Kitasan Black, silver shorthair
-with a teal headband for Firefly.
+The five follow the operator's roster choice — Oguri Cap, Air Groove, Maruzensky,
+Daiwa Scarlet and Agnes Tachyon — drawn as original chibi pixel sprites in one
+shared style: oversized head, horse ears, uniform, single-pixel outline, flat cel
+shading. Palette, hair silhouette and accessories are per character.
 
-Layout matches Pixel Agents' loader exactly (`core/src/assets/pngDecoder.ts`):
+Cell layout (the renderer indexes it directly):
 
-    112 × 96 px = 7 frames (16 px wide) × 3 direction rows (32 px tall)
-    rows: 0 = down, 1 = up, 2 = right   (left is the mirrored right row)
-    cols: 0-2 walk, 3-4 typing (seated), 5-6 reading
+    44 x 60 px cells = 40 x 56 art + a 2px transparent pad
+    7 columns x 3 rows -> 308 x 180 px sheet
+    rows: 0 = down, 1 = up, 2 = side   (left is the mirrored side row)
+    cols: 0-2 walk, 3-4 typing (seated), 5-6 idle
 
 Regenerate with:
 
-    python scripts/make-office-sprites.py
+    python scripts/make-uma-sprites.py            # the five sheets
+    python scripts/make-uma-sprites.py --sheet    # + contact sheet in logs/
 
 ## Furniture, floors, walls — copied
 

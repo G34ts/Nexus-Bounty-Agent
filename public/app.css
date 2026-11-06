@@ -1639,41 +1639,26 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
 .crew-seat { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 /* The sheet is 112x96 = 7 frames (16px) x 3 rows (32px). Background sizing shows
    exactly frame 0 of the down row: 4x scale, no cropping maths in JS. */
+/* Frame 0 of row 0, cropped by the box: the sheet is sized so one cell is
+   exactly the box, which is the only reliable way to show a single frame of a
+   multi-frame sheet without JS. Every sheet is a 44x60 cell (40x56 art + 2px
+   pad) shown at 2x, so the whole roster shares one geometry. */
 .crew-desk {
+  width: 88px;
+  height: 120px;
   background-repeat: no-repeat;
-  /* Frame 0 of row 0 at an integer scale, then cropped by the box: the sheet is
-     sized so one frame is exactly the box, which is the only reliable way to
-     show a single frame of a multi-frame sheet without JS. */
-  background-size: 448px 384px;
+  background-size: 616px 360px;
   background-position: 0 0;
   image-rendering: pixelated;
   filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.45));
   transition: filter 200ms var(--ease), opacity 200ms var(--ease);
   align-self: end;
 }
-/* 16x32 frames at 4x */
-.crew-desk[data-char='zhuyuan'],
-.crew-desk[data-char='iuno'],
-.crew-desk[data-char='kitasan'],
-.crew-desk[data-char='firefly'] {
-  width: 64px;
-  height: 128px;
-}
-/* Furina's sheet is 7x3 cells of 61x86 (57x82 art plus a 2px pad so the walk
-   sway cannot clip the hair). Shown at 1x: the art is 57x82, so 1x keeps every
-   pixel square, where the old 1.33x65 box softened the edges. */
-.crew-desk[data-char='furina'] {
-  /* exactly one cell: a taller box would show the next row's sprite above it */
-  width: 61px;
-  height: 86px;
-  background-position: 0 0;
-  background-size: 427px 258px;
-}
-.crew-desk[data-char='furina'] { background-image: url('/office/characters/char_0.png'); }
-.crew-desk[data-char='zhuyuan'] { background-image: url('/office/characters/char_1.png'); }
-.crew-desk[data-char='iuno'] { background-image: url('/office/characters/char_2.png'); }
-.crew-desk[data-char='kitasan'] { background-image: url('/office/characters/char_3.png'); }
-.crew-desk[data-char='firefly'] { background-image: url('/office/characters/char_4.png'); }
+.crew-desk[data-char='oguri'] { background-image: url('/office/characters/char_0.png'); }
+.crew-desk[data-char='groove'] { background-image: url('/office/characters/char_1.png'); }
+.crew-desk[data-char='maru'] { background-image: url('/office/characters/char_2.png'); }
+.crew-desk[data-char='scarlet'] { background-image: url('/office/characters/char_3.png'); }
+.crew-desk[data-char='tachyon'] { background-image: url('/office/characters/char_4.png'); }
 .crew-tag { display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 0; }
 .crew-tag b { font-size: 11.5px; color: var(--ink); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .crew-tag span { font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); }

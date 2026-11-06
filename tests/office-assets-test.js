@@ -146,30 +146,54 @@ for (const sheet of SHEETS) {
   });
 }
 
-check('furina sheet carries the baked reference design', () => {
-  const img = readPng(path.join(DIR, 'char_0.png'));
-  assert.equal(img.width, 427, `expected 427px wide, got ${img.width}`);
-  assert.equal(img.height, 258, `expected 258px tall, got ${img.height}`);
+check('every sheet is the same 308x180 seven-by-three layout', () => {
+  for (const sheet of SHEETS) {
+    const img = readPng(sheet.file);
+    assert.equal(img.width, 308, `${sheet.name} is ${img.width}px wide`);
+    assert.equal(img.height, 180, `${sheet.name} is ${img.height}px tall`);
+  }
 });
 
-/* Cells are 61x86 = 57x82 art + a 2px pad. Without the pad the walk cycle's
-   +/-1px sway sliced the outermost hair column off every frame, which is what
-   made the sprite read as half rendered. */
-check('furina frames keep a transparent margin on all four sides', () => {
-  const img = readPng(path.join(DIR, 'char_0.png'));
-  const fw = img.width / FRAME_COLS;
-  const fh = img.height / FRAME_ROWS;
-  for (let row = 0; row < FRAME_ROWS; row += 1) {
-    for (let col = 0; col < FRAME_COLS; col += 1) {
-      for (let y = 0; y < fh; y += 1) {
-        for (let x = 0; x < fw; x += 1) {
-          const edge = x === 0 || y === 0 || x === fw - 1 || y === fh - 1;
-          if (!edge) continue;
-          const a = img.data[((row * fh + y) * img.width + (col * fw + x)) * 4 + 3];
-          assert.equal(a, 0, `frame ${row}x${col} has ink on its border at ${x},${y}`);
+/* Cells are 44x60 = 40x56 art + a 2px pad, so the walk sway can never clip the
+   silhouette and the outline never touches a cell edge. */
+check('no frame has ink on its cell border', () => {
+  for (const sheet of SHEETS) {
+    const img = readPng(sheet.file);
+    const fw = img.width / FRAME_COLS;
+    const fh = img.height / FRAME_ROWS;
+    for (let row = 0; row < FRAME_ROWS; row += 1) {
+      for (let col = 0; col < FRAME_COLS; col += 1) {
+        for (let y = 0; y < fh; y += 1) {
+          for (let x = 0; x < fw; x += 1) {
+            if (x !== 0 && y !== 0 && x !== fw - 1 && y !== fh - 1) continue;
+            const a = img.data[((row * fh + y) * img.width + (col * fw + x)) * 4 + 3];
+            assert.equal(a, 0, `${sheet.name} frame ${row}x${col} touches its border`);
+          }
         }
       }
     }
+  }
+});
+
+check('the walk columns actually differ', () => {
+  for (const sheet of SHEETS) {
+    const img = readPng(sheet.file);
+    const fw = img.width / FRAME_COLS;
+    const fh = img.height / FRAME_ROWS;
+    const sig = (col) => {
+      let h = 0;
+      for (let y = 0; y < fh; y += 1) {
+        for (let x = 0; x < fw; x += 1) {
+          const i = ((y) * img.width + (col * fw + x)) * 4 + 3;
+          h = (h * 31 + (img.data[i] > 8 ? img.data[i - 3] + 1 : 0)) % 1000003;
+        }
+      }
+      return h;
+    };
+    const a = sig(0);
+    const b = sig(1);
+    const c = sig(2);
+    assert.ok(a !== b || b !== c, `${sheet.name} walk frames are identical`);
   }
 });
 

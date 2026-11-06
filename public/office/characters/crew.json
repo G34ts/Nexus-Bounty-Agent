@@ -2,36 +2,36 @@
   {
     "index": 0,
     "file": "char_0.png",
-    "id": "furina",
-    "name": "Furina",
+    "id": "oguri",
+    "name": "Oguri Cap",
     "tool": "subfinder"
   },
   {
     "index": 1,
     "file": "char_1.png",
-    "id": "zhuyuan",
-    "name": "Zhu Yuan",
+    "id": "groove",
+    "name": "Air Groove",
     "tool": "dnsx"
   },
   {
     "index": 2,
     "file": "char_2.png",
-    "id": "iuno",
-    "name": "Iuno",
+    "id": "maru",
+    "name": "Maruzensky",
     "tool": "httpx"
   },
   {
     "index": 3,
     "file": "char_3.png",
-    "id": "kitasan",
-    "name": "Kitasan Black",
+    "id": "scarlet",
+    "name": "Daiwa Scarlet",
     "tool": "katana"
   },
   {
     "index": 4,
     "file": "char_4.png",
-    "id": "firefly",
-    "name": "Firefly",
+    "id": "tachyon",
+    "name": "Agnes Tachyon",
     "tool": "nuclei"
   }
 ]
