@@ -1,0 +1,34 @@
+{
+  "_comment": "Burp MCP bridge config. Consumed by lib/burp.js (BURP_MCP_URL / BURP_MCP_CMD override it). The mcp block is the client-side shape Burp's MCP Server extension documents, so a plain MCP client can use this file unchanged.",
+  "url": "http://127.0.0.1:9876/sse",
+  "mcpServers": {
+    "burp": {
+      "type": "sse",
+      "url": "http://127.0.0.1:9876/sse"
+    }
+  },
+  "features": {
+    "proxy": {
+      "label": "Proxy",
+      "tools": {
+        "history": "get_proxy_http_history",
+        "historyRegex": "get_proxy_http_history_regex",
+        "websocketHistory": "get_proxy_websocket_history",
+        "intercept": "set_proxy_intercept_state"
+      }
+    },
+    "repeater": {
+      "label": "Repeater",
+      "tools": {
+        "http1": "create_repeater_tab",
+        "http2": "create_repeater_tab_http2"
+      }
+    },
+    "intruder": {
+      "label": "Intruder",
+      "tools": {
+        "send": "send_to_intruder"
+      }
+    }
+  }
+}

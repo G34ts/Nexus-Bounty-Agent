@@ -471,6 +471,8 @@
           <div class="card-head">
             <h2 id="burp-repeater-title">Repeater</h2>
             <span class="badge neutral" id="burp-repeater-badge">—</span>
+            <span class="spacer"></span>
+            <button class="btn ghost sm" id="btn-burp-load-request" type="button">Use Proxy row</button>
           </div>
           <div class="card-body">
             <div class="burp-row">
@@ -485,9 +487,38 @@ Host: target
             <div class="burp-row">
               <input class="input" id="burp-tab-name" type="text" placeholder="tab name (optional)" autocomplete="off" />
               <button class="btn primary sm" id="btn-burp-repeater" type="button">Send to Repeater</button>
-              <button class="btn ghost sm" id="btn-burp-intruder" type="button">Send to Intruder</button>
             </div>
             <pre class="burp-result" id="burp-send-result" hidden></pre>
+          </div>
+        </section>
+
+        <section class="card burp-feature burp-intruder" aria-labelledby="burp-intruder-title">
+          <div class="card-head">
+            <h2 id="burp-intruder-title">Intruder</h2>
+            <span class="badge neutral" id="burp-intruder-badge">—</span>
+            <span class="spacer"></span>
+            <button class="btn ghost sm" id="btn-burp-mark" type="button">Mark position</button>
+          </div>
+          <div class="card-body">
+            <p class="agent-copy" style="margin:0 0 10px">
+              Wrap the value to fuzz in <code>§payload§</code> markers — Burp treats each
+              marker as an insertion point. The request is handed to Intruder as-is; the
+              attack itself runs in Burp where the payload set and threads live.
+            </p>
+            <div class="burp-row">
+              <input class="input" id="burp-intruder-host" type="text" placeholder="target host" autocomplete="off" />
+              <input class="input input--num" id="burp-intruder-port" type="number" min="1" max="65535" value="80" />
+              <label class="checkline checkline--compact"><input type="checkbox" id="burp-intruder-tls" class="checkbox-sm" /> TLS</label>
+            </div>
+            <textarea class="input burp-raw" id="burp-intruder-request" rows="7" spellcheck="false" placeholder="POST /login.php HTTP/1.1&#10;Host: target&#10;&#10;username=§admin§&password=password">POST /login.php HTTP/1.1
+Host: target
+
+username=§admin§&password=password</textarea>
+            <div class="burp-row">
+              <input class="input" id="burp-intruder-tab" type="text" placeholder="intruder tab name (optional)" autocomplete="off" />
+              <button class="btn primary sm" id="btn-burp-intruder" type="button">Send to Intruder</button>
+            </div>
+            <pre class="burp-result" id="burp-intruder-result" hidden></pre>
           </div>
         </section>
       </div>

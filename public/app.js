@@ -496,7 +496,7 @@
     if (!state.office) {
       const canvas = $('office-canvas');
       if (!canvas) return;
-      state.office = new window.NexusOffice.OfficeRenderer(canvas, CREW);
+      state.office = new window.NexusOffice.OfficeScene(canvas, CREW);
       const ok = await state.office.load();
       if (!ok) {
         if ($('office-hint')) $('office-hint').textContent = `Sprite load failed: ${state.office.error} — showing strip`;
@@ -505,6 +505,9 @@
       }
       if ($('office-hint')) $('office-hint').hidden = true;
       state.office.start();
+      /* Handle for the smoke test: lets the harness read positions and stage
+         state without reaching into closure state. */
+      window.__nexusOffice = state.office;
       window.addEventListener('resize', () => state.office?.resize());
     }
     state.office.resize();
@@ -514,22 +517,26 @@
     }
   }
 
+  /**
+   * Strip mode: one frame per character, cropped with background-position rather
+   * than an <img>. A 112x96 sheet in a 64x128 box with object-fit renders the
+   * whole sheet scaled down (that was the 3x3 grid of duplicates); background
+   * sizing is the only reliable way to show exactly frame 0 of row 0.
+   */
   function ensureCrew() {
     const host = $('crew-office');
     if (!host || host.dataset.built === '1') return host;
     host.replaceChildren();
     for (const member of CREW) {
       host.append(h('div', { class: 'crew-seat', dataset: { crew: member.id, state: 'pending' } },
-        h('div', { class: 'crew-desk' },
-          h('img', {
-            class: 'crew-sprite',
-            src: `/office/characters/${member.sheet}`,
-            alt: `${member.name} — ${member.tool}`,
-            width: 32,
-            height: 64,
-            loading: 'lazy',
-          })
-        ),
+        h('div', {
+          class: 'crew-desk',
+          role: 'img',
+          'aria-label': `${member.name} — ${member.tool}`,
+          /* data attribute, not an inline style: the page's CSP blocks inline
+             style attributes (style-src 'self'), which silently killed the sprite */
+          dataset: { char: member.id },
+        }),
         h('div', { class: 'crew-tag' },
           h('b', { text: member.name }),
           h('span', { text: member.tool })
@@ -795,16 +802,47 @@
           class: 'burp-tool',
           type: 'button',
           title: tool.description || tool.name,
-          onclick: () => {
-            $('burp-tool-name').value = tool.name;
-            $('burp-args').value = '{}';
-            $('burp-tool-name').focus();
-          },
+          onclick: () => toast(tool.name),
         }, h('b', { text: tool.name }), h('span', { text: tool.description || '' })));
       }
     } catch (err) {
-      if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Tool list failed: ${err.message}` })));
+      /* Not connected yet: show the contract from config/burp.json instead of an
+         error, so the three features and their tool names are visible offline. */
+      await renderBurpContract(String(err.message));
     }
+  }
+
+  /**
+   * Renders the feature -> tool map shipped in config/burp.json. This is the same
+   * contract lib/burp.js uses, so what the page shows offline is what the code
+   * will call once Burp answers.
+   */
+  async function renderBurpContract(reason) {
+    const host = $('burp-tool-list');
+    if (!host) return;
+    let cfg = null;
+    try {
+      const res = await fetch('/api/burp/config');
+      cfg = await res.json();
+    } catch (_) { cfg = null; }
+    const features = cfg?.features;
+    if (!features) {
+      host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Tool list unavailable: ${reason}` })));
+      return;
+    }
+    host.replaceChildren();
+    const intro = h('p', { class: 'burp-contract-note' });
+    intro.textContent = `Offline contract from ${cfg.source || 'config/burp.json'} — Burp is not answering yet.`;
+    host.append(intro);
+    for (const [key, feature] of Object.entries(features)) {
+      const group = h('div', { class: 'burp-contract-group' });
+      group.append(h('div', { class: 'bcg-head' }, h('b', { text: feature.label || key }), h('span', { text: feature.tools ? `${Object.keys(feature.tools).length} tool(s)` : '' })));
+      for (const [role, tool] of Object.entries(feature.tools || {})) {
+        group.append(h('div', { class: 'bcg-row' }, h('span', { text: role }), h('code', { text: tool })));
+      }
+      host.append(group);
+    }
+    if ($('burp-tool-count')) $('burp-tool-count').textContent = String(Object.values(features).reduce((n, f) => n + Object.keys(f.tools || {}).length, 0));
   }
 
   /* ---- Proxy: history + intercept ------------------------------------- */
@@ -881,35 +919,72 @@
 
   /* ---- Repeater + Intruder -------------------------------------------- */
   async function burpSend(kind) {
-    const out = $('burp-send-result');
-    const content = $('burp-request').value;
-    const targetHostname = $('burp-target-host').value.trim();
-    const targetPort = Number($('burp-target-port').value) || 0;
+    const isIntruder = kind === 'intruder';
+    const out = $(isIntruder ? 'burp-intruder-result' : 'burp-send-result');
+    const content = $(isIntruder ? 'burp-intruder-request' : 'burp-request').value;
+    const targetHostname = $(isIntruder ? 'burp-intruder-host' : 'burp-target-host').value.trim();
+    const targetPort = Number($(isIntruder ? 'burp-intruder-port' : 'burp-target-port').value) || 0;
+    const usesHttps = $(isIntruder ? 'burp-intruder-tls' : 'burp-target-tls').checked;
+    const tabName = $(isIntruder ? 'burp-intruder-tab' : 'burp-tab-name').value.trim() || null;
+
     if (!content.trim()) return toast('Paste a raw request first', true);
     if (!targetHostname || !targetPort) return toast('Target host and port are required', true);
-    const endpoint = kind === 'intruder' ? '/api/burp/intruder' : '/api/burp/repeater';
+    if (isIntruder && !/§[^§]+§/.test(content)) {
+      return toast('Mark at least one §position§ for Intruder', true);
+    }
+
     out.hidden = false;
     out.textContent = `sending to ${kind}…`;
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(isIntruder ? '/api/burp/intruder' : '/api/burp/repeater', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          content,
-          targetHostname,
-          targetPort,
-          usesHttps: $('burp-target-tls').checked,
-          tabName: $('burp-tab-name').value.trim() || null,
-        }),
+        body: JSON.stringify({ content, targetHostname, targetPort, usesHttps, tabName }),
       });
       const body = await res.json();
       out.textContent = JSON.stringify(body, null, 2).slice(0, 8000);
       if (body.ok) toast(`Sent to ${kind}`);
       else toast(`${kind} failed: ${body.detail || body.error}`, true);
+      const badge = $(isIntruder ? 'burp-intruder-badge' : 'burp-repeater-badge');
+      if (badge && body.ok) badge.textContent = 'sent';
     } catch (err) {
       out.textContent = String(err.message);
       toast(`${kind} failed`, true);
     }
+  }
+
+  /** Wrap the current selection (or the first value after =) in § markers. */
+  function markIntruderPosition() {
+    const area = $('burp-intruder-request');
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    let from = start;
+    let to = end;
+    if (start === end) {
+      const line = area.value.slice(0, start).split('\n').pop() || '';
+      const eq = line.lastIndexOf('=');
+      if (eq >= 0) {
+        from = start - (line.length - eq - 1);
+        to = start;
+      }
+    }
+    if (from === to) return toast('Select a value or put the caret after a =', true);
+    const value = area.value.slice(from, to);
+    if (value.includes('§')) return toast('That range is already marked', true);
+    area.value = `${area.value.slice(0, from)}§${value}§${area.value.slice(to)}`;
+    area.focus();
+    area.setSelectionRange(from, to + 2);
+    toast('Marked as an Intruder position');
+  }
+
+  /** Copy the Repeater editor's request into Intruder, keeping host/port/TLS. */
+  function loadRequestIntoIntruder() {
+    $('burp-intruder-request').value = $('burp-request').value;
+    $('burp-intruder-host').value = $('burp-target-host').value;
+    $('burp-intruder-port').value = $('burp-target-port').value;
+    $('burp-intruder-tls').checked = $('burp-target-tls').checked;
+    toast('Request copied to Intruder — mark a §position§');
+    $('burp-intruder-request').focus();
   }
 
   function setPage(page, { push = false } = {}) {
@@ -2655,6 +2730,8 @@
   $('btn-burp-intercept').addEventListener('click', () => burpIntercept().catch(() => {}));
   $('btn-burp-repeater').addEventListener('click', () => burpSend('repeater').catch(() => {}));
   $('btn-burp-intruder').addEventListener('click', () => burpSend('intruder').catch(() => {}));
+  $('btn-burp-mark').addEventListener('click', markIntruderPosition);
+  $('btn-burp-load-request').addEventListener('click', loadRequestIntoIntruder);
 
   /* drawer */
   $('drawer-close').addEventListener('click', closeFinding);

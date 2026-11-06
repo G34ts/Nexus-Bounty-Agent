@@ -337,3 +337,41 @@
 @media (max-width: 720px) {
   .doc-gap-dl { grid-template-columns: 1fr; }
 }
+
+/* tables and code blocks used by the feature docs (families / office / burp / rag) */
+.docs-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 14px 0 18px;
+  font-size: 13px;
+}
+.docs-table th,
+.docs-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(140, 168, 255, 0.14);
+}
+.docs-table th {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(244, 247, 255, 0.55);
+}
+.docs-table td { color: rgba(244, 247, 255, 0.82); }
+.docs-table td:first-child { white-space: nowrap; color: #ffc48a; font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; }
+.docs-table code { font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; color: #9fc0ff; }
+
+.docs-code {
+  margin: 14px 0 18px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(140, 168, 255, 0.16);
+  background: rgba(5, 8, 15, 0.72);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: rgba(244, 247, 255, 0.8);
+  overflow-x: auto;
+}

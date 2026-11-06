@@ -3195,6 +3195,19 @@ app.post('/api/rag/export', asyncRoute(async (req, res) => {
   res.json({ ok: true, ...rag.exportTo() });
 }));
 
+/* The shipped config (config/burp.json) is the contract the UI renders when
+   Burp is not running yet: feature -> tool names, straight from the file. */
+app.get('/api/burp/config', asyncRoute(async (req, res) => {
+  const config = burpBridge.loadConfig();
+  res.json({
+    ok: true,
+    configured: config.configured,
+    endpoint: config.url || config.cmd || null,
+    source: config.source,
+    features: config.features || null,
+  });
+}));
+
 app.get('/api/burp/status', asyncRoute(async (req, res) => {
   const bridge = burpBridge.bridge();
   const status = bridge.status();
