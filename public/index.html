@@ -53,6 +53,11 @@
         <span class="nav-label">Agent</span>
         <span class="navdot" id="agent-live" hidden aria-label="scan running"></span>
       </a>
+      <a href="#burp" data-view="burp" title="Burp Suite">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span class="nav-label">Burp</span>
+        <span class="navdot" id="burp-dot" hidden aria-label="burp connected"></span>
+      </a>
       <a href="#report" data-view="report" title="Report">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>
         <span class="nav-label">Report</span>
@@ -389,6 +394,81 @@
       </div>
     </section>
 
+    <!-- ============================================================ burp -->
+    <section class="view" id="view-burp" hidden aria-label="Burp Suite">
+      <section class="intro">
+        <div>
+          <p class="eyebrow">Burp bridge</p>
+          <h2 class="display">Proxy, scanner, <span>repeater.</span></h2>
+          <p class="lede">
+            Burp speaks JSON-RPC over its MCP Server extension. This page is the client:
+            every tool Burp publishes shows up here, and the scan pipeline can call the same
+            tools — proxy history, sitemap, scanner issues, send-to-repeater — while a scan runs.
+          </p>
+        </div>
+        <div class="chips">
+          <span class="chip"><i class="dot" id="burp-chip-dot" aria-hidden="true"></i><b id="burp-chip-state">not configured</b> bridge</span>
+          <span class="chip"><b id="burp-tool-count">0</b> tools published</span>
+        </div>
+      </section>
+
+      <div class="burp-grid">
+        <section class="card" aria-labelledby="burp-status-title">
+          <div class="card-head">
+            <h2 id="burp-status-title">Connection</h2>
+            <span class="badge neutral" id="burp-badge">offline</span>
+            <span class="spacer"></span>
+            <button class="btn ghost sm" id="btn-burp-connect" type="button">Connect</button>
+          </div>
+          <div class="card-body">
+            <dl class="kv" id="burp-status">
+              <div><dt>transport</dt><dd id="burp-transport">—</dd></div>
+              <div><dt>endpoint</dt><dd id="burp-endpoint">—</dd></div>
+              <div><dt>server</dt><dd id="burp-server">—</dd></div>
+              <div><dt>tools</dt><dd id="burp-tools">—</dd></div>
+            </dl>
+            <p class="agent-copy" style="margin-top:12px">
+              Point <code>BURP_MCP_URL</code> at the MCP Server extension (default
+              <code>http://127.0.0.1:9876/sse</code>) or set <code>config/burp.json</code>.
+            </p>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="burp-tools-title">
+          <div class="card-head">
+            <h2 id="burp-tools-title">Tools</h2>
+            <span class="badge neutral" id="burp-tool-badge">0</span>
+            <span class="spacer"></span>
+            <button class="btn ghost sm" id="btn-burp-refresh" type="button">Refresh</button>
+          </div>
+          <div class="card-body">
+            <div class="burp-tools" id="burp-tool-list">
+              <div class="empty"><span>Connect to Burp to list its tools.</span></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card burp-call-card" aria-labelledby="burp-call-title">
+          <div class="card-head">
+            <h2 id="burp-call-title">Call a tool</h2>
+            <span class="status status--faint" id="burp-call-state">idle</span>
+          </div>
+          <div class="card-body">
+            <label class="field">
+              <span>Tool</span>
+              <input class="input" id="burp-tool-name" type="text" placeholder="burp_get_sitemap" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Arguments (JSON)</span>
+              <textarea class="input" id="burp-args" rows="4" spellcheck="false">{}</textarea>
+            </label>
+            <button class="btn primary" id="btn-burp-call" type="button">Run</button>
+            <pre class="burp-result" id="burp-result" hidden></pre>
+          </div>
+        </section>
+      </div>
+    </section>
+
     <!-- =========================================================== agent -->
     <section class="view" id="view-agent" hidden aria-label="Agent">
       <section class="intro">
@@ -430,15 +510,42 @@
           </div>
         </section>
 
-        <section class="card family-card" aria-labelledby="family-title">
+        <section class="card crew-card" aria-labelledby="crew-title">
           <div class="card-head">
-            <h2 id="family-title">Attack families</h2>
-            <span class="badge neutral" id="attack-family-count">0/0</span>
+            <h2 id="crew-title">Pixel office</h2>
+            <span class="badge neutral" id="crew-badge">5 crew</span>
             <span class="spacer"></span>
-            <span class="status status--faint" id="attack-family-state">no active scan</span>
+            <span class="status status--faint" id="crew-state">no active scan</span>
           </div>
-          <div class="card-body family-list" id="attack-family-list">
-            <div class="empty"><span>Loading the payload library…</span></div>
+          <div class="card-body crew-body">
+            <div class="crew-floor" id="crew-office" aria-label="Tool agents"></div>
+            <p class="crew-note">
+              One character per binary: idle while their stage waits, typing while it runs,
+              settled when it finishes. Same stage events as the progress rows above, so the
+              office never disagrees with the pipeline.
+            </p>
+          </div>
+        </section>
+
+        <section class="card rag-card" aria-labelledby="rag-title">
+          <div class="card-head">
+            <h2 id="rag-title">Recall</h2>
+            <span class="badge neutral" id="rag-count">0 chunks</span>
+            <span class="spacer"></span>
+            <button class="btn ghost sm" id="btn-rag-index" type="button">Reindex</button>
+          </div>
+          <div class="card-body">
+            <div class="rag-search">
+              <input class="input" id="rag-q" type="search" placeholder="Ask the repo — where is scope validation enforced?" autocomplete="off" />
+              <button class="btn primary sm" id="btn-rag-search" type="button">Search</button>
+            </div>
+            <div class="rag-hits" id="rag-hits">
+              <div class="empty"><span>Index the repo to search findings, scans and source together.</span></div>
+            </div>
+            <div class="rag-commit">
+              <button class="btn ghost sm" id="btn-rag-commit" type="button">Draft commit message</button>
+              <pre class="burp-result" id="rag-commit-out" hidden></pre>
+            </div>
           </div>
         </section>
 

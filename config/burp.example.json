@@ -1,0 +1,4 @@
+{
+  "_comment": "Burp MCP bridge. Point url at the MCP Server extension (BApp). Env vars BURP_MCP_URL / BURP_MCP_CMD override this file.",
+  "url": "http://127.0.0.1:9876/sse"
+}

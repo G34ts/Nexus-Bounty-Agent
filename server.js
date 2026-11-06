@@ -34,6 +34,8 @@ const reportExport = require('./lib/report-export');
 const { endpointHost } = require('./lib/endpoints');
 
 const { familiesForTags } = require('./lib/families');
+const burpBridge = require('./lib/burp');
+const rag = require('./lib/rag');
 
 // Every audit write goes through the same masking engine as the terminal and
 // the findings table - rejected input is exactly where credentials show up.
@@ -3157,6 +3159,77 @@ app.get('/api/audit', (req, res) => {
  * steps. No request handler here ever issues traffic to a target - the scope
  * firewall still owns every scan.
  * ------------------------------------------------------------------------ */
+
+/* ------------------------------ burp bridge ------------------------------ */
+/* Thin passthrough: whatever the Burp MCP extension publishes is what the UI
+   lists and what the pipeline can call. No tool names are hard-coded, so a new
+   Burp tool shows up without a code change. */
+
+/* ---------------------------------- rag ---------------------------------- */
+/* Local retrieval over the repo + the engagement data. Offline, deterministic,
+   and the index is a file you can copy to another machine. */
+
+app.get('/api/rag/stats', asyncRoute(async (req, res) => {
+  res.json({ ok: true, ...rag.stats() });
+}));
+
+app.post('/api/rag/index', asyncRoute(async (req, res) => {
+  const result = rag.index({ includeEngagement: req.body?.includeEngagement !== false });
+  store.audit('rag.index', { chunks: result.chunks, files: result.files });
+  res.json({ ok: true, ...result });
+}));
+
+app.get('/api/rag/query', asyncRoute(async (req, res) => {
+  const q = String(req.query.q || '').slice(0, 300);
+  if (!q.trim()) return res.status(400).json({ ok: false, error: 'MISSING_QUERY' });
+  const limit = Math.min(Math.max(Number(req.query.limit) || 8, 1), 25);
+  res.json(rag.query(q, { limit, kind: req.query.kind || null }));
+}));
+
+app.get('/api/rag/commit', asyncRoute(async (req, res) => {
+  const draft = rag.commitMessage();
+  res.status(draft.ok ? 200 : 409).json(draft);
+}));
+
+app.post('/api/rag/export', asyncRoute(async (req, res) => {
+  res.json({ ok: true, ...rag.exportTo() });
+}));
+
+app.get('/api/burp/status', asyncRoute(async (req, res) => {
+  const bridge = burpBridge.bridge();
+  const status = bridge.status();
+  if (!status.configured) return res.json({ ok: true, ...status });
+  try {
+    await bridge.connect();
+  } catch (err) {
+    return res.json({ ok: true, ...bridge.status(), error: err.message });
+  }
+  res.json({ ok: true, ...bridge.status() });
+}));
+
+app.get('/api/burp/tools', asyncRoute(async (req, res) => {
+  try {
+    const tools = await burpBridge.bridge().listTools({ refresh: req.query.refresh === '1' });
+    res.json({ ok: true, count: tools.length, tools });
+  } catch (err) {
+    const code = err.code === 'NOT_CONFIGURED' ? 409 : 502;
+    res.status(code).json({ ok: false, error: err.code || 'BURP_ERROR', detail: clean(err.message) });
+  }
+}));
+
+app.post('/api/burp/call', asyncRoute(async (req, res) => {
+  const { tool, args } = req.body || {};
+  if (!tool || typeof tool !== 'string') {
+    return res.status(400).json({ ok: false, error: 'MISSING_TOOL', detail: 'body needs { tool, args }' });
+  }
+  try {
+    const result = await burpBridge.bridge().callTool(tool, args && typeof args === 'object' ? args : {});
+    res.json({ ok: true, tool, result });
+  } catch (err) {
+    const code = err.code === 'NOT_CONFIGURED' ? 409 : 502;
+    res.status(code).json({ ok: false, error: err.code || 'BURP_ERROR', detail: clean(err.message) });
+  }
+}));
 
 app.get('/api/hunt', (req, res) => {
   res.json({

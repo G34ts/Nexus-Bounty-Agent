@@ -22,3 +22,10 @@ security-reports/
 .DS_Store
 Thumbs.db
 npm-debug.log*
+
+# derived: rebuild with npm run rag:index
+database/rag.db
+database/rag.db-wal
+database/rag.db-shm
+.nexus/
+
