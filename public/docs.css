@@ -211,6 +211,17 @@
 }
 
 /* --- WAF gap catalogue (the page that used to live in the sidebar) --- */
+
+/* Synthetic-profile banner: a fixture export must never read as evidence. */
+.docs-synthetic {
+  border-left: 3px solid #d97706;
+  padding: 0.6rem 0.9rem;
+  margin-bottom: 1rem;
+  background: rgba(217, 119, 6, 0.09);
+  border-radius: 3px;
+  line-height: 1.55;
+}
+
 .doc-filter {
   display: flex;
   flex-wrap: wrap;

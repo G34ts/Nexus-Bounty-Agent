@@ -17,6 +17,7 @@ list must point at a rule name or a count that came from here.
 import argparse
 import csv
 import json
+import os
 import re
 import sys
 import zipfile
@@ -169,7 +170,13 @@ def load_imperva(path):
         pol = get(row, "IMPERVA POLICY") or "unassigned"
         entry = policies.setdefault(pol, {"name": pol, "type": "", "rules": []})
         if not entry["type"]:
-            entry["type"] = get(row, "IMPERVA POLOCY TYPE") or get(row, "IMPERVA POLICY TYPE")
+            # The published template misspells this column; real exports use
+            # either spelling, so probe both against the actual header map
+            # instead of indexing a header that may not exist.
+            for key in ("IMPERVA POLOCY TYPE", "IMPERVA POLICY TYPE"):
+                if key in cols:
+                    entry["type"] = (row.get(cols[key]) or "").strip()
+                    break
         entry["rules"].append({
             "title": title,
             "severity": get(row, "SEVERITY"),
@@ -204,6 +211,9 @@ def main():
     args = ap.parse_args()
 
     profile = {
+        # Provenance marker. tools/make-waf-fixture.py sets NEXUS_WAF_SYNTHETIC=1
+        # so a fixture can never be presented as customer evidence.
+        "synthetic": os.environ.get("NEXUS_WAF_SYNTHETIC") == "1",
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "sources": {
             "f5Policy": args.f5.replace("\\", "/").split("/")[-1],

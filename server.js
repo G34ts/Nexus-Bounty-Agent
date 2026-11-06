@@ -764,13 +764,81 @@ const server = http.createServer();
 const app = express();
 server.on('request', app);
 
+/**
+ * A bare "port already in use" is useless when the usual cause is a previous
+ * `npm start` still running on this same host. Ask the listener who it is:
+ * if it answers our health endpoint it is a NEXUS instance the operator can
+ * simply use, and the fix is to open it or stop that exact PID - not to pick
+ * a random port and end up with two databases and two scan queues.
+ */
+function explainPortConflict(port) {
+  const lines = [];
+  let pid = null;
+  try {
+    const netstat = spawnSync('netstat', ['-ano'], { encoding: 'utf8', windowsHide: true });
+    const row = String(netstat.stdout || '').split(/\r?\n/)
+      .find((l) => new RegExp(`:${port}\\s+.*LISTENING`, 'i').test(l));
+    if (row) pid = (row.trim().split(/\s+/) || []).pop() || null;
+  } catch (_) {}
+
+  if (pid) {
+    let image = 'unknown process';
+    try {
+      const tl = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      const m = String(tl.stdout || '').match(/^"([^"]+)"/);
+      if (m) image = m[1];
+    } catch (_) {}
+    lines.push(`[fatal] port ${port} is held by PID ${pid} (${image})`);
+    lines.push(`        stop it:  taskkill -PID ${pid} -F`);
+  } else {
+    lines.push(`[fatal] port ${port} is already in use (holder not resolvable without elevation)`);
+    lines.push(`        find it:  netstat -ano | findstr :${port}`);
+  }
+
+  /* An existing NEXUS on the port is the common case and it is not an error
+     condition - it is the app the operator wanted. Say so instead of making
+     them guess, and never suggest a second port: two ports means two
+     databases and two scan queues. */
+  try {
+      /* Three outcomes matter and they must not be conflated: nothing listening
+         (NONE), an HTTP server that is not us (HTTP), or our own instance
+         (NEXUS). A foreign server can answer 200 with a non-JSON body, so the
+         verdict keys off "did we get a response", never off parse success. */
+      const probeScript =
+        "const h=require('http');const r=h.get({host:'127.0.0.1',port:" +
+        JSON.stringify(String(port)) +
+        ",path:'/api/health',timeout:1500},(s)=>{let b='';s.on('data',d=>b+=d);s.on('end',()=>{let j=null;try{j=JSON.parse(b)}catch(_){}process.stdout.write(j&&j.service==='nexus-bounty-agent'?'NEXUS':'HTTP')})});r.on('error',()=>process.stdout.write('NONE'));r.on('timeout',()=>{r.destroy();process.stdout.write('NONE')})";
+      const probe = spawnSync(process.execPath, ['-e', probeScript], {
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true,
+      });
+      const verdict = String(probe.stdout || '').trim();
+      if (verdict === 'NEXUS') {
+        lines.push('');
+        lines.push(`        that listener IS this app: http://localhost:${port}`);
+        lines.push('        it is already serving - nothing to fix, just use it.');
+        lines.push(`        restart it only if you changed code:  taskkill -PID ${pid} -F`);
+      } else if (verdict === 'HTTP') {
+        lines.push('');
+        lines.push('        that listener answers HTTP but is not NEXUS - a different service owns the port.');
+        lines.push(`        move this app instead:  PORT=${port + 1} npm start`);
+      }
+    } catch (_) {}
+
+  return lines.join('\n');
+}
+
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
 // A listen error is emitted on the WebSocketServer instance as well; without a
 // listener Node treats it as an unhandled 'error' event and hard-crashes.
 wss.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
-    console.error(`[fatal] port ${PORT} already in use - set PORT=... and retry`);
+    console.error(explainPortConflict(PORT));
     process.exit(1);
   }
   console.error(`[ws] ${err.message}`);
@@ -3953,7 +4021,7 @@ server.listen(PORT, BIND, () => {
 
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
-    console.error(`[fatal] port ${PORT} already in use - set PORT=... and retry`);
+    console.error(explainPortConflict(PORT));
   } else {
     console.error('[fatal]', err);
   }

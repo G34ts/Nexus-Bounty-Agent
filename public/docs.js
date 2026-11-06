@@ -207,6 +207,18 @@
     }
 
     set(host,
+      /* A fixture profile must be labelled before any number is read. The
+         banner goes first in the final set() so nothing can render above it. */
+      ...(s.synthetic
+        ? [h('p', { class: 'docs-note docs-synthetic' },
+            h('strong', { text: 'Synthetic fixture profile. ' }),
+            h('span', {
+              text: 'These counts come from tools/make-waf-fixture.py, not from an F5 or Imperva export. ' +
+                    'The gap catalogue and payloads are real; every number attached to them is invented. ' +
+                    'Rebuild against the engagement exports before quoting any figure.',
+            })
+          )]
+        : []),
       h('p', { class: 'docs-note' },
         `${data.gaps.length} gaps · ${s.payloads} validation payloads · `,
         `${s.critical} critical · ${s.high} high · ${counts.Medium} medium · ${counts.Low} low. `,

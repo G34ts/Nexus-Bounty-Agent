@@ -33,3 +33,7 @@ database/rag.db-wal
 database/rag.db-shm
 .nexus/
 
+# synthetic WAF export fixtures: regenerate with tools/make-waf-fixture.py.
+# Real exports are customer data and must never be committed either.
+fixtures/waf/
+
