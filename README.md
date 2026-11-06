@@ -260,6 +260,27 @@ paths and the audit tail. The rail collapses to icons (the choice is remembered)
 and the whole console is one flat row: scope/targets, terminal and findings share
 the same height with internal scrolling.
 
+### Attack families (live coverage)
+
+Two panels answer "what is this scan actually doing", and both are fed by data,
+never by a guess:
+
+* **Console strip** — one chip per payload family under the toolchain chips. Each
+  chip carries the library size, turns ember when the family is *armed* (the
+  nuclei template tags the run was started with map onto it) and green with a hit
+  count when a finding lands in that family. `lib/families.js` holds the
+  tag -> family map, so the strip and the agent page cannot disagree.
+* **Process bar** — the line under the strip. It shows the stage, the exact argv
+  the runner spawned and the live nuclei counter (percent, requests, matched,
+  errors), then the last family that produced a finding.
+
+The **Agent** page carries the same information as a full-width *Attack families*
+card: one row per family with its CWE, library size, armed/hit state and a
+coverage bar. Because the armed set comes from the tag filter, a default
+`cve,exposure,misconfig` sweep shows every injection family as idle — which is
+the honest answer, and the reason a DVWA-style target can come back with two
+exposure findings and no XSS.
+
 ### Payload forge and rule packs
 
 `lib/hunt.js` holds the two data sets the console renders:

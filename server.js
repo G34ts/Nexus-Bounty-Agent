@@ -33,6 +33,8 @@ const browserSession = require('./lib/browser-session');
 const reportExport = require('./lib/report-export');
 const { endpointHost } = require('./lib/endpoints');
 
+const { familiesForTags } = require('./lib/families');
+
 // Every audit write goes through the same masking engine as the terminal and
 // the findings table - rejected input is exactly where credentials show up.
 store.setSanitizer((text) => redact(text).text);
@@ -885,6 +887,20 @@ wss.on('connection', (socket, req) => {
       if (msg.scanId === '*') subs.add('*');
       else subs.add(msg.scanId.slice(0, 64));
       socket.send(JSON.stringify({ type: 'subscribed', scanId: msg.scanId }));
+      /* "families" is broadcast once at scan start. A console opened mid-run
+         never saw it, so hand the armed set to any late subscriber. */
+      const running = activeScans.get(msg.scanId);
+      if (running) {
+        socket.send(JSON.stringify({
+          type: 'families',
+          scanId: msg.scanId,
+          data: {
+            armed: running.families || [],
+            tags: String(running.options?.includeTags || '').split(',').map((t) => t.trim()).filter(Boolean),
+          },
+          ts: new Date().toISOString(),
+        }));
+      }
     }
     if (msg.type === 'unsubscribe' && typeof msg.scanId === 'string') {
       subscriptions.get(socket)?.delete(msg.scanId);
@@ -2352,11 +2368,17 @@ async function runPipeline(scan, target) {
       scan.counts.findings = inserted;
 
       broadcast(scan.id, {
-        type: 'finding',
-        scanId: scan.id,
-        data: { severity, title: String(info.name || templateId), endpoint },
-        ts: new Date().toISOString(),
-      });
+              type: 'finding',
+              scanId: scan.id,
+              data: {
+                severity,
+                title: String(info.name || templateId),
+                endpoint,
+                templateId,
+                families: familiesForTags(Array.isArray(info.tags) ? info.tags : String(info.tags || '').split(',')),
+              },
+              ts: new Date().toISOString(),
+            });
     } catch (err) {
       /* A swallowed parse error looks exactly like "no findings"; surface it
          on stderr instead of silently dropping the row. */
@@ -2439,6 +2461,7 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
     timedOut: false,
     lines: 0,
     options,
+    families: familiesForTags(options.includeTags),
     timeoutMs: options.timeoutMinutes * 60_000,
     diagnoses: [],
     counts: { subdomains: 0, hosts: 0, urls: 0, endpoints: 0, findings: 0 },
@@ -2449,6 +2472,18 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
     type: 'scan-start',
     scanId,
     data: { target: target.apex_domain, targetId: target.id, options: summariseOptions(options) },
+    ts: new Date().toISOString(),
+  });
+  /* Which payload families this run can actually reach: it is derived from the
+     template tags the operator selected, so a default exposure-only scan shows
+     no injection family as armed instead of implying coverage it never had. */
+  broadcast(scanId, {
+    type: 'families',
+    scanId,
+    data: {
+      armed: familiesForTags(options.includeTags),
+      tags: String(options.includeTags || '').split(',').map((t) => t.trim()).filter(Boolean),
+    },
     ts: new Date().toISOString(),
   });
   broadcast(scanId, {
@@ -3791,4 +3826,4 @@ process.on('unhandledRejection', (err) => {
   store.audit('unhandled.rejection', { error: clean(String(err?.message || err)) });
 });
 
-module.exports = { app, server, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof };
+module.exports = { app, server, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof, familiesForTags };

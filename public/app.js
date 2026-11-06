@@ -34,6 +34,10 @@
     ended: new Set(),
     scanFilter: 'all',
     scanQuery: '',
+    families: {},
+    armedFamilies: [],
+    familiesLoaded: false,
+    familyHits: 0,
   };
 
   for (const stage of STAGES) state.stages[stage.name] = { state: 'pending', count: 0 };
@@ -346,6 +350,181 @@
     if ($('pipeline-scan')) $('pipeline-scan').textContent = state.activeScanId || 'no active scan';
   }
 
+  /* ------------------------------------------------------- attack families */
+  /**
+   * Mirrors lib/hunt.js: every payload family the library knows, how many
+   * payloads it carries, and what this scan can actually reach. "armed" comes
+   * from the template tags the server handed to nuclei; "hit" from a finding
+   * whose tags map onto the family. Nothing is inferred from the target name.
+   */
+  async function loadFamilies() {
+    try {
+      const res = await fetch('/api/hunt');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json();
+      for (const family of body.families || []) {
+        state.families[family.id] = {
+          id: family.id,
+          short: family.short || String(family.id).toUpperCase(),
+          label: family.label || family.id,
+          cwe: family.cwe || '',
+          severity: family.severity || '',
+          count: Number(family.count) || 0,
+          state: 'idle',
+          hits: 0,
+        };
+      }
+      state.familiesLoaded = true;
+      applyArmedFamilies();
+      renderFamilies();
+    } catch (_) {
+      const host = $('attack-family-list');
+      if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Payload library unavailable — /api/hunt did not answer.' })));
+    }
+  }
+
+  function familyList() {
+    return Object.values(state.families);
+  }
+
+  function resetFamilies() {
+    for (const family of familyList()) {
+      family.hits = 0;
+      family.state = 'idle';
+    }
+    state.familyHits = 0;
+    setProcessHit('');
+    renderFamilies();
+  }
+
+  function applyArmedFamilies() {
+    const armed = new Set(state.armedFamilies || []);
+    for (const family of familyList()) {
+      if (armed.has(family.id)) family.state = family.state === 'hit' ? 'hit' : 'armed';
+      else if (family.state === 'armed') family.state = 'idle';
+    }
+  }
+
+  /**
+   * The server announces the armed set the moment the socket opens, which beats
+   * the /api/hunt fetch that fills state.families. Keep the ids and re-apply them
+   * once the library lands, otherwise a mid-scan console shows an idle strip.
+   */
+  function armFamilies(ids) {
+    state.armedFamilies = Array.isArray(ids) ? ids.slice() : [];
+    applyArmedFamilies();
+    renderFamilies();
+  }
+
+  function noteFamilyHit(ids) {
+    for (const id of ids || []) {
+      const family = state.families[id];
+      if (!family) continue;
+      family.hits += 1;
+      family.state = 'hit';
+      state.familyHits += 1;
+    }
+    renderFamilies();
+  }
+
+  function renderFamilies() {
+    const list = familyList();
+    const strip = $('family-strip');
+    if (strip) {
+      if (!list.length) strip.hidden = true;
+      else {
+        strip.hidden = false;
+        if (strip.dataset.built !== '1') {
+          strip.replaceChildren();
+          for (const family of list) {
+            strip.append(h('div', {
+              class: 'fam-chip',
+              dataset: { family: family.id },
+              title: `${family.label}${family.cwe ? ` — ${family.cwe}` : ''} · ${family.count} payload(s) in the library`,
+            },
+              h('span', { class: 'fc-name', text: family.short }),
+              h('b', { class: 'fc-count', text: String(family.count) })
+            ));
+          }
+          strip.dataset.built = '1';
+        }
+        for (const family of list) {
+          const chip = strip.querySelector(`[data-family="${family.id}"]`);
+          if (!chip) continue;
+          chip.dataset.state = family.state;
+          chip.querySelector('.fc-count').textContent = family.hits ? `${family.hits}×` : String(family.count);
+        }
+      }
+    }
+
+    const host = $('attack-family-list');
+    if (host) {
+      if (!list.length) {
+        host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'No family metadata from /api/hunt.' })));
+      } else {
+        if (host.dataset.built !== '1') {
+          host.replaceChildren();
+          for (const family of list) {
+            host.append(h('div', { class: 'family-row', dataset: { family: family.id, state: 'idle' } },
+              h('span', { class: 'fr-short', text: family.short }),
+              h('div', { class: 'fr-main' },
+                h('span', { class: 'fr-label', text: family.label }),
+                h('span', { class: 'fr-meta', text: `${family.cwe} · ${family.count} payload(s)` })
+              ),
+              h('div', { class: 'fr-bar' }, h('i')),
+              h('span', { class: 'fr-hits', text: '—' })
+            ));
+          }
+          host.dataset.built = '1';
+        }
+        for (const family of list) {
+          const row = host.querySelector(`[data-family="${family.id}"]`);
+          if (!row) continue;
+          row.dataset.state = family.state;
+          row.querySelector('.fr-hits').textContent = family.hits
+            ? `${family.hits} hit${family.hits > 1 ? 's' : ''}`
+            : (family.state === 'armed' ? 'armed' : '—');
+          row.querySelector('.fr-bar i').style.width = family.hits ? '100%' : (family.state === 'armed' ? '38%' : '0%');
+        }
+      }
+    }
+
+    if ($('attack-family-count')) {
+      const live = list.filter((family) => family.state !== 'idle').length;
+      $('attack-family-count').textContent = `${live}/${list.length}`;
+    }
+    if ($('attack-family-state')) {
+      const running = STAGES.some((meta) => state.stages[meta.name]?.state === 'running');
+      $('attack-family-state').textContent = state.activeScanId ? (running ? 'live' : 'armed') : 'no active scan';
+    }
+  }
+
+  /** One line of "what is happening right now": stage, tool and the last frame. */
+  function setProcess(phase, text) {
+    const bar = $('process-bar');
+    if (!bar) return;
+    if (!text) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    bar.dataset.phase = phase || '';
+    if ($('pb-phase')) $('pb-phase').textContent = phase || 'process';
+    if ($('pb-text')) $('pb-text').textContent = String(text);
+  }
+
+  function setProcessHit(text) {
+    const badge = $('pb-hit');
+    if (!badge) return;
+    if (!text) {
+      badge.hidden = true;
+      badge.textContent = '';
+      return;
+    }
+    badge.hidden = false;
+    badge.textContent = String(text);
+  }
+
   function setScanState(label, tone) {
     const badge = $('scan-state');
     if (!badge) return;
@@ -472,15 +651,31 @@
 
   function handleFrame(frame) {
     switch (frame.type) {
-      case 'hello':
+      case 'hello': {
         writeLine(frame.data, 'sys', 'nexus');
+        /* A scan may already be running when the console opens: follow it so the
+           stage strip, family strip and process bar are not dead on arrival. */
+        const running = Array.isArray(frame.scans) ? frame.scans : [];
+        if (running.length && !state.activeScanId) {
+          state.activeScanId = running[running.length - 1];
+          $('scan-ref').textContent = state.activeScanId;
+          try { state.ws?.send(JSON.stringify({ type: 'subscribe', scanId: state.activeScanId })); } catch (_) {}
+        }
         break;
+      }
       case 'scan-start':
         resetScanView(frame.scanId, frame.data?.target);
         break;
       case 'stage':
         writeLine(frame.data, 'sys', frame.stage);
+        setProcess(frame.stage, frame.data);
         break;
+      case 'families': {
+        const armed = frame.data?.armed || [];
+        armFamilies(armed);
+        writeLine(`[nexus] payload families armed · ${armed.length ? armed.join(', ') : 'none (no injection tags in this scan)'}`, 'sys', 'nexus');
+        break;
+      }
       case 'stage-state': {
         const payload = frame.data || {};
         setStage(frame.stage, {
@@ -502,7 +697,10 @@
           count: data.requests ?? state.stages[frame.stage]?.count ?? 0,
         });
         setStageProgress({ ...data, stage: frame.stage });
-        if (data.text) writeProgressLine(data.text, frame.stage);
+        if (data.text) {
+          writeProgressLine(data.text, frame.stage);
+          setProcess(frame.stage, data.text.replace(/^\[nexus\]\s*/, ''));
+        }
         break;
       }
       case 'log':
@@ -520,10 +718,15 @@
       case 'asset':
         addAsset(frame.data);
         break;
-      case 'finding':
+      case 'finding': {
+        const families = frame.data?.families || [];
+        noteFamilyHit(families);
+        const label = families.map((id) => state.families[id]?.short || id).join('/');
         writeLine(`[${frame.data?.severity}] ${frame.data?.title} — ${frame.data?.endpoint}`, 'finding', 'nuclei');
+        if (label) setProcessHit(`${label} · ${frame.data?.templateId || 'matched'}`);
         loadFindings();
         break;
+      }
       case 'killed':
         writeLine(frame.data, 'warn', 'kill');
         break;
@@ -537,6 +740,8 @@
         }
         state.activeScanId = null;
         hideProgressBar();
+        setProcess(null, '');
+        setProcessHit('');
         state.ended.add(frame.scanId);
         $('scan-ref').textContent = 'no active scan';
         setScanState(status === 'completed' ? 'done' : status, 'neutral');
@@ -565,6 +770,8 @@
     const rawView = $('view-raw');
     if (rawView) rawView.replaceChildren();
     resetStages();
+    resetFamilies();
+    setProcess('scan', `target ${target || '—'} · warming up`);
     state.assets = [];
     updateCounters(state.progress);
     $('asset-count').textContent = '0';
@@ -2144,6 +2351,7 @@
   loadTargets().catch(() => {});
   loadScans().then(hydrateTerminal).catch(() => {});
   loadFindings().catch(() => {});
+  loadFamilies().catch(() => {});
   loadProfile().catch(() => {});
   ensurePayloads().catch(() => {});
   renderCounts();

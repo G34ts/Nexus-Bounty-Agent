@@ -1489,6 +1489,89 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
   100% { margin-left: 100%; }
 }
 
+/* --------------------------------------------------------- attack families */
+.family-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 16px 9px;
+  border-bottom: 1px solid rgba(244, 247, 255, 0.08);
+  background: rgba(255, 255, 255, 0.015);
+  flex: none;
+}
+.family-strip[hidden] { display: none; }
+.fam-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line-2);
+  background: rgba(255, 255, 255, 0.03);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  transition: color 160ms var(--ease), border-color 160ms var(--ease), background 160ms var(--ease);
+}
+.fam-chip .fc-count { font-size: 9px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.fam-chip[data-state='armed'] { border-color: rgba(255, 122, 0, 0.45); background: rgba(255, 122, 0, 0.09); color: #ffc48a; }
+.fam-chip[data-state='armed'] .fc-count { color: #ffc48a; }
+.fam-chip[data-state='hit'] { border-color: rgba(53, 211, 154, 0.55); background: rgba(53, 211, 154, 0.1); color: var(--ok); }
+.fam-chip[data-state='hit'] .fc-count { color: var(--ok); font-weight: 700; }
+
+.process-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 8px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(140, 168, 255, 0.22);
+  background: linear-gradient(180deg, rgba(43, 91, 255, 0.12), rgba(9, 14, 28, 0.85));
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.process-bar[hidden] { display: none; }
+.pb-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--navy);
+  box-shadow: 0 0 0 0 rgba(43, 91, 255, 0.5);
+  animation: barpulse 1.6s ease-out infinite;
+}
+.pb-phase { flex: none; font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-3); }
+.pb-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-hit { flex: none; padding: 1px 6px; border-radius: 4px; background: rgba(53, 211, 154, 0.14); color: var(--ok); font-size: 9.5px; white-space: nowrap; }
+.pb-hit[hidden] { display: none; }
+
+.family-card { grid-column: 1 / -1; }
+.family-list { display: flex; flex-direction: column; padding: 0; }
+.family-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) minmax(90px, 180px) 96px;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line-2);
+}
+.family-row:last-child { border-bottom: 0; }
+.fr-short { font-family: var(--mono); font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--ink-3); }
+.fr-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fr-label { font-size: 13px; color: var(--ink); }
+.fr-meta { font-family: var(--mono); font-size: 10px; color: var(--ink-3); }
+.fr-bar { height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
+.fr-bar i { display: block; height: 100%; width: 0; border-radius: 3px; background: rgba(255, 122, 0, 0.65); transition: width 320ms var(--ease); }
+.fr-hits { justify-self: end; font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); white-space: nowrap; }
+.family-row[data-state='armed'] .fr-short { color: #ffc48a; }
+.family-row[data-state='hit'] .fr-short,
+.family-row[data-state='hit'] .fr-hits { color: var(--ok); }
+.family-row[data-state='hit'] .fr-bar i { background: var(--ok); }
+
 /* ------------------------------------------------------------- agent page */
 .agent-grid {
   display: grid;

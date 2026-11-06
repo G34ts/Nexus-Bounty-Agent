@@ -329,6 +329,15 @@
 
             <div class="stage-strip" id="stage-strip" aria-label="Tool progress"></div>
 
+            <div class="family-strip" id="family-strip" aria-label="Attack families"></div>
+
+            <div class="process-bar" id="process-bar" hidden>
+              <span class="pb-dot" aria-hidden="true"></span>
+              <span class="pb-phase" id="pb-phase">process</span>
+              <span class="pb-text" id="pb-text">idle</span>
+              <span class="pb-hit" id="pb-hit" hidden></span>
+            </div>
+
             <div class="terminal" id="view-activity" role="log" aria-live="polite" aria-relevant="additions">
               <div class="ln sys"><span class="ts">--:--:--</span><span class="stage">nexus</span><span class="txt">Console ready. Waiting for a scope target.</span></div>
             </div>
@@ -418,6 +427,18 @@
           </div>
           <div class="card-body pipeline" id="pipeline">
             <div class="empty"><span>Start a scan to watch each tool work.</span></div>
+          </div>
+        </section>
+
+        <section class="card family-card" aria-labelledby="family-title">
+          <div class="card-head">
+            <h2 id="family-title">Attack families</h2>
+            <span class="badge neutral" id="attack-family-count">0/0</span>
+            <span class="spacer"></span>
+            <span class="status status--faint" id="attack-family-state">no active scan</span>
+          </div>
+          <div class="card-body family-list" id="attack-family-list">
+            <div class="empty"><span>Loading the payload library…</span></div>
           </div>
         </section>
 
