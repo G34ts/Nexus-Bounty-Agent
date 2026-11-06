@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark" />
+<meta name="theme-color" content="#21232E" />
+<title>NEXUS-BOUNTY — pipeline documentation</title>
+<meta name="description" content="What each stage of the NEXUS-BOUNTY pipeline does: subfinder, dnsx, httpx, katana and nuclei explained with the exact commands, output shapes and guardrails." />
+<link rel="preload" href="/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/app.css" />
+<link rel="stylesheet" href="/docs.css" />
+</head>
+<body>
+<a class="skip" href="#main">Skip to documentation</a>
+
+<div class="app">
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="NEXUS-BOUNTY home">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l7 3v5.5c0 4.2-2.9 7.6-7 9.5-4.1-1.9-7-5.3-7-9.5V6l7-3z" />
+          <path d="M9.2 12.2l1.9 1.9 3.8-3.9" />
+        </svg>
+      </span>
+      <span class="wordmark">NEXUS<span class="slash">/</span><span class="thin">BOUNTY</span></span>
+    </a>
+
+    <p class="side-label">Workspace</p>
+    <nav class="sidenav" aria-label="Documentation sections">
+      <a href="/">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
+        Console
+      </a>
+      <a href="#stages">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+        Pipeline
+      </a>
+      <a href="#safety">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-3 8.3-7 10-4-1.7-7-5.6-7-10V6l7-3z"/><path d="M12 8v4M12 15.5v.5"/></svg>
+        Safety model
+      </a>
+      <a href="#main" aria-current="page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5V5.5z"/><path d="M8 7h8M8 11h6"/></svg>
+        Documentation
+      </a>
+    </nav>
+
+    <div class="side-spacer"></div>
+
+    <div class="side-card">
+      <p class="side-card-title">Reference</p>
+      <div class="status-row"><i class="dot ok"></i><span>v0.5.0</span></div>
+      <div class="status-row"><i class="dot"></i><span>17 payload families · 11 rule packs · 16 WAF gaps</span></div>
+      <p class="side-note">Loopback console · 127.0.0.1</p>
+    </div>
+  </aside>
+
+  <div class="main" id="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <p class="crumb">Workspace <span aria-hidden="true">/</span> <b>Documentation</b></p>
+        <h1 class="page-title">Pipeline documentation</h1>
+      </div>
+      <div class="topbar-actions">
+        <a class="btn primary" href="/">Open console</a>
+      </div>
+    </header>
+
+    <div class="docs-shell docs">
+
+    <section class="docs-hero">
+      <p class="eyebrow">Documentation</p>
+      <h1>What each stage does,<br /><em>and what it touches.</em></h1>
+      <p class="lede">
+        Five tools run in sequence. Each one consumes the previous stage's output, and
+        every line that comes back is re-checked against your declared scope before it
+        reaches another command line.
+      </p>
+      <p class="docs-note">
+        <b>Authorisation first.</b> NEXUS refuses anything that fails its hostname
+        grammar, matches <code>config/scope.json</code>, or resolves into a private,
+        loopback, link-local or metadata range. None of that is a substitute for
+        permission — only point it at assets your programme allows.
+      </p>
+    </section>
+
+    <nav class="toc" aria-label="Contents">
+      <a href="#blueprint">Pipeline blueprint</a>
+      <a href="#layers">What gets touched</a>
+      <a href="#stages">Stage by stage</a>
+      <a href="#payloads">Payload reference</a>
+      <a href="#packs">Rule packs</a>
+      <a href="#waf">WAF coverage</a>
+      <a href="#advanced">Advanced options</a>
+      <a href="#targets">Targets &amp; findings</a>
+      <a href="#progress">Progress &amp; diagnostics</a>
+      <a href="#data">Where data lands</a>
+      <a href="#safety">Safety model</a>
+      <a href="#extend">Extending the chain</a>
+      <a href="#troubleshoot">Troubleshooting</a>
+    </nav>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="blueprint" aria-labelledby="blueprint-title">
+      <h2 id="blueprint-title">Pipeline blueprint</h2>
+      <p>
+        A scan is a single pass over five stages. Stage <span>n+1</span> only runs when
+        stage <span>n</span> produced in-scope input, so a dead target costs one
+        subfinder run rather than a full sweep.
+      </p>
+
+      <div class="flow">
+        <article class="flow-step">
+          <p class="num">01</p>
+          <h3>subfinder</h3>
+          <p class="io"><b>in</b>apex domain</p>
+          <p class="io"><b>out</b>subdomains</p>
+        </article>
+        <article class="flow-step">
+          <p class="num">02</p>
+          <h3>dnsx</h3>
+          <p class="io"><b>in</b>subdomains</p>
+          <p class="io"><b>out</b>resolving hosts + A records</p>
+        </article>
+        <article class="flow-step">
+          <p class="num">03</p>
+          <h3>httpx</h3>
+          <p class="io"><b>in</b>resolving hosts</p>
+          <p class="io"><b>out</b>live URLs, status, title, tech</p>
+        </article>
+        <article class="flow-step">
+          <p class="num">04</p>
+          <h3>katana</h3>
+          <p class="io"><b>in</b>live URLs</p>
+          <p class="io"><b>out</b>crawled endpoints</p>
+        </article>
+        <article class="flow-step">
+          <p class="num">05</p>
+          <h3>nuclei</h3>
+          <p class="io"><b>in</b>endpoints (max 500)</p>
+          <p class="io"><b>out</b>findings → SQLite</p>
+        </article>
+      </div>
+
+      <div class="callout">
+        <b>Re-validation between stages.</b> Every hostname or URL that appears in a tool's
+        output passes the same gate: hostname grammar, apex suffix match, out-of-scope
+        list. A malicious or stale record such as <code>evil.other-scope.invalid</code>
+        or a shell fragment is dropped before it can reach the next argv.
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="layers" aria-labelledby="layers-title">
+      <h2 id="layers-title">What gets touched</h2>
+      <p>
+        Recon is not the same as exploitation. Four of the five stages only make read
+        requests; the fifth depends entirely on which templates you own.
+      </p>
+
+      <div class="wrap-table">
+        <table class="layers">
+          <caption class="visually-hidden">Per-stage network behaviour</caption>
+          <thead>
+            <tr>
+              <th scope="col">Stage</th>
+              <th scope="col">Talks to</th>
+              <th scope="col">Traffic</th>
+              <th scope="col">Effect on the target</th>
+              <th scope="col">Skipped when</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>subfinder</td>
+              <td>Public OSINT sources (certificate transparency, search indexes, DNS datasets)</td>
+              <td>HTTPS to third parties</td>
+              <td>None — the target is never contacted in this stage</td>
+              <td>Binary missing</td>
+            </tr>
+            <tr>
+              <td>dnsx</td>
+              <td>Recursive DNS resolvers</td>
+              <td>DNS queries (UDP/TCP 53)</td>
+              <td>None — name lookups only, no TCP session with the host</td>
+              <td>Binary missing; if it returns nothing, all names are still probed</td>
+            </tr>
+            <tr>
+              <td>httpx</td>
+              <td>Target web ports (80/443 and any explicit ports in the URL)</td>
+              <td>HTTP GET/HEAD, TLS handshake</td>
+              <td>Read-only requests; the target's own access logs will show them</td>
+              <td>No live hosts</td>
+            </tr>
+            <tr>
+              <td>katana</td>
+              <td>Target web application</td>
+              <td>HTTP GET crawl, JavaScript parsing</td>
+              <td>Read-only crawl. Forms are not submitted and no credentials are sent</td>
+              <td>Binary missing — nuclei receives the live URLs instead</td>
+            </tr>
+            <tr>
+              <td>nuclei</td>
+              <td>Target web application</td>
+              <td>Template-defined HTTP requests (multi-step chains possible)</td>
+              <td>Depends on the template. <b>Intrusive and DoS tags are excluded by default</b></td>
+              <td>No input list, or binary missing</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warn">
+        <b>Nuclei is the only stage that can be noisy.</b> It replays community templates,
+        and a small number of them fuzz, brute-force or hammer endpoints. NEXUS excludes
+        templates tagged <code>intrusive</code> or <code>dos</code> unless you override
+        <code>NEXUS_NUCLEI_EXCLUDE_TAGS</code>. Read a template before you enable anything
+        that changes state on a production host.
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="stages" aria-labelledby="stages-title">
+      <h2 id="stages-title">Stage by stage</h2>
+
+      <article class="tool" id="subfinder">
+        <div class="tool-head">
+          <h3>subfinder</h3>
+          <span class="tag">stage 01</span>
+          <span class="tag">passive enumeration</span>
+        </div>
+        <dl>
+          <dt>What it does</dt>
+          <dd>Asks dozens of public sources — certificate transparency logs, search engines, DNS datasets — which names are known to belong to the apex domain. It never guesses: everything it returns was published somewhere already.</dd>
+          <dt>What it touches</dt>
+          <dd>Third-party APIs, not your target. This is the only stage that costs no packets to the scope itself.</dd>
+          <dt>Command</dt>
+          <dd>
+            <pre class="cmd"><span class="p">$</span> subfinder -d &lt;apex&gt; -silent -all -o logs/&lt;scan&gt;.subfinder.out</pre>
+          </dd>
+          <dt>What NEXUS reads</dt>
+          <dd>One hostname per line. Each name is checked against the hostname grammar, the apex suffix and the out-of-scope list; rejects are counted and reported as a warning rather than silently dropped.</dd>
+          <dt>Output lands in</dt>
+          <dd>Assets tab (<code>subdomain</code>), the <code>subs.txt</code> stage file, and the counter <b>N subs</b>.</dd>
+          <dt>Failure mode</dt>
+          <dd>No names in scope → the scan stops before any stage that would touch the target.</dd>
+        </dl>
+      </article>
+
+      <article class="tool" id="dnsx">
+        <div class="tool-head">
+          <h3>dnsx</h3>
+          <span class="tag">stage 02</span>
+          <span class="tag">resolution filter</span>
+        </div>
+        <dl>
+          <dt>What it does</dt>
+          <dd>Resolves every discovered name and keeps the ones that actually answer. Most subdomain lists contain dead entries; dropping them early saves the slower HTTP stages from timing out on nothing.</dd>
+          <dt>What it touches</dt>
+          <dd>Recursive DNS resolvers. A name lookup, nothing more — no HTTP request is sent to the host.</dd>
+          <dt>Command</dt>
+          <dd>
+            <pre class="cmd"><span class="p">$</span> dnsx -l logs/&lt;scan&gt;.subs.txt -silent -json -a -o logs/&lt;scan&gt;.dnsx.jsonl</pre>
+          </dd>
+          <dt>What NEXUS reads</dt>
+          <dd>One JSON object per resolving name (<code>{"host":"…","a":["…"],"status_code":"NOERROR"}</code>). The parser also accepts the older <code>host [A] [ip]</code> form and strips ANSI colour codes, because dnsx colourises output even when piped.</dd>
+          <dt>Output lands in</dt>
+          <dd>Assets tab (<code>host</code>, with the IP as metadata) and the counter <b>N live</b> after probing.</dd>
+          <dt>Failure mode</dt>
+          <dd><b>Zero resolutions no longer abort the scan.</b> NEXUS warns and probes every in-scope name anyway, because httpx resolves names itself.</dd>
+        </dl>
+        <div class="callout">
+          Real example: <code>example.com [A] [104.20.23.154]</code> wrapped in colour escapes was
+          silently resolving 0 of 37 hosts in an earlier build. The parser now has a regression
+          suite (<code>tests/dnsx-parse-test.js</code>) built from a live capture of that output.
+        </div>
+      </article>
+
+      <article class="tool" id="httpx">
+        <div class="tool-head">
+          <h3>httpx</h3>
+          <span class="tag">stage 03</span>
+          <span class="tag">live probe</span>
+        </div>
+        <dl>
+          <dt>What it does</dt>
+          <dd>Speaks HTTP to each resolving host to find out which ones actually serve a web application, then fingerprints them: status code, page title, detected technologies (server, CDN, framework, WAF).</dd>
+          <dt>What it touches</dt>
+          <dd>The target's web ports. These are ordinary requests — they appear in the target's access logs, so keep the volume sane.</dd>
+          <dt>Command</dt>
+          <dd>
+            <pre class="cmd"><span class="p">$</span> httpx -l logs/&lt;scan&gt;.hosts.txt -silent -json -status-code -title -tech-detect -timeout 10 -o logs/&lt;scan&gt;.httpx.jsonl</pre>
+          </dd>
+          <dt>What NEXUS reads</dt>
+          <dd>One JSON object per URL. The hostname is re-checked against scope <b>again</b> here, because a redirect can point anywhere — anything outside the apex is dropped.</dd>
+          <dt>Output lands in</dt>
+          <dd>Assets tab (<code>url</code> with status), Raw tab (the JSON), counter <b>N live</b>, and <code>live.txt</code> for katana.</dd>
+          <dt>Failure mode</dt>
+          <dd>Nothing live → the scan finishes cleanly with zero findings instead of running nuclei against an empty list.</dd>
+        </dl>
+      </article>
+
+      <article class="tool" id="katana">
+        <div class="tool-head">
+          <h3>katana</h3>
+          <span class="tag">stage 04</span>
+          <span class="tag">crawl</span>
+        </div>
+        <dl>
+          <dt>What it does</dt>
+          <dd>Crawls each live URL and extracts endpoints: links, form actions, API routes found inside JavaScript files. This is what turns "site is up" into a list of things worth scanning.</dd>
+          <dt>What it touches</dt>
+          <dd>The web application, following links. Depth is capped at 2, requests at 100/second, crawling at 3 minutes. Forms are not submitted.</dd>
+          <dt>Command</dt>
+          <dd>
+            <pre class="cmd"><span class="p">$</span> katana -list logs/&lt;scan&gt;.live.txt -silent -d 2 -jc -rl 100 -ct 3m -timeout 10 -o logs/&lt;scan&gt;.katana.out</pre>
+          </dd>
+          <dt>What NEXUS reads</dt>
+          <dd>One URL per line, each re-validated against scope. Results are merged with the live URLs, de-duplicated, and trimmed to <b>500 endpoints</b> so nuclei gets a bounded, meaningful input list.</dd>
+          <dt>Output lands in</dt>
+          <dd>Assets tab (<code>endpoint</code>), counter <b>N paths</b>, and <code>endpoints.txt</code>.</dd>
+          <dt>Failure mode</dt>
+          <dd>Katana missing → nuclei scans the live URLs instead of the crawled paths.</dd>
+        </dl>
+      </article>
+
+      <article class="tool" id="nuclei">
+        <div class="tool-head">
+          <h3>nuclei</h3>
+          <span class="tag">stage 05</span>
+          <span class="tag">template scanning</span>
+        </div>
+        <dl>
+          <dt>What it does</dt>
+          <dd>Runs community-written detection templates against the endpoint list: exposed panels, misconfigurations, known CVEs, weak TLS, information disclosure. Each template describes its own request and its own match condition.</dd>
+          <dt>What it touches</dt>
+          <dd>The target application, with template-generated requests. This is the stage where a template choice decides how gentle or how invasive a scan is.</dd>
+          <dt>Command</dt>
+          <dd>
+            <pre class="cmd"><span class="p">$</span> nuclei -l logs/&lt;scan&gt;.endpoints.txt -jsonl -silent \
+    -severity &lt;from options&gt; -timeout 10 -retries 1 -rate-limit &lt;options&gt; \
+    -etags &lt;exclude&gt; [-tags &lt;include&gt;] -ni -o logs/&lt;scan&gt;.nuclei.jsonl</pre>
+          </dd>
+          <dt>Runtime reality</dt>
+          <dd>
+            A full template set is <b>13,687 templates</b>; the critical/high slice is
+            <b>4,912</b>, and <b>4,388</b> after intrusive/DoS exclusions. Multiply that by
+            the endpoint count and you have the run time: 40 endpoints ≈ 175k requests
+            ≈ 20 minutes at 150 req/s, while 500 endpoints is roughly 4 hours. That is why
+            the budget exists and why <b>partial results are kept</b> when a scan is
+            stopped: a long run is not the same thing as a clean run.
+          </dd>
+          <dt>Safe defaults</dt>
+          <dd><code>-etags intrusive,dos</code> keeps damaging templates out of the run; <code>-ni</code> disables the interactsh callback server, so the scan does not hand your target list to a third-party OAST service. Turn the callback path back on only if you need blind-SSRF detection and accept that trade.</dd>
+          <dt>What NEXUS reads</dt>
+          <dd>JSONL findings. Severity is normalised to <b>Critical / High / Med / Low</b>, and the proof string keeps the template id, endpoint, matcher and extracted values — after the masking engine has run over it.</dd>
+          <dt>Output lands in</dt>
+          <dd><code>findings</code> table with <code>verified = 0</code>, the Findings panel, and the counter <b>N findings</b>. Nothing is ever marked verified automatically — that is your judgement call.</dd>
+          <dt>Failure mode</dt>
+          <dd>No templates installed → the stage reports it and the scan still completes.</dd>
+        </dl>
+      </article>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="payloads" aria-labelledby="payloads-title">
+      <h2 id="payloads-title">Payload reference</h2>
+      <p class="docs-note">
+        A curated library, not a fuzzer wordlist. Each family explains where the
+        class lives, what has to be true before it is a finding, and which encoding
+        contexts the payload is written for. The Payloads page adds a synthesiser
+        that derives encoded variants from any seed.
+      </p>
+      <div id="docs-payloads"></div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="packs" aria-labelledby="packs-title">
+      <h2 id="packs-title">Rule packs</h2>
+      <p class="docs-note">
+        A pack is one hunting intent expressed twice: as scanner options the
+        orchestrator can validate, and as the manual checklist no scanner performs.
+        Applying a pack fills the scan form; it never starts a scan.
+      </p>
+      <div id="docs-packs"></div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="waf" aria-labelledby="waf-title">
+      <h2 id="waf-title">WAF coverage</h2>
+      <p class="docs-note">
+        Built from exported F5 BIG-IP ASM and Imperva SecureSphere policies. Every
+        gap below cites the rule, the counter or the switch that proves it — if the
+        export changes, rebuild the profile and the numbers move with it.
+      </p>
+      <div id="docs-waf"></div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="advanced" aria-labelledby="advanced-title">
+      <h2 id="advanced-title">Advanced options</h2>
+      <p>
+        The intake form needs a host, a host:port or an http(s) URL. Everything below is optional,
+        lives behind the "Advanced options" disclosure, and is validated server-side
+        before it can reach an argv — invalid values come back with a reason instead of
+        being silently ignored.
+      </p>
+
+      <div class="wrap-table">
+        <table class="layers">
+          <thead>
+            <tr>
+              <th scope="col">Field</th>
+              <th scope="col">What it changes</th>
+              <th scope="col">Default</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Preset</td>
+              <td>Loads the rows below for a quick, standard or deep pass. Every field stays editable afterwards — the preset is a starting point, not a mode.</td>
+              <td>quick</td>
+            </tr>
+            <tr>
+              <td>Seed URLs</td>
+              <td>Extra in-scope URLs probed alongside subfinder's output. Useful when passive enumeration is thin, or when you already know the hosts that matter. Must sit under the same apex.</td>
+              <td>none</td>
+            </tr>
+            <tr>
+              <td>Ports</td>
+              <td><code>httpx -ports</code>: also probe services on non-standard ports (8080, 8443, 9000…).</td>
+              <td>80 / 443</td>
+            </tr>
+            <tr>
+              <td>Budget</td>
+              <td>Wall-clock limit for the whole scan. When it expires the running stage is stopped and its <b>partial output is still parsed</b>, so a cut-off scan is not reported as a clean one.</td>
+              <td>20 min</td>
+            </tr>
+            <tr>
+              <td>nuclei severity</td>
+              <td><code>-severity</code>. Narrowing this is the single biggest lever on run time.</td>
+              <td>critical,high</td>
+            </tr>
+            <tr>
+              <td>Rate limit</td>
+              <td>Requests per second for katana and nuclei. Lower it for fragile production hosts.</td>
+              <td>150</td>
+            </tr>
+            <tr>
+              <td>Crawl depth</td>
+              <td><code>katana -d</code>: 1 is the entry pages, 3 goes deep into a site.</td>
+              <td>2</td>
+            </tr>
+            <tr>
+              <td>Max endpoints</td>
+              <td>How many URLs nuclei receives. This is coverage against minutes in one number.</td>
+              <td>40</td>
+            </tr>
+            <tr>
+              <td>Include / exclude tags</td>
+              <td><code>nuclei -tags</code> and <code>-etags</code>. The quick preset includes cve, exposure, misconfiguration, default-login and takeover templates.</td>
+              <td>exclude intrusive,dos</td>
+            </tr>
+            <tr>
+              <td>Request headers</td>
+              <td>Auth headers or cookies for scanning behind a session. Held in memory only, never stored, and masked as <code>[REDACTED]</code> in the terminal.</td>
+              <td>none</td>
+            </tr>
+            <tr>
+              <td>Skip stages</td>
+              <td>Run recon only (skip nuclei), or reuse a list you already have (skip subfinder, supply seeds). httpx is never skippable — it is the stage that decides what is alive.</td>
+              <td>none</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout">
+        <b>Request headers are the one field that never persists.</b> They go into the
+        stage argv, are masked in every frame, log file and database write, and disappear
+        when the scan ends. A token that can reach a report can leak, so it never reaches
+        storage at all.
+      </div>
+    </section>
+
+    <section id="targets" aria-labelledby="targets-title">
+      <h2 id="targets-title">Targets, findings and telemetry</h2>
+      <p>
+        A scan target is not always a bare apex. A service on <code>:8443</code> or an
+        application under a path is a normal target, so the intake accepts three forms.
+        The <b>scope unit stays the hostname</b> — that is what subfinder enumerates and
+        what the allow-list vets — while the port and path become seed URLs so httpx and
+        katana probe the service you actually named.
+      </p>
+
+      <div class="wrap-table">
+        <table class="layers">
+          <thead>
+            <tr>
+              <th scope="col">Input</th>
+              <th scope="col">Scope unit</th>
+              <th scope="col">What the pipeline does</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>client.example</code></td>
+              <td>client.example</td>
+              <td>subfinder enumerates the apex; httpx probes 80/443.</td>
+            </tr>
+            <tr>
+              <td><code>client.example:8443</code></td>
+              <td>client.example</td>
+              <td>Port 8443 is stored on the target and added to <code>httpx -ports</code>; both schemes are seeded.</td>
+            </tr>
+            <tr>
+              <td><code>https://client.example:8443/admin</code></td>
+              <td>client.example</td>
+              <td>One https seed for that exact URL; the path is crawled, not guessed.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        Anything else is rejected with a reason: other schemes, credentials in the URL,
+        wildcards, spaces, path traversal, ports outside 1–65535. The parser is covered by
+        <code>tests/target-parse-test.js</code>.
+      </p>
+
+      <h3>Finding detail</h3>
+      <p>
+        Every finding row opens a drawer with four views: <b>Overview</b> (severity,
+        endpoint, template, matcher, timestamp), <b>Remediation</b> (the template's own
+        guidance, or a mapped fix with steps and references), <b>Parsed</b> (the structured
+        proof fields) and <b>Raw JSON</b> (the stored blob, copyable). The same data is
+        available over HTTP:
+      </p>
+      <pre class="cmd"><span class="c"># finding + parsed proof + recommendation</span>
+curl -s http://localhost:3000/api/findings/42 | jq '{severity: .finding.severity, template: .proof.template, fix: .recommendation.summary}'</pre>
+
+      <h3>Stage telemetry</h3>
+      <p>
+        The runner announces a state for every binary — <code>pending</code>,
+        <code>running</code>, <code>done</code>, <code>skipped</code> or
+        <code>failed</code> — as a <code>stage-state</code> frame, and a
+        <code>stage-count</code> frame whenever a stage's artifact grows. nuclei keeps its
+        real percentage from <code>-stats-json</code>. The console shows a five-segment
+        strip under the terminal tabs; the Agent page shows the same data as full rows with
+        counts and durations.
+      </p>
+    </section>
+
+    <section id="progress" aria-labelledby="progress-title">
+      <h2 id="progress-title">Progress &amp; diagnostics</h2>
+      <p>
+        A silent tool on a long scan is indistinguishable from a hung one, so every stage
+        reports while it runs and explains itself when it finishes with nothing. Both
+        kinds of line land on the operator channel (Activity); raw output stays in Raw.
+      </p>
+
+      <pre class="cmd"><span class="c"># nuclei reports its own progress every 5s (from -stats-json); one Activity row
+# rewrites itself and the thin bar under the header becomes a real percentage</span>
+[nexus] nuclei · 61% · 676 request(s) · 158/s · 3 matched · 0 error(s)
+
+<span class="c"># every other stage reports elapsed time and result count</span>
+[nexus] subfinder working · 12s elapsed · 37 subdomain(s) so far
+
+<span class="c"># a stage that ends with nothing says why that is not an error</span>
+[nexus] diagnosis · nuclei finished with zero matches - not necessarily an error.
+        Behind a CDN like Cloudflare most templates are answered with a challenge
+        page, and a hardened stack simply has nothing to match.
+
+<span class="c"># a stage that is actually broken says what to fix</span>
+[nexus] diagnosis · nuclei has no templates installed. Run "nuclei -update-templates"
+        (or clone the nuclei-templates repo) and scan again.</pre>
+
+      <p>
+        <b>Budget is wall-clock.</b> The number in Advanced options is the whole scan's
+        limit, shared by every stage — a slow crawl cannot hand nuclei a fresh 20 minutes
+        afterwards. When it runs out the current stage is stopped and its partial artifact
+        is still parsed, so findings already made are kept.
+      </p>
+
+      <p>
+        <b>Max endpoints</b> is the size of nuclei's target list, and the list is balanced
+        rather than first-come: each host contributes its root plus up to two crawled
+        paths, the rest is filled round-robin with deeper paths, and WAF challenge URLs
+        (<code>_Incapsula_Resource</code>, <code>/cdn-cgi/</code>) are dropped. With many
+        live hosts and a small cap, breadth wins; raise the cap to go deeper.
+      </p>
+
+      <p>
+        <b>The list is trimmed to fit the clock.</b> Before nuclei starts, NEXUS counts
+        the templates matching your severity/tag filter (<code>nuclei -tl</code>, cached and
+        run in parallel with recon) and caps the endpoint list so the estimated
+        <i>requests</i> finish inside the remaining budget. The estimate uses 2.5 requests
+        per template per host — measured, not theoretical: this profile averages ~2.4 —
+        and 60% of your rate limit.
+      </p>
+
+      <pre class="cmd">[nexus] nuclei plan · 3,392 template(s) × 11 endpoint(s) ≈ 93,280 request(s) ≈ 17m at ~90/s · 18m budget remaining</pre>
+
+      <p>
+        The 60% factor and a concurrency of 50 (<code>NEXUS_NUCLEI_CONCURRENCY</code>) exist
+        because nuclei's default <code>-c 25</code> only reaches ~76 req/s against a 300 ms
+        target — the configured 150/s is a ceiling, not a promise. Planning on templates
+        alone is the other trap: 3,392 templates × 40 endpoints looks like 134k requests
+        but is ~339k, over an hour at 90 req/s. Both are why a 40-endpoint scan used to
+        die at the 20-minute wall with a quarter of the work done.
+      </p>
+
+      <p>
+        Diagnosis rules cover missing binaries, missing templates, unreachable targets,
+        TLS errors, antivirus or permission blocks, budget exhaustion, kill-switch stops,
+        "exited non-zero and printed nothing", and the per-stage "finished with nothing"
+        cases. Each one names the stage and the next action instead of echoing an exit code.
+      </p>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="data" aria-labelledby="data-title">
+      <h2 id="data-title">Where data lands</h2>
+      <p>Three stores, each with a different lifetime.</p>
+      <ul>
+        <li><b>SQLite</b> (<code>database/nexus.db</code>) — <code>targets</code> holds the authorised apex, wildcard flag and blacklisted ranges; <code>findings</code> holds severity, title, endpoint, the verified flag and the redacted proof; <code>events</code> keeps the console history that survives a page reload; <code>audit</code> records scope decisions, rejections and kill-switch use.</li>
+        <li><b>Stage files</b> (<code>logs/&lt;scan&gt;.*</code>) — one artifact per stage, written by the tool itself. NEXUS scrubs each one in place after parsing, because tools happily echo response headers into their own output files.</li>
+        <li><b>Live stream</b> — WebSocket frames, split into Activity (operator messages) and Raw (tool stdout/stderr). Masked before transmission, same as everything else.</li>
+      </ul>
+      <div class="callout">
+        <b>Redaction happens first, not last.</b> Authorization headers, cookies, API keys,
+        signed URLs and fourteen other credential families are replaced with
+        <code>[REDACTED]</code> on the way in — before SQLite, before the log file, before
+        the socket. The audit log is masked through the same function.
+      </div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="safety" aria-labelledby="safety-title">
+      <h2 id="safety-title">Safety model</h2>
+      <ul>
+        <li><b>Scope firewall.</b> Targets must match the hostname grammar, must not appear in <code>config/scope.json</code>, and must not resolve into private, loopback, link-local, CGNAT or cloud-metadata ranges.</li>
+        <li><b>No shell, ever.</b> Every child process is spawned with an argv array and <code>shell:false</code>. Tool output is parsed as data and re-validated before it can become an argument, so a hostile record cannot inject a command.</li>
+        <li><b>Kill switch.</b> Each stage runs in its own process group; the emergency stop terminates the whole tree and records who pressed it.</li>
+        <li><b>Bounded work.</b> Per-stage output is capped at 20 000 lines, a scan at 15 minutes, endpoints at 500, concurrency at two scans, API writes at 120/minute.</li>
+        <li><b>Local by default.</b> The server binds to <code>127.0.0.1</code>. Binding elsewhere requires an API token, WebSocket upgrades are origin-checked, and a mismatched Host header is answered with 421.</li>
+      </ul>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="extend" aria-labelledby="extend-title">
+      <h2 id="extend-title">Extending the chain</h2>
+      <p>Adding a sixth stage is four edits and one test file.</p>
+      <ol>
+        <li>Register the binary so <code>resolveTool()</code> finds it: add an entry to <code>config/tools.json</code> (or set <code>NEXUS_BIN_&lt;TOOL&gt;</code>).</li>
+        <li>Add it to the <code>TOOLCHAIN</code> array so the Toolchain card reports version and availability.</li>
+        <li>Write the stage block in <code>runPipeline()</code>: spawn with argv, read the artifact, validate every host against <code>validateDiscoveredHost()</code>, emit <code>asset</code> and <code>progress</code> frames, and copy the artifact for the next stage.</li>
+        <li>Scrub the artifact with <code>sanitizeFile()</code> after parsing.</li>
+        <li>Add a mock under <code>tests/mocks/</code> and an assertion in <code>tests/smoke-test.js</code> so the chain stays green without live targets.</li>
+      </ol>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
+    <section id="troubleshoot" aria-labelledby="troubleshoot-title">
+      <h2 id="troubleshoot-title">Troubleshooting</h2>
+      <ul>
+        <li><b>Toolchain shows a red "missing".</b> The binary is not on <code>PATH</code> and not pinned in <code>config/tools.json</code>. Plugins from other ecosystems share these names — a Python <code>httpx</code> is not ProjectDiscovery's — which is why NEXUS probes <code>-version</code> and rejects anything printing a usage screen.</li>
+        <li><b>37 subs, 0 live.</b> If dnsx returns nothing, NEXUS now says so and probes every in-scope name anyway. If a scan still ends with zero live hosts, the names are genuinely unreachable from this network.</li>
+        <li><b>Nuclei finds nothing.</b> Check templates are installed: <code>nuclei -tl</code> should list thousands. A templateless nuclei exits cleanly with zero findings.</li>
+        <li><b>"port 3000 already in use".</b> Another instance is running. Set <code>PORT</code> or stop the old process.</li>
+      </ul>
+    </section>
+
+    <div class="docfoot">
+      <span>NEXUS-BOUNTY v0.4.0 — local recon orchestrator</span>
+      <span><a href="/">Back to the console</a> · <a href="https://github.com/projectdiscovery">ProjectDiscovery tooling</a></span>
+    </div>
+
+  </div>
+  </div>
+</div>
+<script src="/docs.js" defer></script>
+</body>
+</html>

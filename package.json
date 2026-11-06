@@ -1,0 +1,28 @@
+{
+  "name": "nexus-bounty-agent",
+  "version": "0.6.0",
+  "private": true,
+  "description": "NEXUS-BOUNTY - scope-guarded bug bounty recon orchestration backend + payload forge (express + ws + sqlite)",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "smoke": "node tests/smoke-test.js",
+    "parse": "node tests/dnsx-parse-test.js",
+    "test": "node tests/nuclei-endpoints-test.js && node tests/dnsx-parse-test.js && node tests/diagnosis-test.js && node tests/target-parse-test.js && node tests/endpoint-host-test.js && node tests/hunt-test.js && node tests/waf-test.js && node tests/smoke-test.js",
+    "hunt": "node tests/hunt-test.js",
+    "endpoints": "node tests/endpoint-host-test.js",
+    "waf": "node tests/waf-test.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.4.1",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "playwright": "^1.64.1",
+    "pptxgenjs": "^4.0.1",
+    "ws": "^8.18.0"
+  }
+}

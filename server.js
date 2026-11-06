@@ -1,0 +1,3794 @@
+'use strict';
+
+/**
+ * NEXUS-BOUNTY :: backend orchestrator
+ * ---------------------------------------------------------------------------
+ * Local-only bug bounty recon control plane. Three hard rules:
+ *
+ *   1. Scope firewall  - a target must pass a strict domain grammar, must not
+ *                        match the out-of-scope list, and must not resolve to
+ *                        a private / loopback / link-local / metadata address.
+ *   2. No shell        - every child process is spawned with an argv array and
+ *                        shell:false. Discovered hosts are re-validated against
+ *                        a hostname grammar before they touch a command line.
+ *   3. Redaction first - every byte that reaches SQLite, the log files, or the
+ *                        WebSocket passes through the masking engine first.
+ * ---------------------------------------------------------------------------
+ */
+
+const express = require('express');
+const http = require('node:http');
+const path = require('node:path');
+const fs = require('node:fs');
+const net = require('node:net');
+const dns = require('node:dns').promises;
+const crypto = require('node:crypto');
+const { spawn, spawnSync } = require('node:child_process');
+const { WebSocketServer, WebSocket } = require('ws');
+const cors = require('cors');
+const store = require('./database/db');
+const hunt = require('./lib/hunt');
+const waf = require('./lib/waf');
+const browserSession = require('./lib/browser-session');
+const reportExport = require('./lib/report-export');
+const { endpointHost } = require('./lib/endpoints');
+
+// Every audit write goes through the same masking engine as the terminal and
+// the findings table - rejected input is exactly where credentials show up.
+store.setSanitizer((text) => redact(text).text);
+
+/* ========================================================================== *
+ * 1. Configuration
+ * ========================================================================== */
+
+const ROOT = __dirname;
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const LOG_DIR = process.env.NEXUS_LOG_DIR ? path.resolve(process.env.NEXUS_LOG_DIR) : path.join(ROOT, 'logs');
+const DB_DIR = path.join(ROOT, 'database');
+
+for (const dir of [PUBLIC_DIR, LOG_DIR, DB_DIR]) fs.mkdirSync(dir, { recursive: true });
+
+const PORT = Number(process.env.PORT || process.env.NEXUS_PORT || 3000);
+const BIND = process.env.NEXUS_BIND || '127.0.0.1';
+const MAX_CONCURRENT_SCANS = Number(process.env.NEXUS_MAX_SCANS || 2);
+const MAX_STAGE_LINES = Number(process.env.NEXUS_MAX_LINES || 20000);
+const SCAN_TIMEOUT_MS = Number(process.env.NEXUS_SCAN_TIMEOUT_MS || 15 * 60 * 1000);
+/* Safe-by-default nuclei posture: no DoS/intrusive templates, and no OAST
+   callbacks to ProjectDiscovery's interactsh (that would leak target names). */
+const NUCLEI_EXCLUDE_TAGS = process.env.NEXUS_NUCLEI_EXCLUDE_TAGS ?? 'intrusive,dos';
+const NUCLEI_INTERACTSH = process.env.NEXUS_NUCLEI_INTERACTSH === '1';
+/* nuclei's -c default of 25 cannot reach the configured rate on a slow target:
+   measured against a 300 ms server it delivers ~76 rps, so a 40-endpoint scan
+   of 3,393 templates needs 30 minutes and dies on the 20-minute budget. 50 gets
+   ~135 rps at the same latency and keeps the rate limit reachable. */
+const NUCLEI_CONCURRENCY = Number(process.env.NEXUS_NUCLEI_CONCURRENCY || 50);
+/* How often a running stage reports progress (artifact line count + elapsed). */
+const TICK_MS = Number(process.env.NEXUS_TICK_MS || 8000);
+const RATE_LIMIT_PER_MIN = Number(process.env.NEXUS_RATE_LIMIT || 120);
+const API_TOKEN = process.env.NEXUS_API_TOKEN || null;
+
+/**
+ * Out-of-scope guardrails.
+ *
+ * `*.suffix` performs a suffix match, `host` is exact-or-subdomain,
+ * `*` alone blocks everything (fail closed).
+ *
+ * THIS LIST IS A TEMPLATE. Paste the programme's real exclusion list here
+ * (and/or in config/scope.json) before pointing the agent at a target.
+ */
+const DEFAULT_OUT_OF_SCOPE = [
+  '*.gov',
+  '*.mil',
+  'example.com',
+  'example.net',
+  'example.org',
+  'localhost',
+];
+
+/** RFC1918 + loopback + link-local + CGNAT + multicast + IPv6 local ranges. */
+const DEFAULT_BLOCKED_CIDRS = [
+  '0.0.0.0/8',
+  '10.0.0.0/8',
+  '100.64.0.0/10',
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  '172.16.0.0/12',
+  '192.0.0.0/24',
+  '192.168.0.0/16',
+  '198.18.0.0/15',
+  '224.0.0.0/4',
+  '240.0.0.0/4',
+  '::1/128',
+  'fc00::/7',
+  'fe80::/10',
+];
+
+function loadScopeRules() {
+  const rules = {
+    outOfScope: [...DEFAULT_OUT_OF_SCOPE],
+    blockedCidrs: [...DEFAULT_BLOCKED_CIDRS],
+    /* Ranges the operator declares as their own lab. Empty by default: a
+       private address is only reachable when it is named here, so the SSRF
+       guard stays closed for everything else. */
+    privateAllowlist: [],
+  };
+  const file = path.join(ROOT, 'config', 'scope.json');
+  try {
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Array.isArray(parsed.outOfScope)) rules.outOfScope = parsed.outOfScope;
+      if (Array.isArray(parsed.blockedCidrs)) rules.blockedCidrs = parsed.blockedCidrs;
+      if (Array.isArray(parsed.privateAllowlist)) rules.privateAllowlist = parsed.privateAllowlist;
+    }
+  } catch (err) {
+    console.warn(`[scope] config/scope.json is invalid, using defaults: ${err.message}`);
+  }
+  if (process.env.NEXUS_OUT_OF_SCOPE) {
+    rules.outOfScope = process.env.NEXUS_OUT_OF_SCOPE.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return rules;
+}
+
+const SCOPE = loadScopeRules();
+
+/* ========================================================================== *
+ * 2. PII / credential masking engine
+ * ========================================================================== */
+
+const REDACTED = '[REDACTED]';
+
+const REDACTION_RULES = [
+  {
+    name: 'authorization-header',
+    re: /\b((?:proxy-)?authorization\b\s*:\s*)(?!\[REDACTED\])([^\r\n]+)/gi,
+    to: '$1' + REDACTED,
+  },
+  {
+    name: 'cookie-header',
+    re: /\b((?:set-)?cookie\b\s*:\s*)(?!\[REDACTED\])([^\r\n]+)/gi,
+    to: '$1' + REDACTED,
+  },
+  {
+    name: 'bearer-token',
+    re: /\b(bearer\s+)(?!\[REDACTED\])[A-Za-z0-9\-._~+/]{8,}=*/gi,
+    to: '$1' + REDACTED,
+  },
+  {
+    name: 'basic-auth',
+    re: /\b(basic\s+)(?!\[REDACTED\])[A-Za-z0-9+/]{8,}=*/gi,
+    to: '$1' + REDACTED,
+  },
+  {
+    name: 'jwt',
+    re: /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g,
+    to: REDACTED,
+  },
+  {
+    name: 'aws-access-key-id',
+    re: /\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b/g,
+    to: REDACTED,
+  },
+  {
+    name: 'aws-secret-key',
+    re: /\b(aws_secret_access_key|secret_access_key)\b(\s*[:=]\s*)["']?[A-Za-z0-9/+=]{32,}["']?/gi,
+    to: '$1$2' + REDACTED,
+  },
+  {
+    name: 'github-token',
+    re: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+    to: REDACTED,
+  },
+  {
+    name: 'slack-token',
+    re: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
+    to: REDACTED,
+  },
+  {
+    name: 'url-userinfo',
+    re: /\b([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/gi,
+    to: '$1' + REDACTED + '@',
+  },
+  {
+    name: 'presigned-url',
+    re: /\b(X-Amz-(?:Signature|Credential|Security-Token)|X-Goog-(?:Signature|Credential)|sig|signature)=([^&\s"'<>]{6,})/gi,
+    to: '$1=' + REDACTED,
+  },
+  {
+    name: 'secret-kv',
+    re: /\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|secret[_-]?key|private[_-]?key|secret|password|passwd|pwd|session[_-]?id|session|csrf[_-]?token|jwt|token|sig|signature|auth|x-api-key|x-auth-token|x-amz-security-token)\b(\s*["']?\s*[:=]\s*["']?|%3D)(?!\[REDACTED\])[^&\s"'<>,;]{3,}/gi,
+    to: '$1$2' + REDACTED,
+  },
+  {
+    name: 'private-key-block',
+    re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    to: '[REDACTED PRIVATE KEY]',
+  },
+  {
+    name: 'credit-card',
+    re: /\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})\b/g,
+    to: '[REDACTED-PAN]',
+  },
+];
+
+/**
+ * Mask credentials in an arbitrary string.
+ * @param {unknown} input
+ * @returns {{ text: string, hits: string[] }}
+ */
+function redact(input) {
+  if (input === null || input === undefined) return { text: '', hits: [] };
+  let text = typeof input === 'string' ? input : String(input);
+  const hits = [];
+  for (const rule of REDACTION_RULES) {
+    let matched = false;
+    text = text.replace(rule.re, (...args) => {
+      matched = true;
+      // String.replace with a function: rebuild using the $n template.
+      const captures = args.slice(0, -2);
+      return rule.to.replace(/\$(\d)/g, (_, n) => captures[Number(n)] ?? '');
+    });
+    if (matched) hits.push(rule.name);
+  }
+  return { text, hits };
+}
+
+/** Convenience: redact and keep only the text. */
+const clean = (s) => redact(s).text;
+
+/* ========================================================================== *
+ * 3. Scope firewall
+ * ========================================================================== */
+
+const DOMAIN_RE = /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const TLD_RE = /^[a-z]{2,63}$/;
+const HOST_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * Strict target grammar. Rejects anything that could be mistaken for a shell
+ * token, flag, URL, or path: `; | & $ ` ( ) < > space \n ' " *` and friends
+ * simply cannot appear in a valid label.
+ */
+function validateDomain(raw) {
+  if (typeof raw !== 'string') return { ok: false, reason: 'target must be a string' };
+  const input = raw.trim().toLowerCase();
+
+  if (input.length === 0) return { ok: false, reason: 'target is empty' };
+  if (input.length > 253) return { ok: false, reason: 'target exceeds 253 characters' };
+  if (input.includes('..')) return { ok: false, reason: 'target contains an empty label' };
+  if (input.startsWith('*') || input.includes('*')) {
+    return { ok: false, reason: 'wildcards are not accepted - submit the apex domain' };
+  }
+  if (/[/\\:@?#%\s]/.test(input)) {
+    return { ok: false, reason: 'target must be a bare hostname (no scheme, port, path or spaces)' };
+  }
+  /* A bare IPv4 literal is a valid target for a lab host (DVWA on the LAN).
+       The SSRF guard still decides whether it may actually be scanned. */
+    if (net.isIPv4(input)) {
+      return { ok: true, domain: input, isIp: true };
+    }
+
+    if (!DOMAIN_RE.test(input)) {
+      return { ok: false, reason: 'target fails domain regex ^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$' };
+    }
+
+  const labels = input.split('.');
+  for (const label of labels) {
+    if (!LABEL_RE.test(label)) {
+      return { ok: false, reason: `invalid label "${label}" (RFC1035)` };
+    }
+  }
+  const tld = labels[labels.length - 1];
+  if (!TLD_RE.test(tld)) return { ok: false, reason: 'invalid top level domain' };
+  if (labels.length < 2) return { ok: false, reason: 'target must be a fully qualified domain' };
+
+  return { ok: true, domain: input };
+}
+
+/**
+ * Scan targets are richer than scope targets.
+ *
+ *   client.example                     host
+ *   client.example:8443                host + port
+ *   https://client.example:8443/admin  scheme + host + port + path
+ *
+ * The scope unit stays the hostname (that is what subfinder enumerates and
+ * what the allow-list vets), while port/path become seeds so httpx and katana
+ * actually probe the service the operator named. Anything that is not plain
+ * host/host:port/http(s) URL is rejected with a reason the UI can show.
+ */
+function parseScanTarget(raw) {
+  if (typeof raw !== 'string') return { ok: false, reason: 'target must be a string' };
+  let input = raw.trim();
+  if (!input) return { ok: false, reason: 'target is empty' };
+  if (input.length > 2048) return { ok: false, reason: 'target exceeds 2048 characters' };
+  if (/[\s\\'"]/.test(input)) return { ok: false, reason: 'target contains whitespace or quotes' };
+  if (input.includes('*')) return { ok: false, reason: 'wildcards are not accepted - submit the apex domain' };
+  if (input.includes('@')) return { ok: false, reason: 'credentials in a URL are not accepted' };
+
+  let scheme = '';
+  let rest = input;
+
+  const schemeMatch = rest.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+  if (schemeMatch) {
+    scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') {
+      return { ok: false, reason: `scheme "${scheme}" is not supported - use http or https` };
+    }
+    rest = rest.slice(schemeMatch[0].length);
+  }
+
+  const hashAt = rest.indexOf('#');
+  if (hashAt >= 0) rest = rest.slice(0, hashAt);
+
+  let authority = rest;
+  let pathPart = '';
+  const slashAt = rest.indexOf('/');
+  if (slashAt >= 0) {
+    authority = rest.slice(0, slashAt);
+    pathPart = rest.slice(slashAt);
+  }
+
+  let host = authority;
+  let port = '';
+  const portMatch = authority.match(/^(.+):(\d{1,5})$/);
+  if (portMatch) {
+    host = portMatch[1];
+    port = portMatch[2];
+  } else if (authority.includes(':')) {
+    return { ok: false, reason: 'target must be a host, host:port or an http(s) URL' };
+  }
+
+  const grammar = validateDomain(host);
+  if (!grammar.ok) return { ok: false, reason: grammar.reason };
+
+  if (port) {
+    const numeric = Number(port);
+    if (!Number.isInteger(numeric) || numeric < 1 || numeric > 65535) {
+      return { ok: false, reason: 'port must be a number between 1 and 65535' };
+    }
+    port = String(numeric);
+  }
+
+  if (pathPart && (pathPart.includes('..') || /[\u0000-\u001f]/.test(pathPart))) {
+    return { ok: false, reason: 'path contains a traversal sequence or control character' };
+  }
+
+  const authorityOut = port ? `${grammar.domain}:${port}` : grammar.domain;
+  const seeds = [];
+  if (scheme) {
+    seeds.push(`${scheme}://${authorityOut}${pathPart}`);
+  } else {
+    seeds.push(`https://${authorityOut}${pathPart}`);
+    seeds.push(`http://${authorityOut}${pathPart}`);
+  }
+
+  return {
+    ok: true,
+    host: grammar.domain,
+    port: port || '',
+    scheme: scheme || null,
+    path: pathPart || '',
+    seeds: [...new Set(seeds)],
+  };
+}
+
+/** Is `host` inside `apex` (apex itself or a subdomain)? */
+function inApexScope(host, apex) {
+  const h = String(host || '').toLowerCase().replace(/\.$/, '');
+  const a = String(apex || '').toLowerCase();
+  return h === a || h.endsWith(`.${a}`);
+}
+
+/** Match a host against the out-of-scope list. */
+function isOutOfScope(domain, list = SCOPE.outOfScope) {
+  const d = String(domain || '').toLowerCase();
+  for (const rawEntry of list) {
+    const entry = String(rawEntry || '').trim().toLowerCase();
+    if (!entry) continue;
+    if (entry === '*') return true;
+    if (entry.startsWith('*.')) {
+      const suffix = entry.slice(2);
+      if (d === suffix || d.endsWith(`.${suffix}`)) return true;
+    } else if (d === entry || d.endsWith(`.${entry}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function ipv4ToInt(ip) {
+  return ip.split('.').reduce((acc, octet) => ((acc << 8) + Number(octet)) >>> 0, 0);
+}
+
+function cidrContains(ip, cidr) {
+  const [base, bitsRaw] = String(cidr).split('/');
+  const bits = Number(bitsRaw);
+  if (!Number.isInteger(bits)) return false;
+
+  if (net.isIPv4(ip) && net.isIPv4(base)) {
+    if (bits < 0 || bits > 32) return false;
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    return ((ipv4ToInt(ip) & mask) >>> 0) === ((ipv4ToInt(base) & mask) >>> 0);
+  }
+
+  if (net.isIPv6(ip) && net.isIPv6(base)) {
+    // No BigInt-free prefix compare for v6: normalise through a 128-bit buffer.
+    const toBuf = (addr) => {
+      const sections = addr.split('::');
+      const head = sections[0] ? sections[0].split(':') : [];
+      const tail = sections[1] ? sections[1].split(':') : [];
+      const fill = 8 - head.length - tail.length;
+      const groups = [...head, ...Array(Math.max(fill, 0)).fill('0'), ...tail];
+      const buf = Buffer.alloc(16);
+      groups.forEach((g, i) => buf.writeUInt16BE(parseInt(g || '0', 16) & 0xffff, i * 2));
+      return buf;
+    };
+    try {
+      const a = toBuf(ip);
+      const b = toBuf(base);
+      const full = Math.floor(bits / 8);
+      const rem = bits % 8;
+      if (a.subarray(0, full).compare(b.subarray(0, full)) !== 0) return false;
+      if (rem === 0) return true;
+      const mask = 0xff << (8 - rem);
+      return (a[full] & mask) === (b[full] & mask);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  return false;
+}
+
+function isBlockedAddress(address) {
+  if (!address) return true;
+  if (net.isIPv4(address)) return SCOPE.blockedCidrs.some((c) => cidrContains(address, c));
+  if (net.isIPv6(address)) {
+    const lower = address.toLowerCase();
+    const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return isBlockedAddress(mapped[1]);
+    return SCOPE.blockedCidrs.some((c) => cidrContains(lower, c));
+  }
+  return true;
+}
+
+/**
+ * Resolve a hostname and fail closed if *any* answer is a non-public address.
+ * NXDOMAIN is not fatal (there is simply nothing to scan) but private answers
+ * are a hard stop: that is an SSRF attempt against the operator's own network.
+ */
+async function assertPublicHost(host, extraCidrs = []) {
+  const addresses = [];
+  try {
+    const records = await dns.lookup(host, { all: true, verbatim: true });
+    for (const r of records) addresses.push(r.address);
+  } catch (err) {
+    return {
+      ok: true,
+      resolved: false,
+      addresses,
+      warning: `DNS resolution failed (${err.code || err.message}) - proceeding, host may not exist`,
+    };
+  }
+
+  const inPrivateAllowlist = (address) =>
+    (SCOPE.privateAllowlist || []).some((cidr) => cidrContains(address, cidr));
+
+  for (const address of addresses) {
+    /* An operator-declared lab range is the one exception to the SSRF guard. */
+    if (inPrivateAllowlist(address)) continue;
+    if (isBlockedAddress(address)) {
+      return {
+        ok: false,
+        resolved: true,
+        addresses,
+        reason: `target resolves to non-public address ${address} (SSRF guard)`,
+      };
+    }
+    for (const cidr of extraCidrs) {
+      if (cidrContains(address, cidr)) {
+        return {
+          ok: false,
+          resolved: true,
+          addresses,
+          reason: `target resolves into target blacklist CIDR ${cidr}`,
+        };
+      }
+    }
+  }
+
+  return { ok: true, resolved: true, addresses };
+}
+
+/**
+ * Full pre-flight for a target submission: grammar -> policy -> DNS.
+ * Returns a normalised record or a machine-readable rejection.
+ */
+async function vetTarget(rawTarget, opts = {}) {
+  const grammar = validateDomain(rawTarget);
+  if (!grammar.ok) return { ok: false, code: 'INVALID_TARGET', reason: grammar.reason };
+
+  const domain = grammar.domain;
+
+  /* A private IP literal is only scannable when the operator named its range in
+     config/scope.json -> privateAllowlist. Everything else keeps the SSRF guard. */
+  if (grammar.isIp) {
+    const allowed = (SCOPE.privateAllowlist || []).some((cidr) => cidrContains(domain, cidr));
+    if (!allowed && isBlockedAddress(domain)) {
+      return {
+        ok: false,
+        code: 'PRIVATE_IP_NOT_ALLOWED',
+        reason: `${domain} is a private address. Add the range to privateAllowlist in config/scope.json to scan your own lab.`,
+      };
+    }
+  }
+
+  if (isOutOfScope(domain)) {
+    return { ok: false, code: 'OUT_OF_SCOPE', reason: `${domain} matches the out-of-scope list` };
+  }
+
+  const stored = opts.targetRecord || store.getTargetByDomain(domain);
+  const extraCidrs = [];
+  if (stored?.blacklist_cidrs) {
+    try {
+      const parsed = JSON.parse(stored.blacklist_cidrs);
+      if (Array.isArray(parsed)) extraCidrs.push(...parsed.filter((c) => typeof c === 'string'));
+    } catch (_) {
+      /* malformed row: ignore */
+    }
+  }
+
+  const dnsCheck = await assertPublicHost(domain, extraCidrs);
+  if (!dnsCheck.ok) {
+    return { ok: false, code: 'BLOCKED_ADDRESS', reason: dnsCheck.reason, addresses: dnsCheck.addresses };
+  }
+
+  return {
+    ok: true,
+    domain,
+    target: stored || null,
+    addresses: dnsCheck.addresses,
+    warning: dnsCheck.warning || null,
+  };
+}
+
+/** Re-validate a discovered host before it is handed to the next tool. */
+/**
+ * Lab apps often emit absolute links pointing at localhost (DVWA bakes its
+ * BASE_URL in). When the target is an IP on the allowlist, those links are the
+ * same service under a different name — rewrite to the target so the crawl can
+ * continue, then let the normal scope check decide.
+ */
+function rewriteLabAlias(url, apex) {
+  if (!net.isIPv4(String(apex || ''))) return url;
+  return String(url).replace(/\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?=[:/]|$)/i, `//${apex}`);
+}
+
+function validateDiscoveredHost(host, apex) {
+  const h = String(host || '').trim().toLowerCase();
+  const apexIsIp = net.isIPv4(String(apex || ''));
+  if (net.isIPv4(h) || apexIsIp) {
+    if (h !== String(apex || '').toLowerCase()) {
+      return { ok: false, reason: `host escapes apex scope ${apex}` };
+    }
+    if (isOutOfScope(h)) return { ok: false, reason: 'host matches out-of-scope list' };
+    return { ok: true, host: h };
+  }
+  if (!HOST_RE.test(h)) return { ok: false, reason: 'host fails hostname grammar' };
+  if (!inApexScope(h, apex)) return { ok: false, reason: `host escapes apex scope ${apex}` };
+  if (isOutOfScope(h)) return { ok: false, reason: 'host matches out-of-scope list' };
+  return { ok: true, host: h };
+}
+
+/* ========================================================================== *
+ * 4. Child-process manager + emergency kill switch
+ * ========================================================================== */
+
+/** scanId -> { child, pid, stage, startedAt, status, killed, lines, buffers } */
+const activeScans = new Map();
+const toolCache = new Map();
+let toolsConfigCache = null;
+
+/**
+ * config/tools.json lets you pin absolute binaries without editing PATH:
+ *   { "subfinder": "C:/tools/subfinder.exe", "httpx": "...", "nuclei": "..." }
+ * Precedence: NEXUS_BIN_* env var > config/tools.json > PATH lookup.
+ */
+function toolConfig() {
+  if (toolsConfigCache) return toolsConfigCache;
+  toolsConfigCache = {};
+  try {
+    const file = path.join(ROOT, 'config', 'tools.json');
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed && typeof parsed === 'object') toolsConfigCache = parsed;
+    }
+  } catch (err) {
+    console.warn(`[tools] config/tools.json is invalid: ${err.message}`);
+  }
+  return toolsConfigCache;
+}
+
+function resolveTool(name) {
+  if (toolCache.has(name)) return toolCache.get(name);
+  const result = discoverTool(name);
+  toolCache.set(name, result);
+  return result;
+}
+
+function discoverTool(name) {
+  const envKey = `NEXUS_BIN_${name.toUpperCase()}`;
+  const fromEnv = process.env[envKey];
+  const configured = typeof fromEnv === 'string' && fromEnv ? fromEnv : toolConfig()[name];
+  const source = fromEnv ? envKey : 'config/tools.json';
+
+  if (configured !== undefined && configured !== null && configured !== '') {
+    if (typeof configured !== 'string') {
+      return { ok: false, reason: `${source} entry for ${name} must be a string` };
+    }
+    const resolved = path.isAbsolute(configured) ? configured : path.join(ROOT, configured);
+    if (!fs.existsSync(resolved)) {
+      return { ok: false, reason: `${source} points at a missing file: ${resolved}` };
+    }
+    const inMocks = resolved.replace(/\\/g, '/').includes('/tests/mocks/');
+    if (inMocks && process.env.NEXUS_ALLOW_MOCK_TOOLS !== '1') {
+      return { ok: false, reason: 'mock tool refused: set NEXUS_ALLOW_MOCK_TOOLS=1 for local tests only' };
+    }
+    const isJs = /\.(c|m)?js$/i.test(resolved);
+    const spec = {
+      ok: true,
+      cmd: isJs ? process.execPath : resolved,
+      baseArgs: isJs ? [resolved] : [],
+      label: name,
+      version: null,
+      source,
+    };
+    if (inMocks) return spec;
+    const identity = toolIdentity(spec.cmd, name);
+    return identity.ok ? { ...spec, version: identity.version } : { ok: false, reason: identity.detail };
+  }
+
+  const probe = spawnSync(process.platform === 'win32' ? 'where' : 'which', [name], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (probe.status === 0 && String(probe.stdout || '').trim()) {
+    const binary = String(probe.stdout).split(/\r?\n/)[0].trim();
+    const identity = toolIdentity(binary, name);
+    return identity.ok
+      ? { ok: true, cmd: binary, baseArgs: [], label: name, version: identity.version, source: 'PATH' }
+      : { ok: false, reason: identity.detail };
+  }
+  return { ok: false, reason: `${name} is not installed or not on PATH` };
+}
+
+/**
+ * `httpx` is also the name of a popular Python HTTP client, so a bare PATH hit
+ * is not proof that we found ProjectDiscovery's scanner. Every binary must
+ * answer `-version` with a version banner and must not print usage text.
+ * Set NEXUS_SKIP_TOOL_IDENTITY=1 only if you know why you need to.
+ */
+function toolIdentity(binary, name) {
+  if (process.env.NEXUS_SKIP_TOOL_IDENTITY === '1') return { ok: true, version: null };
+
+  const probe = spawnSync(binary, ['-version'], {
+    encoding: 'utf8',
+    timeout: 10000,
+    windowsHide: true,
+  });
+  if (probe.error) {
+    return { ok: false, detail: `${name}: could not run -version (${probe.error.code || probe.error.message})` };
+  }
+  const text = `${probe.stdout || ''}\n${probe.stderr || ''}`;
+
+  // argparse-style CLIs (the Python httpx) answer with a usage dump, not a version.
+  if (/^\s*usage:/im.test(text) || /no such option/i.test(text)) {
+    return { ok: false, detail: `${binary} is not a ${name} CLI (prints usage, not a version banner)` };
+  }
+
+  const match =
+    text.match(/(?:current|engine)?\s*version[:\s]+v?(\d+\.\d+(?:\.\d+)?)/i) ||
+    text.match(/\bv(\d+\.\d+\.\d+)\b/);
+
+  if (!match) {
+    const first = text.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || 'no output';
+    return {
+      ok: false,
+      detail: `${binary} is not ProjectDiscovery ${name} (reports: "${first.slice(0, 90)}")`,
+    };
+  }
+  return { ok: true, version: `v${match[1]}` };
+}
+
+const TOOLCHAIN = [
+  { name: 'subfinder', role: 'subdomain enumeration' },
+  { name: 'dnsx', role: 'DNS resolution filter' },
+  { name: 'httpx', role: 'live HTTP probe' },
+  { name: 'katana', role: 'crawl / endpoint discovery' },
+  { name: 'nuclei', role: 'template scanning' },
+];
+
+function toolReport() {
+  return TOOLCHAIN.map((entry) => {
+    const r = resolveTool(entry.name);
+    return {
+      tool: entry.name,
+      role: entry.role,
+      available: r.ok,
+      version: r.version || null,
+      detail: r.ok ? `${r.cmd}${r.version ? ` (${r.version})` : ''}` : r.reason,
+    };
+  });
+}
+
+/**
+ * Kill a process *tree*.
+ * POSIX: children are spawned detached => own process group => kill(-pid).
+ * Windows: taskkill /T /F is the only reliable way to reap grandchildren.
+ */
+function killTree(pid, signal = 'SIGKILL') {
+  if (!pid || pid <= 0) return false;
+  try {
+    if (process.platform === 'win32') {
+      const res = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        encoding: 'utf8',
+      });
+      return res.status === 0;
+    }
+    try {
+      process.kill(-pid, signal);
+      return true;
+    } catch (_) {
+      process.kill(pid, signal);
+      return true;
+    }
+  } catch (err) {
+    console.error(`[proc] failed to kill pid ${pid}: ${err.message}`);
+    return false;
+  }
+}
+
+/* ========================================================================== *
+ * 5. WebSocket hub ( /ws/terminal )
+ * ========================================================================== */
+
+const server = http.createServer();
+const app = express();
+server.on('request', app);
+
+const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+
+// A listen error is emitted on the WebSocketServer instance as well; without a
+// listener Node treats it as an unhandled 'error' event and hard-crashes.
+wss.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`[fatal] port ${PORT} already in use - set PORT=... and retry`);
+    process.exit(1);
+  }
+  console.error(`[ws] ${err.message}`);
+});
+
+/**
+ * WebSocket upgrades are invisible to Express middleware, so CORS and the token
+ * gate never ran on them. Both are enforced here instead:
+ *   - browsers must come from the console's exact origin (no other localhost port)
+ *   - when NEXUS_API_TOKEN is set, the client must present ?token=...
+ *   - non-browser clients without an Origin header are allowed (they are not CSRF-able)
+ *   - nothing is subscribed until the client explicitly asks
+ */
+const ALLOWED_ORIGIN_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const url = new URL(origin);
+    const hostOk = ALLOWED_ORIGIN_HOSTS.has(url.hostname) || url.hostname === BIND;
+    return hostOk && url.protocol === 'http:' && (url.port || '80') === String(PORT);
+  } catch (_) {
+    return false;
+  }
+}
+
+function rejectUpgrade(socket, code, message) {
+  const body = JSON.stringify({ ok: false, error: message });
+  socket.write(
+    `HTTP/1.1 ${code} ${message}\r\n` +
+      'Connection: close\r\n' +
+      'Content-Type: application/json\r\n' +
+      `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+  );
+  socket.destroy();
+}
+
+server.on('upgrade', (req, socket, head) => {
+  let url;
+  try {
+    url = new URL(req.url, 'http://localhost');
+  } catch (_) {
+    return rejectUpgrade(socket, 400, 'Bad Request');
+  }
+  if (url.pathname !== '/ws/terminal') return rejectUpgrade(socket, 404, 'Not Found');
+  if (!originAllowed(req)) return rejectUpgrade(socket, 403, 'Forbidden');
+
+  if (API_TOKEN) {
+    const supplied = url.searchParams.get('token') || '';
+    const a = Buffer.from(supplied);
+    const b = Buffer.from(API_TOKEN);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return rejectUpgrade(socket, 401, 'Unauthorized');
+    }
+  }
+
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+});
+
+/** client -> Set of scanIds it subscribes to ('*' = firehose) */
+const subscriptions = new WeakMap();
+
+function broadcast(scanId, payload) {
+  const frame = JSON.stringify(payload);
+  for (const client of wss.clients) {
+    if (client.readyState !== WebSocket.OPEN) continue;
+    const subs = subscriptions.get(client);
+    if (!subs) continue;
+    if (subs.has('*') || subs.has(scanId)) client.send(frame);
+  }
+}
+
+/**
+ * One frame per tool state change. The console needs a row per binary from the
+ * first second of a scan, not just whatever nuclei happens to report, so the
+ * runner announces pending/running/done/skipped/failed for every stage.
+ */
+const STAGE_ORDER = ['subfinder', 'dnsx', 'httpx', 'katana', 'nuclei'];
+
+function stageState(scanId, stage, state, extra = {}) {
+  broadcast(scanId, {
+    type: 'stage-state',
+    scanId,
+    stage,
+    data: { stage, state, ...extra },
+    ts: new Date().toISOString(),
+  });
+}
+
+wss.on('connection', (socket, req) => {
+  subscriptions.set(socket, new Set());
+  socket.isAlive = true;
+  socket.on('pong', () => {
+    socket.isAlive = true;
+  });
+
+  socket.send(
+    JSON.stringify({
+      type: 'hello',
+      data: 'NEXUS-BOUNTY terminal channel online',
+      scans: [...activeScans.keys()],
+      ts: new Date().toISOString(),
+    })
+  );
+
+  socket.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(String(raw));
+    } catch (_) {
+      return socket.send(JSON.stringify({ type: 'error', data: 'malformed frame' }));
+    }
+    if (msg.type === 'subscribe' && typeof msg.scanId === 'string') {
+      const subs = subscriptions.get(socket);
+      if (msg.scanId === '*') subs.add('*');
+      else subs.add(msg.scanId.slice(0, 64));
+      socket.send(JSON.stringify({ type: 'subscribed', scanId: msg.scanId }));
+    }
+    if (msg.type === 'unsubscribe' && typeof msg.scanId === 'string') {
+      subscriptions.get(socket)?.delete(msg.scanId);
+    }
+    if (msg.type === 'ping') socket.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+  });
+
+  socket.on('error', () => {});
+});
+
+const heartbeat = setInterval(() => {
+  for (const socket of wss.clients) {
+    if (socket.isAlive === false) {
+      socket.terminate();
+      continue;
+    }
+    socket.isAlive = false;
+    try {
+      socket.ping();
+    } catch (_) {}
+  }
+}, 30000);
+heartbeat.unref();
+
+/* ========================================================================== *
+ * 6. Scan pipeline
+ * ========================================================================== */
+
+const SEVERITY_MAP = {
+  critical: 'Critical',
+  high: 'High',
+  medium: 'Med',
+  med: 'Med',
+  low: 'Low',
+  info: 'Low',
+  informational: 'Low',
+  unknown: 'Low',
+};
+
+function newScanId() {
+  return `scan_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function scanLogPath(scanId, name) {
+  return path.join(LOG_DIR, `${scanId}.${name}.log`);
+}
+
+function attachLineReader(stream, onLine) {
+  let buf = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk) => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).replace(/\r$/, '');
+      buf = buf.slice(idx + 1);
+      onLine(line);
+    }
+    if (buf.length > 1_000_000) {
+      onLine(buf.slice(0, 1000));
+      buf = '';
+    }
+  });
+  stream.on('end', () => {
+    if (buf.trim()) onLine(buf.replace(/\r$/, ''));
+    buf = '';
+  });
+}
+
+/**
+ * Run one CLI stage. Resolves with { code, killed, lines }.
+ * Never uses a shell; argv comes from validated values only.
+ */
+function runStage(scan, stage, cmd, args, options = {}) {
+  return new Promise((resolve) => {
+    const logStream = fs.createWriteStream(scanLogPath(scan.id, stage), { flags: 'a' });
+    const stageStartedAt = Date.now();
+    const timeoutMs = options.timeoutMs || scan.timeoutMs || SCAN_TIMEOUT_MS;
+    const stderrTail = [];
+    let lineCount = 0;
+
+    const child = spawn(cmd, args, {
+      cwd: ROOT,
+      shell: false,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      env: {
+        ...process.env,
+        NO_COLOR: '1',
+        // Keep tool output machine-parsable and stop tools from phoning home
+        // with scan metadata beyond what the programme allows.
+        SUBFINDER_CONFIG: process.env.SUBFINDER_CONFIG || '',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    scan.child = child;
+    scan.pid = child.pid;
+    scan.stage = stage;
+    scan.startedAt = scan.startedAt || Date.now();
+
+    const fwd = (value) => String(value).split('\\').join('/');
+    const rootFwd = fwd(ROOT);
+    const logFwd = fwd(LOG_DIR);
+    const displayArgs = args.map((arg, index) => {
+      let shown = fwd(arg);
+      shown = shown.split(`${logFwd}/`).join('logs/');
+      shown = shown.split(`${rootFwd}/`).join('');
+      if (index > 0 && args[index - 1] === '-H') {
+        const colon = shown.indexOf(':');
+        shown = colon > 0 ? `${shown.slice(0, colon)}: [REDACTED]` : '[REDACTED]';
+      }
+      return shown;
+    });
+    const startFrame = {
+      type: 'stage',
+      scanId: scan.id,
+      stage,
+      data: `$ ${[path.basename(cmd).replace(/\.exe$/i, ''), ...displayArgs].join(' ')}`,
+      ts: new Date().toISOString(),
+    };
+    broadcast(scan.id, startFrame);
+    stageState(scan.id, stage, 'running', { startedAt: stageStartedAt, unit: options.unit || 'result(s)' });
+    store.setScanStage(scan.id, stage);
+
+    const pending = [];
+    let flushTimer = null;
+    const flush = () => {
+      if (!pending.length) return;
+      store.addEvents(scan.id, stage, pending.splice(0, pending.length));
+    };
+    flushTimer = setInterval(flush, 400);
+
+    /* Last -stats-json frame: the only durable record of how far nuclei got. */
+    let lastStats = null;
+
+    const emit = (stream, rawLine) => {
+      /* nuclei -stats-json is telemetry, not output: decode it into a live
+         progress frame instead of letting it flood Raw, and keep it out of
+         stderrTail so the diagnosis still sees the real error. */
+      if (stream === 'stderr' && stage === 'nuclei') {
+        const stats = parseNucleiStats(rawLine);
+        if (stats) {
+          lastStats = stats;
+          broadcast(scan.id, {
+            type: 'stage-progress',
+            scanId: scan.id,
+            stage,
+            data: {
+              ...stats,
+              text: `[nexus] nuclei · ${stats.percent}% · ${stats.requests} request(s) · ${stats.rps}/s · ${stats.matched} matched · ${stats.errors} error(s)`,
+            },
+            ts: new Date().toISOString(),
+          });
+          return;
+        }
+      }
+
+      if (lineCount >= MAX_STAGE_LINES) {
+        if (lineCount === MAX_STAGE_LINES) {
+          lineCount += 1;
+          const notice = `[nexus] output limit reached (${MAX_STAGE_LINES} lines) - truncating`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage, data: notice, ts: new Date().toISOString() });
+        }
+        return;
+      }
+      lineCount += 1;
+
+      const { text, hits } = redact(stripAnsi(rawLine));
+      if (stream === 'stderr') {
+        stderrTail.push(text);
+        if (stderrTail.length > 8) stderrTail.shift();
+      }
+      logStream.write(`${text}\n`);
+      pending.push({ stream, line: text.slice(0, 4000) });
+      if (pending.length >= 100) flush();
+
+      const frame = {
+        type: 'log',
+        scanId: scan.id,
+        stage,
+        stream,
+        raw: !text.startsWith('[nexus]'),
+        data: text.slice(0, 4000),
+        ts: new Date().toISOString(),
+      };
+      if (hits.length) frame.redacted = [...new Set(hits)];
+      broadcast(scan.id, frame);
+      scan.onLine?.(stage, stream, text);
+    };
+
+    attachLineReader(child.stdout, (line) => emit('stdout', line));
+    attachLineReader(child.stderr, (line) => emit('stderr', line));
+
+    /* Liveness: a silent tool on a long scan is indistinguishable from a hang,
+       so poll the stage artifact and report progress on the operator channel. */
+    let lastTickCount = -1;
+    let lastTickAt = Date.now();
+    const tick = setInterval(() => {
+      if (!options.progressFile) return;
+      const elapsed = Math.round((Date.now() - stageStartedAt) / 1000);
+      const count = readLines(options.progressFile).length;
+      const now = Date.now();
+      if (count === lastTickCount && now - lastTickAt < 30_000) return;
+      lastTickCount = count;
+      lastTickAt = now;
+      broadcast(scan.id, {
+        type: 'log',
+        scanId: scan.id,
+        stage,
+        raw: false,
+        data: `[nexus] ${stage} working · ${elapsed}s elapsed · ${count} ${options.unit || 'result(s)'} so far`,
+        ts: new Date().toISOString(),
+      });
+      broadcast(scan.id, {
+        type: 'stage-count',
+        scanId: scan.id,
+        stage,
+        data: { count, elapsed, unit: options.unit || 'result(s)' },
+        ts: new Date().toISOString(),
+      });
+    }, TICK_MS);
+    tick.unref?.();
+
+    const finish = (result) => {
+      clearTimeout(timeout);
+      clearInterval(flushTimer);
+      clearInterval(tick);
+      if (options.progressFile) result.artifactLines = readLines(options.progressFile).length;
+      if (lastStats) result.stats = { ...lastStats };
+      result.durationMs = Date.now() - stageStartedAt;
+      result.stderrTail = [...stderrTail];
+      logStream.end();
+    };
+
+    const timeout = setTimeout(() => {
+      emit('stderr', `[nexus] stage ${stage} exceeded ${Math.round(timeoutMs / 1000)}s - terminating`);
+      scan.timedOut = true;
+      killTree(child.pid);
+    }, timeoutMs);
+
+    child.on('error', (err) => {
+      flush();
+      emit('stderr', `[nexus] failed to start ${cmd}: ${err.message}`);
+      scan.child = null;
+      const result = { code: -1, killed: false, error: err.message, lines: lineCount };
+      finish(result);
+      stageState(scan.id, stage, 'failed', { reason: err.message, durationMs: result.durationMs });
+      resolve(result);
+    });
+
+    child.on('close', (code, signal) => {
+      setTimeout(flush, 0);
+      emit('stderr', `[nexus] stage ${stage} exited code=${code} signal=${signal || 'none'}`);
+      if (scan.child === child) scan.child = null;
+      const result = { code, signal, killed: scan.killed || Boolean(signal), lines: lineCount };
+      if (stage === 'nuclei' && lastStats) {
+        const summary =
+          `[nexus] nuclei finished · ${lastStats.requests} request(s) · ` +
+          `${lastStats.matched} matched · ${lastStats.errors} error(s) · ${lastStats.percent}% of its request estimate`;
+        try { store.addEvents(scan.id, stage, [{ stream: 'operator', line: summary }]); } catch (_) { /* best effort */ }
+        broadcast(scan.id, { type: 'log', scanId: scan.id, stage, raw: false, data: summary, ts: new Date().toISOString() });
+      }
+      finish(result);
+      stageState(scan.id, stage, code === 0 ? 'done' : scan.timedOut || signal ? 'killed' : 'failed', {
+        count: result.artifactLines ?? lineCount,
+        durationMs: result.durationMs,
+        code,
+        signal: signal || null,
+      });
+      resolve(result);
+    });
+  });
+}
+
+/** Colorized tools (dnsx -resp) emit ANSI even when piped; strip before parsing. */
+function stripAnsi(text) {
+  return String(text || '').replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+}
+
+/**
+ * dnsx output shapes, newest first:
+ *   {"host":"a.com","a":["1.2.3.4"],...}          -> -json -a
+ *   a.com [A] [1.2.3.4]                            -> -resp (ANSI-colored)
+ *   a.com [1.2.3.4]                                -> plain
+ * Anything else is dropped rather than guessed at.
+ */
+function parseDnsxRecord(line) {
+  const raw = String(line || '').trim();
+  if (!raw) return null;
+
+  if (raw.startsWith('{')) {
+    try {
+      const rec = JSON.parse(raw);
+      const host = String(rec.host || '').trim().toLowerCase();
+      if (!host) return null;
+      const ips = Array.isArray(rec.a) ? rec.a.map(String) : rec.a ? [String(rec.a)] : [];
+      return { host, ip: ips[0] || '', ips };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  const plain = stripAnsi(raw).trim();
+  const typed = plain.match(/^(\S+)\s+\[[A-Za-z0-9]+\]\s+\[([^\]]+)\]$/);
+  if (typed) return { host: typed[1].toLowerCase(), ip: typed[2].trim(), ips: [typed[2].trim()] };
+
+  const simple = plain.match(/^(\S+)\s+\[([^\]]+)\]$/);
+  if (simple) return { host: simple[1].toLowerCase(), ip: simple[2].trim(), ips: [simple[2].trim()] };
+
+  const bare = plain.match(/^([a-z0-9.-]+\.[a-z]{2,})$/i);
+  if (bare) return { host: bare[1].toLowerCase(), ip: '', ips: [] };
+
+  return null;
+}
+
+function readLines(file) {
+  try {
+    if (!fs.existsSync(file)) return [];
+    return fs
+      .readFileSync(file, 'utf8')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+  } catch (_) {
+    return [];
+  }
+}
+
+/**
+ * nuclei -stats-json emits one JSON object per -si seconds on stderr:
+ *   {"duration":"0:00:04","errors":"0","hosts":"1","matched":"0",
+ *    "percent":"61","requests":"676","rps":"158","templates":"1211","total":"1108"}
+ * With -silent this is the only sign of life a long scan gives, so it is worth
+ * decoding rather than dumping raw.
+ */
+function parseNucleiStats(line) {
+  const text = stripAnsi(String(line || '')).trim();
+  if (text[0] !== '{' || !text.includes('"percent"')) return null;
+  try {
+    const rec = JSON.parse(text);
+    if (!rec || rec.percent === undefined || rec.requests === undefined) return null;
+    const percent = Number(rec.percent);
+    if (!Number.isFinite(percent)) return null;
+    return {
+      percent: Math.max(0, Math.min(100, Math.round(percent))),
+      requests: Number(rec.requests) || 0,
+      rps: Number(rec.rps) || 0,
+      matched: Number(rec.matched) || 0,
+      errors: Number(rec.errors) || 0,
+      hosts: Number(rec.hosts) || 0,
+      templates: Number(rec.templates) || 0,
+      duration: String(rec.duration || ''),
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Choose what nuclei actually scans. The old code concatenated the live roots
+ * first and then sliced, so 30 homepages ate a 40-slot budget and only 5 of 691
+ * crawled paths reached the scanner. Homepages are the least interesting URLs
+ * on a CDN-fronted target; paths are where templates match.
+ *
+ * Order: each host contributes its root plus its two best paths, then leftover
+ * budget is filled round-robin with deeper paths so one noisy host cannot
+ * monopolise the list. Challenge/telemetry URLs are dropped - they are WAF
+ * noise, not attack surface.
+ */
+function rankNucleiEndpoints(live, crawled, max) {
+  const limit = Math.max(0, Number(max) || 0);
+  if (!limit) return [];
+  const noise = /(_Incapsula_Resource|\/cdn-cgi\/|challenge-platform|__cf_chl_)/i;
+  const hostOf = (url) => {
+    try {
+      return new URL(url).hostname.toLowerCase();
+    } catch (_) {
+      return '';
+    }
+  };
+  const cleanUrl = (url) => String(url || '').trim().replace(/\/+$/, '');
+
+  const groups = new Map();
+  const order = [];
+  const seen = new Set();
+  const groupFor = (host) => {
+    if (!groups.has(host)) {
+      groups.set(host, { root: '', paths: [] });
+      order.push(host);
+    }
+    return groups.get(host);
+  };
+
+  for (const url of live || []) {
+    const value = cleanUrl(url);
+    const host = hostOf(value);
+    if (!host || seen.has(value)) continue;
+    seen.add(value);
+    const group = groupFor(host);
+    if (!group.root) group.root = value;
+  }
+
+  for (const url of crawled || []) {
+    const value = cleanUrl(url);
+    const host = hostOf(value);
+    if (!host || !value || seen.has(value) || noise.test(value)) continue;
+    seen.add(value);
+    groupFor(host).paths.push(value);
+  }
+
+  const out = [];
+  const push = (value) => {
+    if (value && out.length < limit) out.push(value);
+  };
+
+  for (const host of order) {
+    const group = groups.get(host);
+    push(group.root);
+    for (const path of group.paths.slice(0, 2)) push(path);
+    if (out.length >= limit) return out;
+  }
+
+  for (let depth = 2; out.length < limit; depth += 1) {
+    let added = false;
+    for (const host of order) {
+      const path = groups.get(host).paths[depth];
+      if (!path) continue;
+      push(path);
+      added = true;
+      if (out.length >= limit) return out;
+    }
+    if (!added) break;
+  }
+
+  return out;
+}
+
+/**
+ * How many templates match this filter? `nuclei -tl` answers in ~5 s and the
+ * result is stable for the whole process, so cache it. Without this number the
+ * scaffold cannot tell whether the chosen profile fits the time budget — which
+ * is exactly how a 40-endpoint scan came to die at the 20-minute wall.
+ */
+const TEMPLATE_COUNT_CACHE = new Map();
+
+function countNucleiTemplates(cmd, baseArgs, options, timeoutMs = 30_000) {
+  const key = [cmd, options.severity, options.includeTags || '', options.excludeTags || ''].join('|');
+  if (TEMPLATE_COUNT_CACHE.has(key)) return Promise.resolve(TEMPLATE_COUNT_CACHE.get(key));
+
+  return new Promise((resolve) => {
+    const args = [
+      ...baseArgs,
+      '-tl',
+      '-severity', options.severity,
+      ...(options.excludeTags ? ['-etags', options.excludeTags] : []),
+      ...(options.includeTags ? ['-tags', options.includeTags] : []),
+      ...(NUCLEI_INTERACTSH ? [] : ['-ni']),
+    ];
+    let out = '';
+    let err = '';
+    let settled = false;
+    let child;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (child && child.exitCode === null) {
+        try { killTree(child.pid); } catch (_) { /* already gone */ }
+      }
+      if (value === null) {
+        console.warn(`[nexus] template count failed (${key}): ${err.trim().slice(-300) || 'no stderr'}`);
+      } else {
+        console.log(`[nexus] template count (${key}) = ${value}`);
+      }
+      if (value !== null) TEMPLATE_COUNT_CACHE.set(key, value);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+
+    try {
+      child = spawn(cmd, args, { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (_) {
+      clearTimeout(timer);
+      resolve(null);
+      return;
+    }
+    child.stdout.on('data', (chunk) => { out += chunk.toString(); });
+    child.stderr.on('data', (chunk) => { err += chunk.toString(); });
+    child.on('error', () => finish(null));
+    child.on('close', () => {
+      const count = out.split(/\r?\n/).filter((line) => line.trim()).length;
+      finish(count > 0 ? count : null);
+    });
+  });
+}
+
+/**
+ * Fit the endpoint list to the time that is actually left. A scan that cannot
+ * finish is not "more thorough", it is a scan whose last 30% is never sent.
+ *
+ * `requestsPerTemplate` matters: nuclei's own `total` is requests, and this
+ * template profile averages ~2.3 requests per template per host (some templates
+ * probe several paths). Planning on templates alone under-counted a real scan
+ * by 2.3x — 40 endpoints looked like 134k requests when it was 314k, i.e. 26
+ * minutes inside a 20-minute budget. 2.5 is the measured factor plus a margin.
+ * The planning rate is 60% of the configured ceiling because WAF latency and
+ * retries eat the rest.
+ */
+function fitEndpointsToBudget(templates, endpoints, rateLimit, remainingMs, requestsPerTemplate = 2.5) {
+  const max = Math.max(0, Number(endpoints) || 0);
+  const count = Math.max(0, Number(templates) || 0);
+  const factor = Math.max(1, Number(requestsPerTemplate) || 2.5);
+  const seconds = Math.max(1, Math.floor(Math.max(0, Number(remainingMs) || 0) / 1000));
+  const rps = Math.max(1, Math.round((Number(rateLimit) || 150) * 0.6));
+  const capacity = seconds * rps;
+  const perEndpoint = Math.round(count * factor);
+  const fit = perEndpoint ? Math.floor(capacity / perEndpoint) : max;
+  const trimmed = Math.max(1, Math.min(max, fit));
+  const requests = perEndpoint * trimmed;
+  return {
+    fit: trimmed,
+    capacity,
+    seconds,
+    rps,
+    perEndpoint,
+    requests,
+    minutes: Math.round((requests / rps / 60) * 10) / 10,
+  };
+}
+
+/**
+ * Tool sidecar files (-o outputs) are raw by definition: httpx -json and
+ * nuclei -jsonl happily echo request/response headers. Once we have parsed
+ * what we need, the artifact is scrubbed in place so the logs/ directory never
+ * holds a live credential. (The streaming .log files are masked on write.)
+ */
+function sanitizeFile(file, maxBytes = 32 * 1024 * 1024) {
+  try {
+    if (!fs.existsSync(file)) return { scrubbed: false };
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return { scrubbed: false };
+    const raw = fs.readFileSync(file, 'utf8');
+    const { text, hits } = redact(raw);
+    if (!hits.length) return { scrubbed: false };
+    fs.writeFileSync(file, text, 'utf8');
+    return { scrubbed: true, rules: [...new Set(hits)] };
+  } catch (err) {
+    console.warn(`[redact] could not scrub ${path.basename(file)}: ${err.message}`);
+    return { scrubbed: false };
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Scan options (all optional - "advanced" is opt-in, never required)
+ * ------------------------------------------------------------------ */
+
+const DEFAULT_SCAN_OPTIONS = {
+    seedUrls: [],
+    ports: '',
+    headers: [],
+    severity: 'critical,high',
+    includeTags: 'cve,exposure,misconfig,default-login,takeover',
+    excludeTags: NUCLEI_EXCLUDE_TAGS,
+    rateLimit: 150,
+    katanaDepth: 2,
+    maxEndpoints: 40,
+    skipStages: [],
+    timeoutMinutes: 20,
+  };
+
+/**
+ * Validate the advanced block. Anything the operator supplies here ends up in
+ * an argv array, so every field is type-checked and bounded before use; header
+ * values never touch the database or the operator channel.
+ */
+function normaliseScanOptions(raw) {
+  const body = raw && typeof raw === 'object' ? raw : {};
+  const errors = [];
+  const options = { ...DEFAULT_SCAN_OPTIONS, seedUrls: [], headers: [], skipStages: [] };
+
+  const asLines = (value) =>
+    Array.isArray(value) ? value : typeof value === 'string' ? value.split(/\r?\n/) : [];
+
+  /* seed URLs: extra in-scope starting points when passive enumeration is thin */
+  for (const value of asLines(body.seedUrls).slice(0, 50)) {
+    const candidate = String(value || '').trim();
+    if (!candidate) continue;
+    try {
+      const parsed = new URL(/^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`);
+      if (!/^https?:$/.test(parsed.protocol)) {
+        errors.push(`seed "${candidate.slice(0, 60)}": only http/https URLs are accepted`);
+        continue;
+      }
+      if (parsed.username || parsed.password) {
+        errors.push(`seed "${candidate.slice(0, 60)}": credentials in a URL are not accepted`);
+        continue;
+      }
+      /* Hostnames, plus an IPv4 literal when the range is declared in
+               config/scope.json -> privateAllowlist. A private address that was not
+               declared stays rejected here, before any tool sees it. */
+            const seedHost = parsed.hostname;
+            if (net.isIPv4(seedHost)) {
+              const allowed = (SCOPE.privateAllowlist || []).some((cidr) => cidrContains(seedHost, cidr));
+              if (isBlockedAddress(seedHost) && !allowed) {
+                errors.push(`seed "${candidate.slice(0, 60)}": ${seedHost} is private and not in privateAllowlist`);
+                continue;
+              }
+            } else if (!HOST_RE.test(seedHost) || isOutOfScope(seedHost)) {
+              errors.push(`seed "${candidate.slice(0, 60)}": host fails scope rules`);
+              continue;
+            }
+      options.seedUrls.push(parsed.href.replace(/\/+$/, ''));
+    } catch (_) {
+      errors.push(`seed "${candidate.slice(0, 60)}": not a valid URL`);
+    }
+  }
+
+  if (typeof body.ports === 'string' && body.ports.trim()) {
+    const ports = body.ports.split(',').map((p) => p.trim()).filter(Boolean);
+    const valid = ports.length <= 20 && ports.every((p) => /^\d{1,5}$/.test(p) && Number(p) >= 1 && Number(p) <= 65535);
+    if (!valid) errors.push('ports: comma-separated port numbers 1-65535 (max 20)');
+    else options.ports = [...new Set(ports)].join(',');
+  }
+
+  for (const value of asLines(body.headers).slice(0, 20)) {
+    const line = String(value || '').trim();
+    if (!line) continue;
+    if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}: [^\r\n]+$/.test(line)) {
+      errors.push(`header rejected (needs "Name: value" on one line): "${line.slice(0, 40)}"`);
+      continue;
+    }
+    options.headers.push(line);
+  }
+
+  const severities = String(body.severity ?? DEFAULT_SCAN_OPTIONS.severity)
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const allowedSeverities = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
+  if (!severities.length || severities.some((s) => !allowedSeverities.includes(s))) {
+    errors.push(`severity: choose from ${allowedSeverities.join(', ')}`);
+  } else {
+    options.severity = [...new Set(severities)].join(',');
+  }
+
+  const tagRe = /^[a-z0-9_,-]*$/i;
+  for (const key of ['includeTags', 'excludeTags']) {
+    const value = String(body[key] ?? DEFAULT_SCAN_OPTIONS[key] ?? '').trim();
+    if (!tagRe.test(value) || value.length > 200) errors.push(`${key}: letters, digits, commas and dashes only`);
+    else options[key] = value;
+  }
+
+  const bounded = (value, fallback, min, max) => {
+    const num = Number(value);
+    if (value === undefined || value === null || value === '' || Number.isNaN(num)) return fallback;
+    if (num < min || num > max) return null;
+    return Math.round(num);
+  };
+
+  const rateLimit = bounded(body.rateLimit, DEFAULT_SCAN_OPTIONS.rateLimit, 1, 500);
+  if (rateLimit === null) errors.push('rateLimit: 1-500 requests/second');
+  else options.rateLimit = rateLimit;
+
+  const katanaDepth = bounded(body.katanaDepth, DEFAULT_SCAN_OPTIONS.katanaDepth, 1, 3);
+  if (katanaDepth === null) errors.push('katanaDepth: 1-3');
+  else options.katanaDepth = katanaDepth;
+
+  const maxEndpoints = bounded(body.maxEndpoints, DEFAULT_SCAN_OPTIONS.maxEndpoints, 10, 2000);
+  if (maxEndpoints === null) errors.push('maxEndpoints: 10-2000');
+  else options.maxEndpoints = maxEndpoints;
+
+  const timeoutMinutes = bounded(body.timeoutMinutes, DEFAULT_SCAN_OPTIONS.timeoutMinutes, 2, 60);
+  if (timeoutMinutes === null) errors.push('timeoutMinutes: 2-60');
+  else options.timeoutMinutes = timeoutMinutes;
+
+  const allowedStages = ['subfinder', 'dnsx', 'katana', 'nuclei'];
+  for (const value of Array.isArray(body.skipStages) ? body.skipStages : []) {
+    const stage = String(value || '').toLowerCase();
+    if (!allowedStages.includes(stage)) errors.push(`skipStages: "${stage}" is not a skippable stage`);
+    else options.skipStages.push(stage);
+  }
+
+  /* Optional headless-browser pass: solves a JS challenge and reuses the cookies
+     for httpx/katana/nuclei. Off by default; it costs a browser launch. */
+  options.browserSession = body.browserSession === true;
+
+  /* Login credentials. Held in memory for this scan only: they are handed to
+     the browser, never written to the database or the log. */
+  const creds = body.credentials || {};
+  if (creds && (creds.username || creds.password)) {
+    const username = String(creds.username || '');
+    const password = String(creds.password || '');
+    if (!username || !password) {
+      errors.push('credentials: both username and password are required');
+    } else if (username.length > 200 || password.length > 400) {
+      errors.push('credentials: username max 200 chars, password max 400 chars');
+    } else {
+      options.credentials = {
+        username,
+        password,
+        loginUrl: typeof creds.loginUrl === 'string' ? creds.loginUrl.trim().slice(0, 2048) : '',
+      };
+      /* A form login needs the browser; enabling it implicitly is less
+         surprising than silently ignoring the credentials. */
+      options.browserSession = true;
+    }
+  }
+
+  if (options.skipStages.includes('subfinder') && !options.seedUrls.length) {
+    errors.push('seedUrls: required when subfinder is skipped (nothing else would seed the pipeline)');
+  }
+
+  return { options, errors };
+}
+
+/**
+ * Turn a stage result into one actionable sentence. Exit codes alone are
+ * useless to an operator: "code=1" hid a missing-templates problem for a
+ * whole scan, and an empty artifact is usually not an error at all.
+ */
+function diagnoseStage(stage, result, ctx = {}) {
+  const stderr = (result.stderrTail || []).join('\n');
+  const reason = (re) => {
+    const line = stderr.split('\n').map((l) => l.trim()).find((l) => l && re.test(l)) || '';
+    return clean(line).slice(0, 160);
+  };
+
+  if (result.error && /ENOENT|not found|no such file/i.test(result.error)) {
+    return `${stage} could not start: ${clean(result.error)}. Install it or pin its path in config/tools.json.`;
+  }
+  if (ctx.timedOut) {
+    return `${stage} ran out of its ${ctx.timeoutMinutes || 'scan'} minute budget and was stopped; whatever it had found was kept. Narrow severity/tags, lower Max endpoints, or raise Budget under Advanced options to finish the pass.`;
+  }
+  if (result.killed && ctx.wasKilled) return `${stage} was terminated by the operator (kill switch or watchdog).`;
+
+  if (result.code !== 0) {
+    if (/no templates|templates? (not found|missing)|could not find any templates|no template provided/i.test(stderr)) {
+      return `${stage} has no templates installed. Run "nuclei -update-templates" (or clone the nuclei-templates repo) and scan again.`;
+    }
+    if (/dial tcp|no such host|connection refused|i\/o timeout|context deadline|TLS handshake/i.test(stderr)) {
+      return `${stage} could not reach the target: ${reason(/dial tcp|no such host|connection refused|timeout|context deadline|TLS handshake/i)}. Network path, DNS or the target's firewall is the usual cause.`;
+    }
+    if (/x509|certificate has expired|certificate is not valid/i.test(stderr)) {
+      return `${stage} hit a TLS certificate error: ${reason(/x509|certificate/i)}. The endpoint may be self-signed or expired.`;
+    }
+    if (/access is denied|permission denied|EACCES|EPERM/i.test(stderr)) {
+      return `${stage} was blocked by the OS: ${reason(/access is denied|permission denied|EACCES|EPERM/i)}. Antivirus or file permissions are the usual cause.`;
+    }
+    const tail = stderr.split('\n').map((l) => l.trim()).filter(Boolean).pop();
+    if (tail) return `${stage} exited with code ${result.code}: ${clean(tail).slice(0, 200)}`;
+    return `${stage} exited with code ${result.code} and printed nothing. That usually means the process was killed from outside (antivirus, EDR, out of memory) or crashed inside the binary - re-run it and watch the Raw tab.`;
+  }
+
+  if (!result.artifactLines) {
+    switch (stage) {
+      case 'subfinder':
+        return 'subfinder returned no names: the domain has little public footprint, or the sources rate-limited this IP. Add seed URLs under Advanced options to carry on anyway.';
+      case 'dnsx':
+        return 'dnsx resolved no hosts. The pipeline continued by probing every discovered name with httpx, which resolves DNS itself.';
+      case 'httpx':
+        return 'No host answered HTTP/HTTPS. Often the names are internal-only, a WAF is blocking non-browser clients, or the site listens on non-standard ports - set them under Advanced options.';
+      case 'katana':
+        return 'The crawl added no new endpoints (single-page or JS-rendered sites do this). nuclei scanned the root URLs instead.';
+      case 'nuclei': {
+        const stats = result.stats || {};
+        const templates = ctx.templates || 0;
+        const endpoints = ctx.endpoints || 0;
+        const tags = ctx.tags || '';
+        const severity = ctx.severity || 'configured severities';
+        const challenged = ctx.challenge;
+        const rejected = stats.requests ? stats.errors / stats.requests : 0;
+        const coverage = `${templates ? `${templates} template(s)` : 'the template set'} × ${endpoints} endpoint(s)`;
+
+        /* Only blame a CDN when a challenge was actually fingerprinted at probe
+           time. The old text mentioned Cloudflare unconditionally, which made a
+           clean zero look like a block and hid the real coverage numbers. */
+        if (challenged && challenged.blocked) {
+          return `0 matches on the endpoints nuclei could reach: ${challenged.blocked} of ${challenged.total} live URL(s) were challenge-protected (${challenged.vendors.join(', ')}) and were excluded before the scan. This result covers only the unprotected remainder — the challenged hosts were never tested.`;
+        }
+        if (rejected > 0.1) {
+          return `${Math.round(rejected * 100)}% of nuclei's ${stats.requests} request(s) were rejected (403/timeout) across ${coverage}, and no bot-challenge page was fingerprinted — something is filtering the scanner. Verify the egress IP, then retry with a session cookie under Advanced options.`;
+        }
+        if (stats.requests > 0) {
+          return `0 matches, clean run: ${coverage} · ${stats.requests} request(s) · no rejected requests and no challenge page. Severity ${severity}${tags ? ` · tags ${tags}` : ''}. The templates executed normally, so this is a real negative for that selection — widen severity or tags if you expected coverage.`;
+        }
+        return `nuclei produced no request at all (${coverage}); the template selection probably matched nothing installed. Check the tag/severity filter or run "nuclei -update-templates".`;
+      }
+      default:
+        return `${stage} produced no output.`;
+    }
+  }
+
+  return '';
+}
+
+/** Broadcast a diagnosis and keep it for the scan summary. */
+function reportDiagnosis(scan, stage, result, ctx = {}) {
+  const text = diagnoseStage(stage, result, ctx);
+  if (!text) return '';
+  scan.diagnoses = scan.diagnoses || [];
+  scan.diagnoses.push({ stage, text, at: new Date().toISOString() });
+  /* Persist it too: the in-memory copy dies with the scan registry, so after a
+     reload or restart the operator saw "failed" with no explanation. */
+  try {
+    store.addEvents(scan.id, stage, [{ stream: 'operator', line: `[nexus] diagnosis · ${text}` }]);
+  } catch (_) {
+    /* history is best-effort */
+  }
+  broadcast(scan.id, {
+    type: 'diagnosis',
+    scanId: scan.id,
+    stage,
+    data: text,
+    ts: new Date().toISOString(),
+  });
+  return text;
+}
+
+/**
+ * CDN / WAF challenge fingerprint.
+ *
+ * A 403 from Cloudflare's managed challenge is not "nothing to find" - it is
+ * "the scanner was never allowed to look". Distinguishing the two stops a scan
+ * from reporting calm when it was actually locked out.
+ */
+const CHALLENGE_TITLE = /just a moment|attention required|checking your browser|verifying you are human|enable javascript and cookies|access denied|request blocked|cf-error|ddos protection/i;
+const CHALLENGE_VENDOR = /cloudflare|akamai|imperva|incapsula|sucuri|barracuda|aws ?waf|azure front door|fastly/i;
+
+function detectChallenge(rec) {
+  const status = Number(rec.status_code ?? rec.status ?? 0);
+  const cdn = String(rec.cdn_name || rec.webserver || '');
+  const server = String((rec.header && (rec.header.server || rec.header.Server)) || rec.webserver || '');
+  const title = String(rec.title || '');
+  const mitigated = Boolean(rec.header && rec.header['cf-mitigated']);
+  const denied = status === 403 || status === 429 || status === 503;
+
+  if (mitigated) return { blocked: true, kind: 'cf-mitigated' };
+  if (CHALLENGE_TITLE.test(title) && denied) return { blocked: true, kind: 'challenge-page' };
+  if (/just a moment|checking your browser|verifying you are human/i.test(title)) {
+    return { blocked: true, kind: 'challenge-page' };
+  }
+  if (denied && CHALLENGE_VENDOR.test(`${cdn} ${server}`)) return { blocked: true, kind: 'waf-block' };
+  return { blocked: false };
+}
+
+/**
+ * subfinder -> dnsx -> httpx -> katana -> nuclei. Each stage is scope-gated on
+ * the previous stage's output, reports progress while it runs, and explains
+ * itself when it finishes with nothing.
+ */
+async function runPipeline(scan, target) {
+  const apex = target.apex_domain;
+  const wildcard = Boolean(target.wildcard_scope);
+  const subsFile = path.join(LOG_DIR, `${scan.id}.subs.txt`);
+  const hostsFile = path.join(LOG_DIR, `${scan.id}.hosts.txt`);
+  const liveFile = path.join(LOG_DIR, `${scan.id}.live.txt`);
+  const endpointFile = path.join(LOG_DIR, `${scan.id}.endpoints.txt`);
+
+  /** Deduplicated per-scan asset registry: subdomains, hosts, URLs, endpoints. */
+  const seen = { subdomain: new Set(), host: new Set(), url: new Set(), endpoint: new Set() };
+
+  const emitAsset = (kind, value, meta = {}) => {
+    const v = String(value || '').trim();
+    if (!v || seen[kind].has(v)) return;
+    seen[kind].add(v);
+    scan.counts.subdomains = seen.subdomain.size;
+    scan.counts.hosts = seen.host.size;
+    scan.counts.urls = seen.url.size;
+    scan.counts.endpoints = seen.endpoint.size;
+    broadcast(scan.id, {
+      type: 'asset',
+      scanId: scan.id,
+      stage: scan.stage,
+      data: { kind, value: v.slice(0, 2048), ...meta },
+      ts: new Date().toISOString(),
+    });
+  };
+
+  const progress = (stage) => {
+    broadcast(scan.id, {
+      type: 'progress',
+      scanId: scan.id,
+      stage,
+      data: { ...scan.counts },
+      ts: new Date().toISOString(),
+    });
+  };
+
+  const httpUrl = (value) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const options = scan.options || DEFAULT_SCAN_OPTIONS;
+  const skip = new Set(options.skipStages);
+  /* Budget is wall-clock for the whole scan, not per stage. The old code gave
+     every stage the full timeout, so subfinder 15m + katana 15m + nuclei 15m
+     could run for 45 minutes under a UI that promised 20. */
+  const deadline = Date.now() + (scan.timeoutMs || SCAN_TIMEOUT_MS);
+  const stageArgs = () => ({ timeoutMs: Math.max(20_000, deadline - Date.now()) });
+
+  /* Counting matching templates costs 5-20 s because nuclei loads its index
+     first. Kick it off now so it finishes while subfinder/dnsx/httpx/katana
+     work, instead of delaying the nuclei stage (a 30 s inline timeout is what
+     silently disabled the budget trim on a real scan). */
+  const nucleiTool = resolveTool('nuclei');
+  const templateCountPromise =
+    nucleiTool.ok && !skip.has('nuclei')
+      ? countNucleiTemplates(nucleiTool.cmd, nucleiTool.baseArgs, options, 120_000)
+      : Promise.resolve(null);
+
+  /* Optional operator-supplied seeds: the only start-of-pipeline input that
+     does not come from a tool. Validated at request time, re-checked here. */
+  const seedHosts = [];
+  for (const seed of options.seedUrls) {
+    try {
+      const host = new URL(seed).hostname.toLowerCase();
+      if (validateDiscoveredHost(host, apex).ok) seedHosts.push(host);
+    } catch (_) {
+      /* unreachable: normaliseScanOptions already validated the URL */
+    }
+  }
+  if (options.seedUrls.length) {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'nexus',
+      raw: false,
+      data: `[nexus] ${options.seedUrls.length} seed URL(s) queued: ${[...new Set(seedHosts)].join(', ').slice(0, 300)}`,
+      ts: new Date().toISOString(),
+    });
+  }
+
+  /* ---------------- 1. subfinder: subdomain enumeration ---------------- */
+  const subfinder = resolveTool('subfinder');
+  const accepted = wildcard ? [] : [apex];
+  let rejected = 0;
+
+  if (skip.has('subfinder')) {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'subfinder',
+      raw: false,
+      data: `[nexus] subfinder skipped by scan options - starting from ${seedHosts.length} seed host(s)`,
+      ts: new Date().toISOString(),
+    });
+    stageState(scan.id, 'subfinder', 'skipped', { reason: 'skipStages' });
+  } else if (!subfinder.ok) {
+    broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'subfinder', data: subfinder.reason });
+    stageState(scan.id, 'subfinder', 'failed', { reason: subfinder.reason });
+    reportDiagnosis(scan, 'subfinder', { code: -1, error: subfinder.reason, stderrTail: [], artifactLines: 0 });
+  } else {
+    const out = path.join(LOG_DIR, `${scan.id}.subfinder.out`);
+    const result = await runStage(
+      scan,
+      'subfinder',
+      subfinder.cmd,
+      [...subfinder.baseArgs, '-d', apex, '-silent', '-all', '-o', out],
+      { ...stageArgs(), progressFile: out, unit: 'subdomain(s)' }
+    );
+    reportDiagnosis(scan, 'subfinder', result);
+    if (scan.killed) return 'killed';
+
+    for (const host of readLines(out)) {
+      const check = validateDiscoveredHost(host, apex);
+      if (check.ok) accepted.push(check.host);
+      else rejected += 1;
+    }
+    sanitizeFile(out);
+  }
+
+  for (const host of seedHosts) accepted.push(host);
+
+  if (rejected) {
+    broadcast(scan.id, {
+      type: 'warn',
+      scanId: scan.id,
+      stage: 'scope-filter',
+      data: `${rejected} discovered host(s) dropped as out of scope`,
+    });
+  }
+
+  {
+    const unique = [...new Set(accepted)];
+    fs.writeFileSync(subsFile, unique.join('\n') + (unique.length ? '\n' : ''), 'utf8');
+    for (const host of unique) emitAsset('subdomain', host);
+  }
+  progress('subfinder');
+
+  if (!fs.existsSync(subsFile) || !readLines(subsFile).length) {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'nexus',
+      data: '[nexus] no in-scope hosts found - stopping before probe stages',
+      ts: new Date().toISOString(),
+    });
+    return 'completed';
+  }
+
+  /* ---------------- 2. dnsx: resolution filter ---------------- */
+  const dnsx = resolveTool('dnsx');
+  if (dnsx.ok && !skip.has('dnsx')) {
+    const out = path.join(LOG_DIR, `${scan.id}.dnsx.jsonl`);
+    const result = await runStage(
+      scan,
+      'dnsx',
+      dnsx.cmd,
+      [...dnsx.baseArgs, '-l', subsFile, '-silent', '-json', '-a', '-o', out],
+      { ...stageArgs(), progressFile: out, unit: 'resolving host(s)' }
+    );
+    reportDiagnosis(scan, 'dnsx', result);
+    if (scan.killed) return 'killed';
+
+    const resolved = [];
+    for (const line of readLines(out)) {
+      const record = parseDnsxRecord(line);
+      if (!record) continue;
+      if (!validateDiscoveredHost(record.host, apex).ok) continue;
+      resolved.push(record.host);
+      emitAsset('host', record.host, record.ip ? { ip: record.ip } : {});
+    }
+    if (resolved.length) {
+      fs.writeFileSync(hostsFile, [...new Set(resolved)].join('\n') + '\n', 'utf8');
+    } else {
+      /* dnsx can legitimately return nothing (or misparse); httpx resolves DNS
+         itself, so fall back to every in-scope name instead of aborting. */
+      broadcast(scan.id, {
+        type: 'warn',
+        scanId: scan.id,
+        stage: 'dnsx',
+        data: `dnsx resolved 0 hosts - falling back to probing all ${readLines(subsFile).length} in-scope name(s)`,
+      });
+      fs.copyFileSync(subsFile, hostsFile);
+      for (const host of readLines(subsFile)) emitAsset('host', host);
+    }
+    sanitizeFile(out);
+  } else {
+    const why = skip.has('dnsx') ? 'dnsx skipped by scan options' : dnsx.reason;
+    broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'dnsx', data: why });
+    stageState(scan.id, 'dnsx', skip.has('dnsx') ? 'skipped' : 'failed', { reason: why });
+    fs.copyFileSync(subsFile, hostsFile);
+    for (const host of readLines(subsFile)) emitAsset('host', host);
+  }
+  progress('dnsx');
+
+  if (!readLines(hostsFile).length) {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'dnsx',
+      data: '[nexus] no hosts resolved - stopping before probe stages',
+      ts: new Date().toISOString(),
+    });
+    return 'completed';
+  }
+
+  /* ---------------- 3. httpx: live HTTP probe ---------------- */
+  const httpx = resolveTool('httpx');
+  if (!httpx.ok) {
+    broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'httpx', data: httpx.reason });
+    stageState(scan.id, 'httpx', 'failed', { reason: httpx.reason });
+    return 'completed';
+  }
+
+  /* ---------------- 3a. optional browser session (JS challenge) ---------- */
+  if (options.browserSession) {
+    const bootHost = `https://${apex}`;
+    const say = (text, warn = false) => {
+      broadcast(scan.id, {
+        type: warn ? 'warn' : 'log', scanId: scan.id, stage: 'nexus', raw: false,
+        data: `[nexus] ${text}`, ts: new Date().toISOString(),
+      });
+      try {
+        store.addEvents(scan.id, 'nexus', [{ stream: warn ? 'stderr' : 'operator', line: `[nexus] ${text}` }]);
+      } catch (_) { /* history is best effort */ }
+    };
+
+    let session;
+    if (options.credentials) {
+      const loginUrl = options.credentials.loginUrl || `${bootHost}/login.php`;
+      say(`login · POSTing the form at ${loginUrl} as ${options.credentials.username}`);
+      const auth = await browserSession.login(loginUrl, options.credentials.username, options.credentials.password);
+      if (auth.ok) {
+        session = auth;
+        say(`login ${auth.signedIn ? 'ok' : 'UNCERTAIN'} · ${(auth.cookies || []).length} cookie(s) · landed on ${auth.url}`);
+        if (!auth.signedIn) {
+          say('the form submitted but no session marker appeared — the scan will run with whatever cookies the site set', true);
+        }
+      } else {
+        say(`login failed · ${auth.code || ''} ${auth.reason || ''}`, true);
+        say('falling back to an anonymous session', true);
+        session = await browserSession.harvest(bootHost);
+      }
+    } else {
+      say(`browser session · opening ${bootHost} to clear any JS challenge before probing`);
+      session = await browserSession.harvest(bootHost);
+    }
+    if (!session.ok) {
+      say(`browser session unavailable · ${session.reason}`, true);
+    } else {
+      const extra = browserSession.scannerHeaders(session);
+      let added = 0;
+      for (const header of extra) {
+        if (!options.headers.includes(header)) { options.headers.push(header); added += 1; }
+      }
+      scan.session = { host: session.host, cookies: (session.cookies || []).length, cleared: session.cleared };
+      say(`session ready · ${(session.cookies || []).length} cookie(s) · challenge ${session.cleared ? 'cleared' : 'STILL PRESENT'} · ${session.ms}ms · ${added} header(s) injected`);
+      if (!session.cleared) {
+        say('the challenge did not clear in the browser — the site may need an interactive solve, a different egress IP, or a login', true);
+      }
+    }
+  }
+
+  const httpxOut = path.join(LOG_DIR, `${scan.id}.httpx.jsonl`);
+  const httpxResult = await runStage(
+    scan,
+    'httpx',
+    httpx.cmd,
+    [
+      ...httpx.baseArgs,
+      '-l', hostsFile,
+      '-silent',
+      '-json',
+      '-status-code',
+      '-title',
+      '-tech-detect',
+      '-timeout', '10',
+      ...(options.ports ? ['-ports', options.ports] : []),
+      ...options.headers.flatMap((header) => ['-H', header]),
+      '-o', httpxOut,
+    ],
+    { ...stageArgs(), progressFile: httpxOut, unit: 'live URL(s)' }
+  );
+  reportDiagnosis(scan, 'httpx', httpxResult);
+  if (scan.killed) return 'killed';
+
+  const live = [];
+  for (const line of readLines(httpxOut)) {
+    try {
+      const rec = JSON.parse(line);
+      const url = typeof rec.url === 'string' ? rec.url : '';
+      const parsed = httpUrl(url);
+      if (!parsed) continue;
+      if (!validateDiscoveredHost(parsed.hostname, apex).ok) continue;
+      const status = rec.status_code ?? rec.status ?? null;
+      const title = String(rec.title || '').slice(0, 120);
+      const verdict = detectChallenge(rec);
+      const entry = { url, status, title, cdn: String(rec.cdn_name || rec.webserver || ''), blocked: verdict.blocked, kind: verdict.kind || null };
+      live.push(entry);
+      emitAsset('url', url, status ? { status } : {});
+      if (verdict.blocked) emitAsset('url', url, { status, blocked: true });
+    } catch (_) {
+      /* non-JSON line */
+    }
+  }
+
+  /* A challenge page is not "nothing to find". Split the list so katana and
+     nuclei never spend the budget on a page that answers 403 to every request. */
+  const blocked = live.filter((l) => l.blocked);
+  const scannable = live.filter((l) => !l.blocked);
+  scan.challenge = blocked.length
+    ? {
+        total: live.length,
+        blocked: blocked.length,
+        vendors: [...new Set(blocked.map((b) => b.cdn || b.kind || 'unknown'))],
+        sample: blocked.slice(0, 6).map((b) => ({ url: b.url, status: b.status, title: b.title })),
+      }
+    : null;
+
+  if (blocked.length) {
+    const vendor = scan.challenge.vendors.join(', ');
+    const text =
+      `${blocked.length} of ${live.length} live URL(s) answered with a bot challenge (${vendor}) instead of content. ` +
+      'Cloudflare/Akamai challenges reject every non-browser request, so katana and nuclei were pointed at the ' +
+      `${scannable.length} URL(s) that still answer. To test the challenged hosts you need one of: the programme ` +
+      'allowlisting your egress IP, an authenticated session cookie passed under Advanced options, or a headless ' +
+      'browser session that solves the challenge first.';
+    scan.diagnoses = scan.diagnoses || [];
+    scan.diagnoses.push({ stage: 'httpx', text, at: new Date().toISOString() });
+    try {
+      store.addEvents(scan.id, 'httpx', [{ stream: 'operator', line: `[nexus] challenge · ${text}` }]);
+    } catch (_) {}
+    broadcast(scan.id, {
+      type: 'challenge',
+      scanId: scan.id,
+      stage: 'httpx',
+      data: { ...scan.challenge, text },
+      ts: new Date().toISOString(),
+    });
+  }
+
+  fs.writeFileSync(liveFile, scannable.map((l) => l.url).join('\n') + (scannable.length ? '\n' : ''), 'utf8');
+  fs.writeFileSync(
+    path.join(LOG_DIR, `${scan.id}.blocked.txt`),
+    blocked.map((l) => `${l.status}\t${l.cdn}\t${l.url}`).join('\n') + (blocked.length ? '\n' : ''),
+    'utf8'
+  );
+  sanitizeFile(httpxOut);
+  progress('httpx');
+
+  if (!live.length) return 'completed';
+
+  if (!scannable.length) {
+    try {
+      store.addEvents(scan.id, 'httpx', [{ stream: 'operator', line: '[nexus] every live URL is challenge-protected - stopping before katana/nuclei' }]);
+    } catch (_) {}
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'nexus',
+      raw: false,
+      data: '[nexus] every live URL is challenge-protected - stopping before katana/nuclei (see the challenge note above)',
+      ts: new Date().toISOString(),
+    });
+    return 'completed';
+  }
+
+  /* ---------------- 4. katana: crawl for endpoints ---------------- */
+  const katana = resolveTool('katana');
+  let nucleiInput = liveFile;
+  if (katana.ok && !skip.has('katana')) {
+    const out = path.join(LOG_DIR, `${scan.id}.katana.out`);
+    const katanaResult = await runStage(
+      scan,
+      'katana',
+      katana.cmd,
+      [
+        ...katana.baseArgs,
+        '-list', liveFile,
+        '-silent',
+        '-d', String(options.katanaDepth),
+        '-jc',
+        '-rl', String(options.rateLimit),
+        '-ct', '3m',
+        '-timeout', '10',
+        ...options.headers.flatMap((header) => ['-H', header]),
+        '-o', out,
+      ],
+      { ...stageArgs(), progressFile: out, unit: 'endpoint(s)' }
+    );
+    reportDiagnosis(scan, 'katana', katanaResult);
+    if (scan.killed) return 'killed';
+
+    const endpoints = [];
+    for (const line of readLines(out)) {
+      const parsed = httpUrl(rewriteLabAlias(line, apex));
+      if (!parsed) continue;
+      if (!validateDiscoveredHost(parsed.hostname, apex).ok) continue;
+      endpoints.push(parsed.href);
+      emitAsset('endpoint', parsed.href);
+    }
+    const combined = rankNucleiEndpoints(live.map((l) => l.url), endpoints, options.maxEndpoints);
+    fs.writeFileSync(endpointFile, combined.join('\n') + (combined.length ? '\n' : ''), 'utf8');
+    nucleiInput = endpointFile;
+    sanitizeFile(out);
+  } else {
+    const why = skip.has('katana') ? 'katana skipped by scan options' : katana.reason;
+    broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'katana', data: why });
+    stageState(scan.id, 'katana', skip.has('katana') ? 'skipped' : 'failed', { reason: why });
+  }
+  progress('katana');
+
+  /* Operator seeds carry paths (`/vulnerabilities/sqli/?id=1`) that host probing
+     never produces. Merge them into the endpoint file so nuclei actually tests
+     the page the operator named, instead of only the site root. */
+  try {
+    const seedTargets = (options.seedUrls || [])
+      .map((value) => {
+        try {
+          return new URL(value).href;
+        } catch (_) {
+          return null;
+        }
+      })
+      .filter((value) => value && validateDiscoveredHost(endpointHost(value), apex).ok);
+    if (seedTargets.length) {
+      const current = fs.existsSync(endpointFile) ? readLines(endpointFile) : [];
+      const merged = [...new Set([...seedTargets, ...current])].slice(0, options.maxEndpoints);
+      fs.writeFileSync(endpointFile, merged.join(String.fromCharCode(10)) + String.fromCharCode(10), 'utf8');
+      nucleiInput = endpointFile;
+      broadcast(scan.id, {
+        type: 'log', scanId: scan.id, stage: 'nexus', raw: false,
+        data: `[nexus] ${seedTargets.length} seed URL(s) kept in the nuclei target list`,
+        ts: new Date().toISOString(),
+      });
+    }
+  } catch (_) {
+    /* a seed merge failure must not stop the scan */
+  }
+
+  /* ---------------- 5. nuclei: template scanning ---------------- */
+  const nuclei = resolveTool('nuclei');
+  if (skip.has('nuclei')) {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'nuclei',
+      raw: false,
+      data: '[nexus] nuclei skipped by scan options - recon only',
+      ts: new Date().toISOString(),
+    });
+    stageState(scan.id, 'nuclei', 'skipped', { reason: 'skipStages' });
+    return 'completed';
+  }
+  if (!nuclei.ok) {
+    broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'nuclei', data: nuclei.reason });
+    stageState(scan.id, 'nuclei', 'failed', { reason: nuclei.reason });
+    reportDiagnosis(scan, 'nuclei', { code: -1, error: nuclei.reason, stderrTail: [], artifactLines: 0 });
+    return 'completed';
+  }
+
+  const nucleiOut = path.join(LOG_DIR, `${scan.id}.nuclei.jsonl`);
+  let nucleiTargets = readLines(nucleiInput);
+  const remainingMs = Math.max(0, deadline - Date.now());
+  const templateCount = await templateCountPromise;
+  if (!templateCount) {
+    broadcast(scan.id, {
+      type: 'warn',
+      scanId: scan.id,
+      stage: 'nuclei',
+      data: 'could not count matching templates; scanning the full endpoint list without a budget check',
+    });
+  }
+
+  /* A 20-minute budget with 3,393 templates and a WAF means ~110 rps at best.
+     Trim the endpoint list to what actually fits instead of dying at 70%. */
+  if (templateCount && nucleiTargets.length) {
+    const plan = fitEndpointsToBudget(templateCount, nucleiTargets.length, options.rateLimit, remainingMs);
+    const fmt = (n) => Number(n).toLocaleString('en-US');
+    if (plan.fit < nucleiTargets.length) {
+      nucleiTargets = nucleiTargets.slice(0, plan.fit);
+      fs.writeFileSync(nucleiInput, nucleiTargets.join('\n') + '\n', 'utf8');
+    }
+    const plannedRequests = plan.perEndpoint * nucleiTargets.length;
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'nuclei',
+      raw: false,
+      data:
+        `[nexus] nuclei plan · ${fmt(templateCount)} template(s) × ${nucleiTargets.length} endpoint(s) ` +
+        `≈ ${fmt(plannedRequests)} request(s) ≈ ${Math.round(plannedRequests / plan.rps / 60)}m ` +
+        `at ~${plan.rps}/s · ${Math.round(remainingMs / 60000)}m budget remaining`,
+      ts: new Date().toISOString(),
+    });
+  }
+
+  broadcast(scan.id, {
+    type: 'log',
+    scanId: scan.id,
+    stage: 'nuclei',
+    raw: false,
+    data: `[nexus] nuclei scanning ${nucleiTargets.length} endpoint(s) · progress every 5s · budget ${options.timeoutMinutes}m`,
+    ts: new Date().toISOString(),
+  });
+  const nucleiResult = await runStage(
+    scan,
+    'nuclei',
+    nuclei.cmd,
+    [
+      ...nuclei.baseArgs,
+      '-l', nucleiInput,
+      '-jsonl',
+      '-silent',
+      /* -silent is why a 15-minute nuclei run looks like a hang. -stats-json
+         emits percent/requests/rps every -si seconds on stderr, which the
+         stage reader turns into Activity progress frames. */
+      '-stats', '-stats-json', '-si', '5',
+      '-c', String(NUCLEI_CONCURRENCY),
+      '-severity', options.severity,
+      '-timeout', '10',
+      '-retries', '1',
+      '-rate-limit', String(options.rateLimit),
+      ...(options.excludeTags ? ['-etags', options.excludeTags] : []),
+      ...(options.includeTags ? ['-tags', options.includeTags] : []),
+      ...(NUCLEI_INTERACTSH ? [] : ['-ni']),
+      ...options.headers.flatMap((header) => ['-H', header]),
+      '-o', nucleiOut,
+    ],
+    { ...stageArgs(), progressFile: nucleiOut, unit: 'finding(s)' }
+  );
+  const nucleiCutShort = scan.killed || scan.timedOut;
+  reportDiagnosis(scan, 'nuclei', nucleiResult, {
+    wasKilled: scan.killed,
+    timedOut: scan.timedOut,
+    timeoutMinutes: options.timeoutMinutes,
+    templates: templateCount,
+    endpoints: nucleiTargets.length,
+    tags: options.includeTags,
+    severity: options.severity,
+    challenge: scan.challenge,
+  });
+
+  /* Even a stopped scan keeps what it already found: parse the artifact before
+     returning, otherwise a long run looks like "zero findings" when it was
+     simply cut off. */
+  let inserted = 0;
+  let skipped = 0;
+  let unreadable = 0;
+  let duplicates = 0;
+  const skipReasons = {};
+  /* nuclei reports the same match once per endpoint variant (root, index.php,
+     host:port). Dedupe on template + endpoint so the report count is honest. */
+  const seenMatches = new Set();
+  for (const line of readLines(nucleiOut)) {
+    try {
+      const rec = JSON.parse(line);
+      const templateId = rec['template-id'] || rec.templateID || rec.template || 'unknown-template';
+      const info = rec.info || {};
+      const severity = SEVERITY_MAP[String(info.severity || 'low').toLowerCase()] || 'Low';
+      const endpoint = String(rec['matched-at'] || rec.host || rec.url || '').slice(0, 2048);
+      if (!endpoint) continue;
+
+      const hostname = endpointHost(endpoint);
+      if (!validateDiscoveredHost(hostname, apex).ok) {
+        const reason = validateDiscoveredHost(hostname, apex).reason || 'scope';
+        skipped += 1;
+        skipReasons[reason] = (skipReasons[reason] || 0) + 1;
+        continue;
+      }
+
+      const matchKey = `${templateId}|${endpoint}`;
+      if (seenMatches.has(matchKey)) {
+        duplicates += 1;
+        continue;
+      }
+      seenMatches.add(matchKey);
+
+      const proof = clean(
+        JSON.stringify({
+          template: templateId,
+          endpoint,
+          matcher: rec['matcher-name'] || null,
+          extracted: rec.extracted_results || [],
+          severity: info.severity || null,
+          description: info.description || null,
+          remediation: info.remediation || null,
+          reference: info.reference || null,
+          tags: info.tags || null,
+          classification: info.classification || null,
+          curl: rec['curl-command'] || null,
+          timestamp: rec.timestamp || null,
+        })
+      );
+
+      store.addFinding({
+        targetId: target.id,
+        scanId: scan.id,
+        severity,
+        title: String(info.name || templateId).slice(0, 300),
+        endpoint,
+        verified: false,
+        rawProof: proof,
+        templateId,
+        tags: Array.isArray(info.tags) ? info.tags.join(',') : String(info.tags || ''),
+      });
+      inserted += 1;
+      scan.counts.findings = inserted;
+
+      broadcast(scan.id, {
+        type: 'finding',
+        scanId: scan.id,
+        data: { severity, title: String(info.name || templateId), endpoint },
+        ts: new Date().toISOString(),
+      });
+    } catch (err) {
+      /* A swallowed parse error looks exactly like "no findings"; surface it
+         on stderr instead of silently dropping the row. */
+      unreadable += 1;
+      if (unreadable <= 3) {
+        console.error(`[nuclei-parse] ${scan.id}: ${clean(err.message || 'parse error').slice(0, 200)}`);
+      }
+    }
+  }
+
+  const nucleiScrub = sanitizeFile(nucleiOut);
+  broadcast(scan.id, {
+    type: 'log',
+    scanId: scan.id,
+    stage: 'nuclei',
+    data:
+      `[nexus] ${inserted} finding(s) persisted (unverified - triage before reporting)` +
+      (duplicates ? ` · ${duplicates} duplicate(s) collapsed` : '') +
+      (skipped ? ` · ${skipped} out of scope` : '') +
+      (unreadable ? ` · ${unreadable} unreadable line(s)` : '') +
+      (nucleiCutShort ? ' - partial, the scan was stopped early' : ''),
+    ts: new Date().toISOString(),
+  });
+  if (nucleiCutShort) {
+    return scan.timedOut ? 'failed' : 'killed';
+  }
+  if (nucleiScrub.scrubbed) {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'redaction',
+      data: `[nexus] masked ${nucleiScrub.rules.join(', ')} in ${path.basename(nucleiOut)}`,
+      ts: new Date().toISOString(),
+    });
+  }
+  progress('nuclei');
+
+  return 'completed';
+}
+
+/** Safe-to-log view of the advanced block: counts, never header values. */
+function summariseOptions(options) {
+  return {
+    seeds: options.seedUrls.length,
+    ports: options.ports || null,
+    headers: options.headers.length,
+    severity: options.severity,
+    includeTags: options.includeTags || null,
+    excludeTags: options.excludeTags || null,
+    rateLimit: options.rateLimit,
+    katanaDepth: options.katanaDepth,
+    maxEndpoints: options.maxEndpoints,
+    skipStages: options.skipStages,
+    timeoutMinutes: options.timeoutMinutes,
+  };
+}
+
+async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
+  const running = [...activeScans.values()].filter((s) => s.status === 'running').length;
+  if (running >= MAX_CONCURRENT_SCANS) {
+    const err = new Error(`concurrency limit reached (${MAX_CONCURRENT_SCANS} scans)`);
+    err.code = 'TOO_MANY_SCANS';
+    throw err;
+  }
+
+  const scanId = newScanId();
+  store.createScan(scanId, target.id);
+  store.markScanRunning(scanId);
+
+  const scan = {
+    id: scanId,
+    targetId: target.id,
+    apex: target.apex_domain,
+    status: 'running',
+    stage: 'init',
+    child: null,
+    pid: null,
+    startedAt: Date.now(),
+    killed: false,
+    timedOut: false,
+    lines: 0,
+    options,
+    timeoutMs: options.timeoutMinutes * 60_000,
+    diagnoses: [],
+    counts: { subdomains: 0, hosts: 0, urls: 0, endpoints: 0, findings: 0 },
+  };
+  activeScans.set(scanId, scan);
+
+  broadcast(scanId, {
+    type: 'scan-start',
+    scanId,
+    data: { target: target.apex_domain, targetId: target.id, options: summariseOptions(options) },
+    ts: new Date().toISOString(),
+  });
+  broadcast(scanId, {
+    type: 'log',
+    scanId,
+    stage: 'nexus',
+    raw: false,
+    data: `[nexus] options · severity ${options.severity} · ${options.rateLimit}/s · depth ${options.katanaDepth} · ${options.maxEndpoints} endpoints · ${options.timeoutMinutes}m budget${options.ports ? ` · ports ${options.ports}` : ''}${options.seedUrls.length ? ` · ${options.seedUrls.length} seed(s)` : ''}${options.headers.length ? ` · ${options.headers.length} header(s)` : ''}`,
+    ts: new Date().toISOString(),
+  });
+  store.audit('scan.start', { scanId, target: target.apex_domain, options: summariseOptions(options) });
+
+  (async () => {
+    let finalStatus = 'completed';
+    try {
+      const result = await runPipeline(scan, target);
+      if (scan.killed) finalStatus = 'killed';
+      else if (scan.timedOut) finalStatus = 'failed';
+      else finalStatus = result || 'completed';
+    } catch (err) {
+      finalStatus = 'failed';
+      broadcast(scanId, {
+        type: 'error',
+        scanId,
+        data: `[nexus] pipeline error: ${clean(err.message)}`,
+        ts: new Date().toISOString(),
+      });
+      store.audit('scan.error', { scanId, error: clean(err.message) });
+    } finally {
+      scan.status = finalStatus;
+      store.finishScan(scanId, finalStatus === 'killed' ? 'killed' : finalStatus, scan.stage, scan.killedBy || null);
+      broadcast(scanId, {
+        type: 'scan-end',
+        scanId,
+        data: { status: finalStatus, durationMs: Date.now() - scan.startedAt },
+        ts: new Date().toISOString(),
+      });
+      store.audit('scan.finish', { scanId, status: finalStatus });
+      setTimeout(() => activeScans.delete(scanId), 60_000).unref?.();
+    }
+  })();
+
+  return { scanId, status: 'running' };
+}
+
+/* ========================================================================== *
+ * 7. HTTP surface
+ * ========================================================================== */
+
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self'",
+      "img-src 'self' data:",
+      "connect-src 'self' ws://127.0.0.1:* ws://localhost:*",
+      "frame-ancestors 'none'",
+      "base-uri 'none'",
+      "form-action 'self'",
+    ].join('; ')
+  );
+  next();
+});
+
+/**
+ * DNS-rebinding guard: a hostile domain pointed at 127.0.0.1 makes the API
+ * same-origin for the victim browser, which defeats CORS. Pinning the Host
+ * header closes that path.
+ */
+const ALLOWED_HOSTS = new Set([
+  `localhost:${PORT}`,
+  `127.0.0.1:${PORT}`,
+  `[::1]:${PORT}`,
+]);
+if (BIND !== '0.0.0.0' && BIND !== '::' && BIND !== 'localhost') {
+  ALLOWED_HOSTS.add(`${String(BIND).toLowerCase()}:${PORT}`);
+}
+
+app.use((req, res, next) => {
+  const host = String(req.headers.host || '').toLowerCase();
+  if (!ALLOWED_HOSTS.has(host)) {
+    store.audit('http.bad_host', { host: host.slice(0, 120), path: req.path });
+    return res.status(421).json({
+      ok: false,
+      error: 'MISDIRECTED_REQUEST',
+      detail: `Host must be one of: ${[...ALLOWED_HOSTS].join(', ')}`,
+    });
+  }
+  next();
+});
+
+app.use(
+  cors({
+    origin(origin, cb) {
+      // Same-origin (no Origin header) and the console's exact origin only.
+      if (!origin) return cb(null, true);
+      try {
+        const u = new URL(origin);
+        const hostOk = ALLOWED_ORIGIN_HOSTS.has(u.hostname) || u.hostname === BIND;
+        const portOk = (u.port || '80') === String(PORT);
+        return cb(null, hostOk && portOk && u.protocol === 'http:');
+      } catch (_) {
+        return cb(null, false);
+      }
+    },
+    methods: ['GET', 'POST', 'PATCH'],
+    allowedHeaders: ['Content-Type', 'X-Nexus-Token'],
+  })
+);
+
+app.use(express.json({ limit: '128kb' }));
+
+/* ---- load shedder (fixed window, per remote address) ---- */
+const rateBuckets = new Map();
+app.use((req, res, next) => {
+  const key = req.ip || 'local';
+  const now = Date.now();
+  const windowStart = Math.floor(now / 60000);
+  const bucket = rateBuckets.get(key);
+  if (!bucket || bucket.window !== windowStart) {
+    rateBuckets.set(key, { window: windowStart, count: 1 });
+    return next();
+  }
+  bucket.count += 1;
+  if (bucket.count > RATE_LIMIT_PER_MIN) {
+    res.setHeader('Retry-After', '60');
+    return res.status(429).json({ ok: false, error: 'RATE_LIMITED', detail: 'slow down' });
+  }
+  next();
+});
+
+/* ---- optional shared-secret gate for mutating routes ---- */
+app.use((req, res, next) => {
+  if (!API_TOKEN) return next();
+  if (req.method === 'GET' || req.path === '/api/health') return next();
+  const provided = req.get('x-nexus-token') || '';
+  const a = Buffer.from(provided);
+  const b = Buffer.from(API_TOKEN);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
+  }
+  next();
+});
+
+app.use(express.static(PUBLIC_DIR, { extensions: ['html'], dotfiles: 'deny', index: 'index.html' }));
+
+const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+app.get('/api/health', (req, res) => {
+  res.json({
+    ok: true,
+    service: 'nexus-bounty-agent',
+    version: require('./package.json').version,
+    uptimeSec: Math.round(process.uptime()),
+    bind: `${BIND}:${PORT}`,
+    database: { driver: store.driver, note: store.driverNote || null, path: store.path },
+    tools: toolReport(),
+    activeScans: [...activeScans.values()]
+      .filter((s) => s.status === 'running')
+      .map((s) => ({ scanId: s.id, target: s.apex, stage: s.stage, pid: s.pid, uptimeMs: Date.now() - s.startedAt })),
+    guardrails: {
+      outOfScope: SCOPE.outOfScope,
+      blockedCidrs: SCOPE.blockedCidrs,
+      shellExecution: false,
+      redactionRules: REDACTION_RULES.length,
+      maxConcurrentScans: MAX_CONCURRENT_SCANS,
+      scanTimeoutMs: SCAN_TIMEOUT_MS,
+    },
+  });
+});
+
+/* ------------------------------- targets ------------------------------- */
+
+app.get('/api/targets', (req, res) => {
+  res.json({ ok: true, targets: store.listTargets() });
+});
+
+app.post(
+  '/api/targets',
+  asyncRoute(async (req, res) => {
+    const { target, wildcardScope = false, blacklistCidrs = [] } = req.body || {};
+
+    if (!Array.isArray(blacklistCidrs) || blacklistCidrs.some((c) => typeof c !== 'string')) {
+      return res.status(400).json({ ok: false, error: 'INVALID_CIDR_LIST' });
+    }
+    for (const cidr of blacklistCidrs) {
+      const [addr, bits] = String(cidr).split('/');
+      if (!net.isIP(addr) || !/^\d{1,3}$/.test(bits || '')) {
+        return res.status(400).json({ ok: false, error: 'INVALID_CIDR', detail: `${cidr} is not a CIDR` });
+      }
+    }
+
+    const parsed = parseScanTarget(target);
+    if (!parsed.ok) {
+      store.audit('target.rejected', { input: String(target).slice(0, 200), code: 'INVALID_TARGET', reason: parsed.reason });
+      return res.status(400).json({ ok: false, error: 'INVALID_TARGET', detail: parsed.reason });
+    }
+
+    const vet = await vetTarget(parsed.host);
+    if (!vet.ok) {
+      store.audit('target.rejected', { input: String(target).slice(0, 200), code: vet.code, reason: vet.reason });
+      return res.status(400).json({ ok: false, error: vet.code, detail: vet.reason });
+    }
+    if (vet.target) {
+      return res.status(409).json({
+        ok: false,
+        error: 'TARGET_EXISTS',
+        target: vet.target,
+        seeds: parsed.seeds,
+        port: parsed.port || null,
+      });
+    }
+
+    let created;
+    try {
+      created = store.createTarget({
+        apexDomain: vet.domain,
+        wildcardScope: Boolean(wildcardScope),
+        blacklistCidrs,
+        defaultPorts: parsed.port,
+      });
+    } catch (err) {
+      /* Two submissions can pass the existence check at the same time; the
+         UNIQUE index is the real guard, so answer with the winner instead of 500. */
+      if (!/UNIQUE|constraint/i.test(err.message)) throw err;
+      const existing = store.getTargetByDomain(vet.domain);
+      return res.status(409).json({
+        ok: false,
+        error: 'TARGET_EXISTS',
+        target: existing,
+        seeds: parsed.seeds,
+        port: parsed.port || null,
+      });
+    }
+    store.audit('target.created', { id: created.id, domain: created.apex_domain, port: parsed.port || null });
+    broadcast('*', { type: 'target', data: created, ts: new Date().toISOString() });
+    res.status(201).json({
+      ok: true,
+      target: created,
+      dns: vet.addresses,
+      warning: vet.warning,
+      seeds: parsed.seeds,
+      port: parsed.port || null,
+    });
+  })
+);
+
+/* -------------------------------- scans -------------------------------- */
+
+app.post(
+  '/api/scan/start',
+  asyncRoute(async (req, res) => {
+    const { targetId, target, options: rawOptions } = req.body || {};
+    let record = null;
+
+    const { options, errors } = normaliseScanOptions(rawOptions);
+    if (errors.length) {
+      return res.status(400).json({ ok: false, error: 'INVALID_OPTIONS', detail: errors.join('; '), errors });
+    }
+
+    if (targetId !== undefined) {
+      record = store.getTarget(Number(targetId));
+      if (!record) return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+    } else if (typeof target === 'string') {
+      const parsed = parseScanTarget(target);
+      if (!parsed.ok) {
+        store.audit('scan.rejected', { input: target.slice(0, 200), code: 'INVALID_TARGET', reason: parsed.reason });
+        return res.status(400).json({ ok: false, error: 'INVALID_TARGET', detail: parsed.reason });
+      }
+      const vet = await vetTarget(parsed.host);
+      if (!vet.ok) {
+        store.audit('scan.rejected', { input: target.slice(0, 200), code: vet.code, reason: vet.reason });
+        return res.status(400).json({ ok: false, error: vet.code, detail: vet.reason });
+      }
+      record = vet.target || store.createTarget({ apexDomain: vet.domain, defaultPorts: parsed.port });
+      options.seedUrls = [...new Set([...options.seedUrls, ...parsed.seeds])];
+      if (parsed.port) {
+        const ports = new Set(String(options.ports || '').split(',').map((p) => p.trim()).filter(Boolean));
+        ports.add(parsed.port);
+        options.ports = [...ports].join(',');
+      }
+    } else {
+      return res.status(400).json({ ok: false, error: 'MISSING_TARGET' });
+    }
+
+    /* A target created as host:port remembers its port, so scanning it from the
+       list probes the same service without re-typing the advanced field. */
+    if (record?.default_ports) {
+      const ports = new Set(String(options.ports || '').split(',').map((p) => p.trim()).filter(Boolean));
+      for (const port of String(record.default_ports).split(',')) {
+        if (port.trim()) ports.add(port.trim());
+      }
+      options.ports = [...ports].join(',');
+    }
+
+    // Re-vet against live DNS at execution time (scope can rot).
+    const vet = await vetTarget(record.apex_domain, { targetRecord: record });
+    if (!vet.ok) {
+      store.audit('scan.rejected', { target: record.apex_domain, code: vet.code, reason: vet.reason });
+      return res.status(400).json({ ok: false, error: vet.code, detail: vet.reason });
+    }
+
+    try {
+      /* Seeds must sit inside the same apex the target was vetted for. */
+      for (const seed of options.seedUrls) {
+        let host = '';
+        try {
+          host = new URL(seed).hostname;
+        } catch (_) {
+          continue; // already validated by normaliseScanOptions
+        }
+        const check = validateDiscoveredHost(host, record.apex_domain);
+        if (!check.ok) {
+          return res.status(400).json({ ok: false, error: 'SEED_OUT_OF_SCOPE', detail: `${host}: ${check.reason}` });
+        }
+      }
+
+      const started = await startScan(record, options);
+      res.status(202).json({ ok: true, ...started, target: record.apex_domain });
+    } catch (err) {
+      if (err.code === 'TOO_MANY_SCANS') {
+        return res.status(429).json({ ok: false, error: err.code, detail: err.message });
+      }
+      throw err;
+    }
+  })
+);
+
+app.get('/api/scans', (req, res) => {
+  res.json({
+    ok: true,
+    scans: store.listScans(Number(req.query.limit || 50)),
+    active: [...activeScans.values()].filter((s) => s.status === 'running').map((s) => ({
+      scanId: s.id,
+      target: s.apex,
+      stage: s.stage,
+      pid: s.pid,
+      status: s.status,
+    })),
+  });
+});
+
+app.get('/api/scans/:id', (req, res) => {
+  const scan = store.getScan(req.params.id);
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  const live = activeScans.get(req.params.id);
+  res.json({
+    ok: true,
+    scan,
+    live: live ? { stage: live.stage, pid: live.pid, running: Boolean(live.child) } : null,
+    diagnoses: live?.diagnoses || [],
+    events: store.getEvents(req.params.id, 2000),
+  });
+});
+
+/**
+ * Emergency stop. Body: { scanId?: string, all?: boolean }.
+ * Aggressively terminates the whole process tree (grandchildren included).
+ */
+app.post('/api/scan/kill', (req, res) => {
+  const { scanId, all = false } = req.body || {};
+  const results = [];
+
+  const victims = all
+    ? [...activeScans.values()].filter((s) => s.status === 'running')
+    : scanId
+      ? [activeScans.get(scanId)].filter(Boolean)
+      : [];
+
+  if (!victims.length) {
+    return res.status(404).json({
+      ok: false,
+      error: 'NO_ACTIVE_SCAN',
+      detail: all ? 'nothing is running' : `scan ${scanId || '(none)'} is not active`,
+    });
+  }
+
+  for (const scan of victims) {
+    scan.killed = true;
+    scan.killedBy = 'operator';
+    const targets = new Set();
+    if (scan.pid) targets.add(scan.pid);
+    if (scan.child?.pid) targets.add(scan.child.pid);
+
+    let killed = false;
+    for (const pid of targets) killed = killTree(pid) || killed;
+
+    store.finishScan(scan.id, 'killed', scan.stage, 'operator');
+    store.audit('scan.kill', { scanId: scan.id, pids: [...targets], killed });
+    broadcast(scan.id, {
+      type: 'killed',
+      scanId: scan.id,
+      data: `[nexus] emergency stop - process tree terminated by operator`,
+      ts: new Date().toISOString(),
+    });
+    results.push({ scanId: scan.id, pids: [...targets], killed });
+  }
+
+  res.json({ ok: true, stopped: results });
+});
+
+/* ------------------------------- findings ------------------------------- */
+
+const SEVERITIES = new Set(['Critical', 'High', 'Med', 'Low']);
+
+/**
+ * Raw proof is a JSON blob written by the nuclei parser. Older rows only carry
+ * {template, endpoint, matcher, extracted}; newer ones also carry description,
+ * remediation, tags and references. Never let a malformed blob 500 the API.
+ */
+function parseProof(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Remediation is the part a report is judged on, so never answer "n/a".
+ * nuclei templates often ship `info.remediation`; when they do not, this table
+ * maps the template name/tags to the fix an operator should apply.
+ */
+const REMEDIATION_RULES = [
+  {
+    id: 'headers',
+    test: /missing.*(header|hsts|csp)|security-?headers|strict-transport|x-frame|x-content-type|referrer-policy|permissions-policy/i,
+    summary: 'Add the missing security headers at the edge or in the application.',
+    steps: [
+      'Send Strict-Transport-Security: max-age=31536000; includeSubDomains (HTTPS only).',
+      'Add Content-Security-Policy, X-Content-Type-Options: nosniff, X-Frame-Options: DENY or frame-ancestors, and Referrer-Policy.',
+      'Verify with curl -sI https://<host> and re-run the template.',
+    ],
+    references: ['https://owasp.org/www-project-secure-headers/'],
+  },
+  {
+    id: 'cookies',
+    test: /cookie|httponly|samesite/i,
+    summary: 'Harden session cookies so script or third parties cannot read or replay them.',
+    steps: [
+      'Set HttpOnly and Secure on every session cookie.',
+      'Set SameSite=Lax or Strict unless a documented cross-site flow needs None.',
+      'Rotate the session identifier after login and on privilege change.',
+    ],
+    references: ['https://owasp.org/www-community/controls/SecureCookieAttribute'],
+  },
+  {
+    id: 'tls',
+    test: /tls|ssl|certificate|cipher|hsts|expired/i,
+    summary: 'Fix the TLS configuration on the endpoint.',
+    steps: [
+      'Enable TLS 1.2+ only and disable CBC/RC4/3DES suites.',
+      'Renew or reissue the certificate and serve the full chain.',
+      'Confirm with openssl s_client or testssl.sh before closing.',
+    ],
+    references: ['https://owasp.org/www-project-top-ten/2017/A3_2017-Sensitive_Data_Exposure'],
+  },
+  {
+    id: 'default-login',
+    test: /default-?login|default-?password|default-?credential|admin-?login/i,
+    summary: 'Remove or rotate default credentials immediately.',
+    steps: [
+      'Disable the default account or force a password change on first use.',
+      'Enforce MFA on administrative interfaces.',
+      'Restrict the login page to trusted networks where possible.',
+    ],
+    references: ['https://owasp.org/www-project-top-ten/2017/A2_2017-Broken_Authentication'],
+  },
+  {
+    id: 'exposure',
+    test: /exposure|\.git|\.env|backup|config-?file|swagger|actuator|phpinfo|directory-?listing/i,
+    summary: 'Remove the exposed file or endpoint from the web root.',
+    steps: [
+      'Block the path at the reverse proxy and delete the artifact from the deploy.',
+      'Rotate every secret that the file contained (keys, tokens, database passwords).',
+      'Review access logs for prior retrieval of the same path.',
+    ],
+    references: ['https://owasp.org/www-project-top-ten/2017/A6_2017-Security_Misconfiguration'],
+  },
+  {
+    id: 'takeover',
+    test: /takeover|dangling|unclaimed|subdomain-?takeover/i,
+    summary: 'Reclaim or remove the dangling DNS record before someone else does.',
+    steps: [
+      'Delete the CNAME/A record that points at the unclaimed resource.',
+      'If the service is still needed, claim the resource in the provider account.',
+      'Add the subdomain to the takeover monitor so a future dangling record is caught.',
+    ],
+    references: ['https://owasp.org/www-community/attacks/Subdomain_takeover'],
+  },
+  {
+    id: 'version',
+    test: /version|banner|tech-?detect|server-?header|x-powered-by/i,
+    summary: 'Suppress version disclosure so attackers cannot map the exact build.',
+    steps: [
+      'Remove or genericise the Server and X-Powered-By headers at the proxy.',
+      'Disable verbose error pages in production.',
+      'Track the real version internally through your patch inventory.',
+    ],
+    references: ['https://owasp.org/www-project-top-ten/2017/A6_2017-Security_Misconfiguration'],
+  },
+  {
+    id: 'cve',
+    test: /\bcve-\d{4}-\d+|cve\b/i,
+    summary: 'Patch the affected component to a version outside the vulnerable range.',
+    steps: [
+      'Identify the exact product and version from the response.',
+      'Apply the vendor advisory patch or upgrade to the fixed release.',
+      'If patching is not possible, add a virtual patch/WAF rule and record the exception.',
+    ],
+    references: ['https://nvd.nist.gov/'],
+  },
+  {
+    id: 'xss',
+    test: /xss|cross-site-scripting|reflected|stored/i,
+    summary: 'Encode output and validate input on the affected parameter.',
+    steps: [
+      'Context-encode every reflected value (HTML, attribute, JS, URL).',
+      'Add a Content-Security-Policy as defence in depth.',
+      'Re-test the exact payload and a benign baseline after the fix.',
+    ],
+    references: ['https://owasp.org/www-community/attacks/xss/'],
+  },
+  {
+    id: 'sqli',
+    test: /sql-?injection|sqli/i,
+    summary: 'Replace string-built queries with parameterised statements.',
+    steps: [
+      'Use prepared statements or an ORM for every user-controlled value.',
+      'Apply least-privilege database accounts.',
+      'Re-test with the original payload and confirm it is inert.',
+    ],
+    references: ['https://owasp.org/www-community/attacks/SQL_Injection'],
+  },
+  {
+    id: 'traversal',
+    test: /lfi|path-?traversal|file-?inclusion|directory-?traversal/i,
+    summary: 'Stop user input from selecting filesystem paths.',
+    steps: [
+      'Map request values to a fixed allow-list of file identifiers.',
+      'Canonicalise and reject paths containing .. or absolute prefixes.',
+      'Run the service with the least filesystem privilege it needs.',
+    ],
+    references: ['https://owasp.org/www-community/attacks/Path_Traversal'],
+  },
+  {
+    id: 'cors',
+    test: /cors|access-control-allow-origin/i,
+    summary: 'Restrict CORS to the origins that actually need it.',
+    steps: [
+      'Replace wildcard or reflected origins with an explicit allow-list.',
+      'Do not combine Access-Control-Allow-Credentials with a wildcard origin.',
+      'Re-test with a foreign Origin header.',
+    ],
+    references: ['https://owasp.org/www-community/attacks/CORS_OriginHeaderScrutiny'],
+  },
+];
+
+function recommendFor(finding, proof) {
+  if (proof && typeof proof.remediation === 'string' && proof.remediation.trim()) {
+    return {
+      source: 'template',
+      summary: proof.remediation.trim(),
+      steps: [],
+      references: proof.reference ? [].concat(proof.reference).filter(Boolean).slice(0, 4) : [],
+    };
+  }
+
+  const haystack = [
+    finding?.title,
+    proof?.template,
+    Array.isArray(proof?.tags) ? proof.tags.join(' ') : proof?.tags,
+  ].filter(Boolean).join(' ');
+
+  const rule = REMEDIATION_RULES.find((candidate) => candidate.test.test(haystack));
+  if (rule) {
+    return { source: 'nexus', id: rule.id, summary: rule.summary, steps: rule.steps, references: rule.references };
+  }
+
+  const severity = String(finding?.severity || 'Low');
+  return {
+    source: 'nexus',
+    id: 'generic',
+    summary:
+      severity === 'Critical' || severity === 'High'
+        ? 'Confirm the finding manually, then remediate at the layer that produced it and re-scan to prove the fix.'
+        : 'Treat this as hardening: confirm it manually and fix it in the next maintenance window.',
+    steps: [
+      'Reproduce the match with the stored endpoint and matcher.',
+      'Apply the vendor or framework guidance for this component.',
+      'Re-run the template after the change and mark the finding verified.',
+    ],
+    references: [],
+  };
+}
+
+app.get('/api/findings/:id', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+  }
+  const finding = store.getFinding(id);
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+
+  const target = store.getTarget(finding.target_id);
+  const proof = parseProof(finding.raw_proof);
+  res.json({
+    ok: true,
+    finding: { ...finding, apex_domain: target?.apex_domain || null },
+    proof,
+    recommendation: recommendFor(finding, proof),
+  });
+});
+
+app.get('/api/findings', (req, res) => {
+  const targetId = req.query.targetId ? Number(req.query.targetId) : null;
+  const findings = targetId ? store.findingsForTarget(targetId) : store.listFindings(Number(req.query.limit || 200));
+  res.json({ ok: true, findings, counts: store.severityCounts() });
+});
+
+app.post('/api/findings', (req, res) => {
+  const { targetId, severity, title, endpoint, verified = false, rawProof = '' } = req.body || {};
+
+  const target = store.getTarget(Number(targetId));
+  if (!target) return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+  if (!SEVERITIES.has(severity)) return res.status(400).json({ ok: false, error: 'INVALID_SEVERITY' });
+  if (!title || typeof title !== 'string') return res.status(400).json({ ok: false, error: 'MISSING_TITLE' });
+  if (!endpoint || typeof endpoint !== 'string') return res.status(400).json({ ok: false, error: 'MISSING_ENDPOINT' });
+
+  // Evidence is sanitised before it ever touches the database.
+  const { text: proof, hits } = redact(String(rawProof).slice(0, 65536));
+  const remote = typeof endpoint === 'string' && endpoint.length <= 2048 ? endpoint : '';
+
+  const finding = store.addFinding({
+    targetId: target.id,
+    severity,
+    title,
+    endpoint: remote,
+    verified: Boolean(verified),
+    rawProof: proof,
+  });
+
+  store.audit('finding.created', { id: finding.id, target: target.apex_domain, severity, redacted: hits });
+  broadcast('*', { type: 'finding', data: finding, ts: new Date().toISOString() });
+  res.status(201).json({ ok: true, finding, redacted: hits });
+});
+
+app.patch('/api/findings/:id', (req, res) => {
+  const finding = store.getFinding(Number(req.params.id));
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+  if ('verified' in (req.body || {})) store.setVerified(finding.id, Boolean(req.body.verified));
+  store.audit('finding.updated', { id: finding.id, verified: Boolean(req.body?.verified) });
+  res.json({ ok: true, finding: store.getFinding(finding.id) });
+});
+
+app.get('/api/audit', (req, res) => {
+  res.json({ ok: true, entries: store.listAudit(Number(req.query.limit || 100)) });
+});
+
+/* ----------------------------- hunt library ----------------------------- *
+ * Data routes only: they hand the operator payloads, rule packs and checklist
+ * steps. No request handler here ever issues traffic to a target - the scope
+ * firewall still owns every scan.
+ * ------------------------------------------------------------------------ */
+
+app.get('/api/hunt', (req, res) => {
+  res.json({
+    ok: true,
+    version: require('./package.json').version,
+    counts: hunt.counts(),
+    families: hunt.families(),
+    packs: hunt.packs().map((p) => ({
+      id: p.id,
+      label: p.label,
+      intent: p.intent,
+      severity: p.severity,
+      tags: p.tags,
+      excludeTags: p.excludeTags,
+      scan: p.scan,
+      skip: p.skip,
+      manualCount: p.manualCount,
+    })),
+  });
+});
+
+app.get('/api/payloads', (req, res) => {
+  const rows = hunt.search({
+    family: req.query.family,
+    context: req.query.context,
+    q: req.query.q,
+    tag: req.query.tag,
+    limit: req.query.limit,
+  });
+  res.json({ ok: true, count: rows.length, families: hunt.families(), payloads: rows });
+});
+
+app.post('/api/payloads/synthesize', (req, res) => {
+  const { family, context, payload, encodings, limit } = req.body || {};
+  if (!family && !payload) {
+    return res.status(400).json({ ok: false, error: 'MISSING_FAMILY', detail: 'send family or payload' });
+  }
+  if (payload !== undefined && (typeof payload !== 'string' || payload.length > 2000)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_PAYLOAD' });
+  }
+  if (encodings !== undefined && (!Array.isArray(encodings) || encodings.length > 12)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_ENCODINGS' });
+  }
+  try {
+    const result = hunt.synthesize({ family, context, payload, encodings, limit });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    if (err.code === 'UNKNOWN_FAMILY') {
+      return res.status(400).json({ ok: false, error: err.code, detail: err.message });
+    }
+    throw err;
+  }
+});
+
+app.get('/api/rules', (req, res) => {
+  const scanId = typeof req.query.scan === 'string' && req.query.scan ? req.query.scan : null;
+  const findings = scanId ? store.findingsForScan(scanId) : [];
+  const packs = hunt.packs().map((pack) => ({
+    ...pack,
+    hits: scanId ? packHits(pack, findings) : null,
+  }));
+  res.json({ ok: true, packs, scanId, counts: hunt.counts() });
+});
+
+app.get('/api/rules/:id', (req, res) => {
+  const pack = hunt.packById(req.params.id);
+  if (!pack) return res.status(404).json({ ok: false, error: 'PACK_NOT_FOUND' });
+  res.json({ ok: true, pack, scanOptions: hunt.packToScanOptions(pack.id) });
+});
+
+app.post('/api/rules/:id/apply', (req, res) => {
+  try {
+    res.json({ ok: true, options: hunt.packToScanOptions(req.params.id) });
+  } catch (err) {
+    if (err.code === 'UNKNOWN_PACK') {
+      return res.status(404).json({ ok: false, error: err.code, detail: err.message });
+    }
+    throw err;
+  }
+});
+
+/** Checklist mode: several packs at once, merged conservatively. */
+app.post('/api/rules/merge', (req, res) => {
+  const { ids } = req.body || {};
+  if (!Array.isArray(ids) || ids.length > 20) {
+    return res.status(400).json({ ok: false, error: 'INVALID_SELECTION', detail: 'ids must be an array (max 20)' });
+  }
+  try {
+    res.json({ ok: true, ...hunt.mergePacks(ids) });
+  } catch (err) {
+    if (err.code === 'EMPTY_SELECTION') return res.status(400).json({ ok: false, error: err.code });
+    if (err.code === 'UNKNOWN_PACK') return res.status(400).json({ ok: false, error: err.code, detail: err.message });
+    throw err;
+  }
+});
+
+/* ------------------------------- WAF coverage ---------------------------- *
+ * Reads config/waf-profile.json, generated from the operator's own BIG-IP and
+ * Imperva exports. Every gap below points at a rule name or a counter in that
+ * file; if the export changes, rebuild the profile and the numbers follow.
+ * ------------------------------------------------------------------------ */
+
+/* ========================================================================== *
+ * 7b. Scan report · rule coverage · agent loop
+ * ========================================================================== */
+
+/** One scan, assembled for a report view: counts, findings, stage timeline. */
+function buildScanReport(scanId) {
+  const scan = store.getScan(scanId);
+  if (!scan) return null;
+
+  const events = store.getEvents(scan.id, 8000);
+  const stageMap = new Map();
+  for (const event of events) {
+    const entry = stageMap.get(event.stage) || {
+      stage: event.stage,
+      lines: 0,
+      first: event.created_at,
+      last: event.created_at,
+    };
+    entry.lines += 1;
+    entry.last = event.created_at;
+    stageMap.set(event.stage, entry);
+  }
+
+  const findings = store.findingsForScan(scan.id);
+  const counts = store.severityCountsForScan(scan.id);
+  const live = activeScans.get(scan.id) || null;
+  const startedAt = new Date(scan.started_at).getTime();
+  const finishedAt = scan.finished_at ? new Date(scan.finished_at).getTime() : Date.now();
+
+  let blockedFile = '';
+  try {
+    blockedFile = fs.readFileSync(path.join(LOG_DIR, `${scan.id}.blocked.txt`), 'utf8').trim();
+  } catch (_) {
+    blockedFile = '';
+  }
+
+  /* Last lines of the run, for the report appendix. Redacted like everything
+     else that leaves the process. */
+  const logTail = events
+    .slice(-60)
+    .map((e) => `[${e.stage}] ${String(redact(String(e.line || '')) ?? '').slice(0, 400)}`);
+
+  return {
+    ok: true,
+    version: require('./package.json').version,
+    logTail,
+    rawLogPath: path.join(LOG_DIR, `${scan.id}.nuclei.jsonl`),
+    scan,
+    target: store.getTarget(scan.target_id),
+    counts,
+    total: counts.Critical + counts.High + counts.Med + counts.Low,
+    findings,
+    stages: [...stageMap.values()],
+    challenge: live?.challenge || null,
+    blockedHosts: blockedFile ? blockedFile.split('\n').filter(Boolean) : [],
+    diagnoses: events
+      .filter((e) => e.stream === 'operator' && /\[nexus\] (diagnosis|challenge) · /.test(e.line))
+      .map((e) => ({
+        stage: e.stage,
+        text: e.line.replace(/^\[nexus\] (diagnosis|challenge) · /, ''),
+        at: e.created_at,
+      })),
+    durationMs: Math.max(0, finishedAt - startedAt),
+  };
+}
+
+app.get('/api/scans/:id/report', (req, res) => {
+  const data = buildScanReport(req.params.id);
+  if (!data) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  res.json(data);
+});
+
+/* Exports read the same model as the dashboard, so a deck can never disagree
+   with the screen it was generated from. */
+function sendExport(res, buffer, scanId, extension, contentType) {
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="nexus-${scanId}.${extension}"`);
+  res.setHeader('Content-Length', String(buffer.length));
+  res.send(buffer);
+}
+
+app.get('/api/scans/:id/export.pdf', asyncRoute(async (req, res) => {
+  const data = buildScanReport(req.params.id);
+  if (!data) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  const buffer = await reportExport.pdf(data);
+  store.audit('report.export', { scanId: req.params.id, format: 'pdf', bytes: buffer.length });
+  sendExport(res, buffer, req.params.id, 'pdf', 'application/pdf');
+}));
+
+app.get('/api/scans/:id/export.pptx', asyncRoute(async (req, res) => {
+  const data = buildScanReport(req.params.id);
+  if (!data) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  const buffer = await reportExport.pptx(data);
+  store.audit('report.export', { scanId: req.params.id, format: 'pptx', bytes: buffer.length });
+  sendExport(res, buffer, req.params.id, 'pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+}));
+
+/**
+ * Which rule packs actually hit in a scan.
+ *
+ * A finding carries the nuclei template tags; a pack is a tag selection, so the
+ * intersection answers "did this intent produce anything". Without a scan id it
+ * returns the pack definitions unchanged.
+ */
+function packHits(pack, findings) {
+  const wanted = String(pack.tags)
+    .split(',')
+    .map((tag) => tag.trim().toLowerCase())
+    .filter(Boolean);
+
+  const matched = findings.filter((finding) => {
+    const tags = String(finding.tags || '')
+      .toLowerCase()
+      .split(',')
+      .map((tag) => tag.trim());
+    if (wanted.some((tag) => tags.includes(tag))) return true;
+    return Boolean(finding.template_id && String(finding.template_id).startsWith(pack.id));
+  });
+
+  const by = { Critical: 0, High: 0, Med: 0, Low: 0 };
+  for (const finding of matched) by[finding.severity] = (by[finding.severity] || 0) + 1;
+
+  return {
+    total: matched.length,
+    ...by,
+    samples: matched.slice(0, 3).map((f) => ({
+      title: f.title,
+      severity: f.severity,
+      endpoint: f.endpoint,
+      templateId: f.template_id,
+    })),
+  };
+}
+
+/* ------------------------------------------------------------- agent loop *
+ * A bounded decision loop, not an autonomous attacker: every iteration is a
+ * normal orchestrator scan (same scope firewall, same budget), and the only
+ * thing the loop adds is the decision about what to do with the result.
+ * ------------------------------------------------------------------------ */
+
+const AGENT_GOALS = {
+  fast: {
+    severity: 'critical,high',
+    includeTags: 'cve,exposure,misconfig,default-login',
+    maxEndpoints: 60,
+    timeoutMinutes: 10,
+    katanaDepth: 1,
+    rateLimit: 120,
+  },
+  balanced: {
+    severity: 'critical,high,medium',
+    includeTags: 'cve,exposure,misconfig,default-login,tech,panel,api',
+    maxEndpoints: 150,
+    timeoutMinutes: 20,
+    katanaDepth: 2,
+    rateLimit: 100,
+  },
+  deep: {
+    severity: 'critical,high,medium,low',
+    includeTags: 'cve,exposure,misconfig,default-login,tech,panel,api,xss,injection,ssrf,oast',
+    maxEndpoints: 300,
+    timeoutMinutes: 30,
+    katanaDepth: 3,
+    rateLimit: 80,
+  },
+};
+
+function agentOptions(goal, iteration) {
+  const base = { ...DEFAULT_SCAN_OPTIONS, ...(AGENT_GOALS[goal] || AGENT_GOALS.balanced) };
+  const widen = iteration - 1;
+  return {
+    ...base,
+    maxEndpoints: Math.min(2000, base.maxEndpoints * (1 + widen * 0.6)),
+    katanaDepth: Math.min(3, base.katanaDepth + widen),
+    timeoutMinutes: Math.min(60, base.timeoutMinutes + widen * 5),
+    includeTags: base.includeTags,
+    excludeTags: 'intrusive,dos,fuzz',
+    skipStages: [],
+    seedUrls: [],
+    headers: [],
+    ports: '',
+    severity: base.severity,
+    rateLimit: base.rateLimit,
+  };
+}
+
+async function waitForScan(scanId, deadline) {
+  /* Poll the store, not the in-memory registry: the registry entry is the same
+     object but the store survives a restart mid-run. */
+  while (Date.now() < deadline) {
+    const row = store.getScan(scanId);
+    if (row && row.status !== 'running' && row.status !== 'queued') return row;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  return store.getScan(scanId);
+}
+
+async function runAgentLoop({ runId, target, goal, maxIterations }) {
+  let iteration = 0;
+  let stopReason = 'max-iterations';
+  const seen = [];
+
+  try {
+    while (iteration < maxIterations) {
+      iteration += 1;
+      const options = agentOptions(goal, iteration);
+      /* startScan returns { scanId, status }, not the scan row: reading .id
+         here left the loop waiting on a scan that never existed. */
+      const started = await startScan(target, options);
+      const scanId = started.scanId || started.id;
+      /* Record the dispatch immediately: a 20-minute first iteration with no
+         visible step looks like a stuck loop. */
+      store.addAgentStep({
+        runId,
+        iteration,
+        scanId,
+        decision: 'scanning',
+        rationale: `Iteration ${iteration} dispatched · severity ${options.severity} · ${options.maxEndpoints} endpoints · depth ${options.katanaDepth} · ${options.timeoutMinutes}m budget.`,
+      });
+      await waitForScan(scanId, Date.now() + options.timeoutMinutes * 60_000 + 180_000);
+      const counts = store.severityCountsForScan(scanId);
+      const hits = counts.Critical + counts.High + counts.Med + counts.Low;
+      const challenge = (activeScans.get(scanId) || {}).challenge || null;
+
+      let decision;
+      let rationale;
+      let next = false;
+
+      if (challenge && challenge.blocked > 0 && hits === 0) {
+        decision = 'stop-challenged';
+        rationale =
+          `${challenge.blocked}/${challenge.total} live URL(s) answered with a bot challenge (${challenge.vendors.join(', ')}). ` +
+          'The scanner never reached the application, so another pass would only collect more 403s. ' +
+          'Resolve access first: allowlist the egress IP, supply a session cookie, or run from an authorised host.';
+        stopReason = 'challenge';
+      } else if (counts.Critical > 0) {
+        decision = 'escalate-verify';
+        rationale = `${counts.Critical} critical and ${counts.High} high finding(s). Run again with a wider tag set to check whether the same class repeats on other hosts before writing it up.`;
+        next = iteration < maxIterations;
+        stopReason = next ? stopReason : 'verified';
+      } else if (counts.High > 0) {
+        decision = 'escalate-verify';
+        rationale = `${counts.High} high finding(s) but nothing critical. A second pass with the deep tag set checks for a related critical on the same stack.`;
+        next = iteration < maxIterations;
+        stopReason = next ? stopReason : 'verified';
+      } else if (hits === 0) {
+        decision = 'broaden';
+        rationale = 'No findings at this depth. Widen the budget (endpoints, crawl depth, tags) once before concluding the surface is clean.';
+        next = iteration < maxIterations;
+        stopReason = next ? stopReason : 'no-coverage';
+      } else {
+        decision = 'stop-covered';
+        rationale = `Only ${counts.Med} medium and ${counts.Low} low finding(s); the current tag set already covers the obvious surface.`;
+        stopReason = 'covered';
+      }
+
+      store.addAgentStep({
+        runId,
+        iteration,
+        scanId,
+        decision,
+        rationale,
+        hits,
+        critical: counts.Critical,
+        high: counts.High,
+      });
+      seen.push({ scanId, decision, hits, counts });
+
+      broadcast(scanId, {
+        type: 'agent-step',
+        scanId,
+        data: { runId, iteration, decision, rationale, hits, counts },
+        ts: new Date().toISOString(),
+      });
+
+      if (!next) break;
+    }
+
+    const totals = seen.reduce(
+      (acc, s) => ({
+        hits: acc.hits + s.hits,
+        critical: acc.critical + s.counts.Critical,
+        high: acc.high + s.counts.High,
+      }),
+      { hits: 0, critical: 0, high: 0 }
+    );
+    store.finishAgentRun(
+      runId,
+      'completed',
+      `Stopped after ${iteration} iteration(s) (${stopReason}) · ${totals.hits} finding(s) · ${totals.critical} critical · ${totals.high} high`
+    );
+  } catch (err) {
+    store.finishAgentRun(runId, 'failed', `Loop error: ${clean(err.message)}`);
+  }
+}
+
+app.post('/api/agent/loop', async (req, res) => {
+  const { target: rawTarget, goal = 'balanced', maxIterations = 3 } = req.body || {};
+  const vetted = await vetTarget(rawTarget);
+  if (!vetted.ok) return res.status(400).json({ ok: false, error: vetted.code, detail: vetted.reason });
+
+  const iterations = Math.max(1, Math.min(5, Number(maxIterations) || 3));
+  const target = vetted.target || store.createTarget({ apexDomain: vetted.domain });
+  const runId = `agent_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`;
+
+  store.createAgentRun({ id: runId, targetId: target.id, goal });
+  store.audit('agent.loop.start', { runId, target: vetted.domain, goal, maxIterations: iterations });
+
+  res.json({ ok: true, runId, goal, maxIterations: iterations, target: vetted.domain });
+
+  runAgentLoop({ runId, target, goal, maxIterations: iterations }).catch((err) => {
+    try {
+      store.finishAgentRun(runId, 'failed', clean(err.message));
+    } catch (_) {}
+  });
+});
+
+app.get('/api/agent/runs', (req, res) => {
+  res.json({ ok: true, runs: store.listAgentRuns(Number(req.query.limit || 20)) });
+});
+
+app.get('/api/agent/runs/:id', (req, res) => {
+  const run = store.getAgentRun(req.params.id);
+  if (!run) return res.status(404).json({ ok: false, error: 'RUN_NOT_FOUND' });
+  res.json({ ok: true, run });
+});
+
+/* ------------------------------------------------------- browser session */
+app.get('/api/session', (req, res) => {
+  res.json({
+    ok: true,
+    available: browserSession.available(),
+    reason: browserSession.reason(),
+    sessions: browserSession.list(),
+  });
+});
+
+app.post('/api/session/harvest', asyncRoute(async (req, res) => {
+  const { url, force = false } = req.body || {};
+  let parsed;
+  try {
+    parsed = new URL(String(url || ''));
+  } catch (_) {
+    return res.status(400).json({ ok: false, error: 'INVALID_URL', detail: 'url must be absolute' });
+  }
+  /* Same egress guard as a scan: the browser must not be pointed at an
+     internal address just because it is a different code path. */
+  const allow = await assertPublicHost(parsed.hostname);
+  if (!allow.ok) return res.status(400).json({ ok: false, error: 'BLOCKED_ADDRESS', detail: allow.reason });
+
+  const result = await browserSession.harvest(parsed.href, { force: Boolean(force) });
+  store.audit('session.harvest', { host: parsed.hostname, ok: result.ok, cleared: result.cleared, cookies: (result.cookies || []).length });
+  res.status(result.ok ? 200 : 502).json({ ok: result.ok, ...result });
+}));
+
+app.delete('/api/session/:host', (req, res) => {
+  browserSession.clear(req.params.host);
+  res.json({ ok: true });
+});
+
+app.get('/api/waf', (req, res) => {
+  res.json({ ok: true, summary: waf.summary(), gaps: waf.gaps() });
+});
+
+app.get('/api/waf/gaps/:id', (req, res) => {
+  const gap = waf.gapById(req.params.id);
+  if (!gap) return res.status(404).json({ ok: false, error: 'GAP_NOT_FOUND' });
+  res.json({ ok: true, gap });
+});
+
+app.get('/api/waf/payloads', (req, res) => {
+  const rows = waf.payloads({
+    gap: req.query.gap,
+    waf: req.query.waf,
+    severity: req.query.severity,
+  });
+  res.json({ ok: true, count: rows.length, payloads: rows });
+});
+
+/* -------------------------------- profile -------------------------------- *
+ * Single-operator install: there is no account system, so "profile" is the
+ * engagement banner shown in the console plus the guardrail snapshot. It is
+ * written to config/operator.json and never holds a secret.
+ * ------------------------------------------------------------------------ */
+
+const OPERATOR_FILE = path.join(ROOT, 'config', 'operator.json');
+const OPERATOR_FIELDS = {
+  handle: 40,
+  name: 80,
+  role: 40,
+  engagement: 80,
+  program: 120,
+  timezone: 40,
+  notes: 400,
+};
+const DEFAULT_OPERATOR = {
+  handle: 'operator',
+  name: 'Local operator',
+  role: 'Security engineer',
+  engagement: 'Unassigned engagement',
+  program: '—',
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+  notes: '',
+};
+
+function readOperator() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(OPERATOR_FILE, 'utf8'));
+    const clean = {};
+    for (const [key, max] of Object.entries(OPERATOR_FIELDS)) {
+      clean[key] = typeof raw[key] === 'string' ? raw[key].slice(0, max) : DEFAULT_OPERATOR[key];
+    }
+    return { ...DEFAULT_OPERATOR, ...clean };
+  } catch (_) {
+    return { ...DEFAULT_OPERATOR };
+  }
+}
+
+function writeOperator(current, patch) {
+  const next = { ...current };
+  for (const [key, max] of Object.entries(OPERATOR_FIELDS)) {
+    if (!(key in patch)) continue;
+    const value = patch[key];
+    if (typeof value !== 'string') {
+      const err = new Error(`${key} must be a string`);
+      err.code = 'INVALID_FIELD';
+      throw err;
+    }
+    next[key] = clean(value).slice(0, max);
+  }
+  const tmp = `${OPERATOR_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, OPERATOR_FILE);
+  return next;
+}
+
+app.get('/api/profile', (req, res) => {
+  res.json({
+    ok: true,
+    operator: readOperator(),
+    guardrails: {
+      bind: `${BIND}:${PORT}`,
+      loopbackOnly: ['127.0.0.1', '::1', 'localhost'].includes(BIND),
+      outOfScope: SCOPE.outOfScope.length,
+      blockedCidrs: SCOPE.blockedCidrs.length,
+      redactionRules: REDACTION_RULES.length,
+      shellExecution: false,
+      maxConcurrentScans: MAX_CONCURRENT_SCANS,
+      scanTimeoutMs: SCAN_TIMEOUT_MS,
+      tokenRequired: Boolean(API_TOKEN),
+    },
+    storage: {
+      database: { driver: store.driver, path: store.path },
+      logs: LOG_DIR,
+      reports: path.join(ROOT, 'security-reports'),
+    },
+    tools: toolReport(),
+    counts: hunt.counts(),
+    uptimeSec: Math.round(process.uptime()),
+  });
+});
+
+app.patch('/api/profile', (req, res) => {
+  const patch = req.body || {};
+  const unknown = Object.keys(patch).filter((k) => !(k in OPERATOR_FIELDS));
+  if (unknown.length) {
+    return res.status(400).json({ ok: false, error: 'UNKNOWN_FIELD', detail: unknown.join(', ') });
+  }
+  try {
+    const operator = writeOperator(readOperator(), patch);
+    store.audit('profile.updated', { fields: Object.keys(patch) });
+    res.json({ ok: true, operator });
+  } catch (err) {
+    if (err.code === 'INVALID_FIELD') {
+      return res.status(400).json({ ok: false, error: err.code, detail: err.message });
+    }
+    throw err;
+  }
+});
+
+/* ------------------------------- fallbacks ------------------------------ */
+
+app.use('/api', (req, res) => res.status(404).json({ ok: false, error: 'NOT_FOUND' }));
+
+app.use((err, req, res, next) => {
+  const detail = clean(err.message || 'internal error');
+  console.error(`[http] ${req.method} ${req.path} -> ${detail}`);
+  store.audit('http.error', { path: req.path, error: detail });
+  if (res.headersSent) return next(err);
+  const status = err.type === 'entity.too.large' ? 413 : err.status || 500;
+  res.status(status).json({ ok: false, error: 'INTERNAL_ERROR', detail: status === 500 ? 'see server log' : detail });
+});
+
+/* ========================================================================== *
+ * 8. Boot + shutdown
+ * ========================================================================== */
+
+const LOOPBACK_BINDS = new Set(['127.0.0.1', '::1', 'localhost']);
+if (!LOOPBACK_BINDS.has(BIND) && !API_TOKEN) {
+  console.error(
+    `\n  [fatal] NEXUS_BIND=${BIND} is not a loopback address and NEXUS_API_TOKEN is not set.\n` +
+      '          Refusing to expose an unauthenticated scanner to the network.\n' +
+      '          Either bind to 127.0.0.1, or set NEXUS_API_TOKEN first.\n'
+  );
+  process.exit(1);
+}
+
+/* A restart orphans in-flight loops: close them out instead of leaving a
+   permanently "running" row in the UI. */
+try {
+  const reaped = store.reapAgentRuns();
+  if (reaped) console.log(`[agent] closed ${reaped} interrupted run(s)`);
+} catch (_) {}
+
+server.listen(PORT, BIND, () => {
+  const url = `http://localhost:${PORT}`;
+  console.log(`\n  NEXUS-BOUNTY backend ready  ->  ${url}`);
+  console.log(`  bind        : ${BIND}:${PORT}${API_TOKEN ? ' (token required)' : ' (loopback, no token)'}`);
+  console.log(`  database    : ${store.driver} @ ${store.path}`);
+  if (store.driverNote) console.log(`  db note     : ${store.driverNote}`);
+  console.log(`  ws terminal : ws://${BIND}:${PORT}/ws/terminal`);
+  console.log(`  log dir     : ${LOG_DIR}`);
+  console.log(`  guardrails  : shell=false, ${SCOPE.outOfScope.length} out-of-scope entries, ${SCOPE.blockedCidrs.length} blocked CIDRs`);
+  for (const t of toolReport()) {
+    const version = t.available ? (t.detail.match(/\((v[^)]+)\)/) || [])[1] || '' : t.detail;
+    console.log(`  tool        : ${t.tool.padEnd(10)} ${(t.available ? 'ok' : 'MISSING').padEnd(7)} ${version}`);
+  }
+  console.log('');
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`[fatal] port ${PORT} already in use - set PORT=... and retry`);
+  } else {
+    console.error('[fatal]', err);
+  }
+  process.exit(1);
+});
+
+function shutdown(signal) {
+  console.log(`\n[shutdown] ${signal} - terminating ${activeScans.size} tracked scan(s)`);
+  for (const scan of activeScans.values()) {
+    if (scan.pid) killTree(scan.pid);
+    if (scan.status === 'running') store.finishScan(scan.id, 'killed', scan.stage, `signal:${signal}`);
+  }
+  clearInterval(heartbeat);
+  try {
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+  } catch (_) {}
+  server.close(() => {
+    store.close();
+    process.exit(0);
+  });
+  setTimeout(() => {
+    store.close();
+    process.exit(0);
+  }, 3000).unref();
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('unhandledRejection', (err) => {
+  console.error('[unhandled]', err);
+  store.audit('unhandled.rejection', { error: clean(String(err?.message || err)) });
+});
+
+module.exports = { app, server, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof };

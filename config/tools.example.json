@@ -1,0 +1,8 @@
+{
+  "_comment": "Copy to config/tools.json and point at your ProjectDiscovery binaries. Env vars NEXUS_BIN_* take precedence; PATH is the fallback.",
+  "subfinder": "C:/Users/you/go/bin/subfinder.exe",
+  "dnsx": "C:/Users/you/go/bin/dnsx.exe",
+  "httpx": "C:/Users/you/go/bin/httpx.exe",
+  "katana": "C:/Users/you/go/bin/katana.exe",
+  "nuclei": "C:/Users/you/go/bin/nuclei.exe"
+}
