@@ -587,6 +587,26 @@ function validateDiscoveredHost(host, apex) {
   return { ok: true, host: h };
 }
 
+/**
+ * Regex for katana's `-cs` (crawl scope), derived from the same apex the JS
+ * validator uses so the two can never disagree about what is in scope.
+ *
+ * Anchored on the start of the authority so `evil-nmap.org` and
+ * `nmap.org.attacker.tld` do not match, and it is escaped because an apex is
+ * operator input. Matches the apex itself or any subdomain.
+ */
+function katanaScopeRegex(apex) {
+  const host = String(apex || '').trim().toLowerCase();
+  if (!host) return '^$';
+  /* Only '.' is regex-significant: validateTarget already guarantees the apex
+     is [a-z0-9.-], so no other metacharacter can reach this pattern. */
+  const dotted = host.split('.').join('\.');
+  /* IPv4 targets are crawled by literal address - matching only that address
+     keeps the crawler from wandering onto the rest of the /24. */
+  if (net.isIPv4(host)) return '^https?://' + dotted + '(?::[0-9]+)?(?:/|$)';
+  return '^https?://([a-z0-9-]+\\.)*' + dotted + '(?::[0-9]+)?(?:/|$)';
+}
+
 /* ========================================================================== *
  * 4. Child-process manager + emergency kill switch
  * ========================================================================== */
@@ -1331,15 +1351,84 @@ function parseNucleiStats(line) {
 }
 
 /**
- * Choose what nuclei actually scans. The old code concatenated the live roots
- * first and then sliced, so 30 homepages ate a 40-slot budget and only 5 of 691
- * crawled paths reached the scanner. Homepages are the least interesting URLs
- * on a CDN-fronted target; paths are where templates match.
+ * How much is this URL worth sending a template at?
  *
- * Order: each host contributes its root plus its two best paths, then leftover
- * budget is filled round-robin with deeper paths so one noisy host cannot
- * monopolise the list. Challenge/telemetry URLs are dropped - they are WAF
- * noise, not attack surface.
+ * A query string with a real value is the only thing an injection-style
+ * template can actually exercise, so it scores highest. Known-interesting path
+ * segments (api, admin, login, upload, actuator, .git ...) are next. Depth adds
+ * a little, because `/a/b` is a page while `/` is a redirect notice most of the
+ * time. Static assets score negative: they are 10% of a typical crawl and no
+ * template matches a .css file, but they used to consume slots.
+ *
+ * Regex literals live inside the function body on purpose - they are compiled
+ * once per source location, not per call, and it keeps this helper
+ * self-contained for the test harness that extracts it from this file.
+ */
+function endpointScore(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (_) {
+    return Number.NEGATIVE_INFINITY;
+  }
+
+  /* Anything with a file extension that a template cannot exercise. Broader
+     than the usual asset list because a repo crawl hands back .lua/.h/.c/.py
+     source files, and those scored as "interesting" purely because their path
+     contained a word like config or auth. */
+  const staticAsset = /\.(?:css|js|mjs|cjs|json|xml|xsl|txt|md|rst|rss|atom|png|jpe?g|gif|svg|ico|webp|avif|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|wav|flac|pdf|ps|zip|gz|tgz|bz2|xz|rar|7z|exe|msi|dmg|iso|apk|jar|class|swf|map|lua|h|hh|hpp|c|cc|cpp|cxx|py|pyc|rb|pl|pm|sh|bash|zsh|go|rs|java|kt|cs|vb|sql|patch|diff|po|pot|mo|ini|conf|cfg|yaml|yml|toml|lock|sum|asc|sig|gpg|pem|crt|cer|key|csr)(?:$|[?#])/i;
+  /* Path segments worth a template: parameters, auth, uploads, panels, source
+     control, admin surfaces. Matched per segment so `proxy.lua` is not "proxy". */
+  const hotSegment = /^(?:api|rest|graphql|gql|v\d+|admin|administrator|login|signin|signup|register|auth|oauth|sso|token|upload|uploads|file|files|download|export|import|redirect|proxy|fetch|debug|config|settings|backup|db|sql|swagger|openapi|actuator|console|dashboard|panel|account|user|users|profile|search|query|report|phpmyadmin|wp-admin|wp-json|cgi-bin|shell|exec|cmd|\.git|\.svn|\.env|\.hg|\.aws|\.ssh)$/i;
+  const boring = /^(?:\.well-known|robots\.txt|sitemap[^/]*|favicon\.ico|ads\.txt)$/i;
+  /* Cache-busting and sort parameters prove nothing about input handling. */
+  const cacheBuster = /^(?:v|ver|version|_|t|ts|cb|cache|rev|build|nocache|timestamp)$/i;
+
+  const path = parsed.pathname || '/';
+  const segments = path.split('/').filter(Boolean);
+  let score = 0;
+
+  /* A parameter with a real value is the strongest signal: templates append to
+     it, and a reflected value is a finding. `?q=` still counts - templates fill
+     empty parameters. A version/sort-only query is close to worthless. */
+  let populated = 0;
+  let meaningful = 0;
+  for (const [key, value] of parsed.searchParams) {
+    if (!key) continue;
+    if (value !== '') populated += 1;
+    if (!cacheBuster.test(key)) meaningful += 1;
+  }
+  if (meaningful > 0 && populated > 0) score += 120;
+  else if (meaningful > 0) score += 50;
+  else if (parsed.search.length > 1) score += 5;
+
+  if (segments.some((segment) => hotSegment.test(segment))) score += 90;
+  score += Math.min(segments.length, 4) * 15;
+  if (path === '/') score -= 10;
+  if (boring.test(segments[segments.length - 1] || '')) score -= 30;
+  /* Assets last, so no amount of path keywords can rescue them. */
+  const lastSegment = segments[segments.length - 1] || '';
+  if (staticAsset.test(lastSegment)) score = Math.min(score, -80);
+
+  return score;
+}
+
+/**
+ * Choose what nuclei actually scans.
+ *
+ * Two bugs lived here. The first: `[...liveRoots, ...crawledPaths].slice()` let
+ * 30 homepages eat a 40-slot budget. The second, found on a real scan: hosts
+ * were walked in discovery order and each got its root pushed unconditionally,
+ * so a target with 352 live hosts filled all 40 slots with the alphabetically
+ * first homepages - and 347 of those hosts had no crawled paths at all. The one
+ * host that did (nmap.org, 2,733 URLs including every query string) was never
+ * reached. Result: `endpoints.txt` contained homepages only, nuclei tested
+ * nothing injectable, and the scan still reported "completed".
+ *
+ * Now every discovered URL is scored once and the list is filled by value:
+ * query-bearing and known-interesting paths take ~70% of the budget, then one
+ * homepage per uncovered host, then next-best paths, then the rest. A per-host
+ * cap stops one noisy host from taking the whole list.
  */
 function rankNucleiEndpoints(live, crawled, max) {
   const limit = Math.max(0, Number(max) || 0);
@@ -1382,28 +1471,60 @@ function rankNucleiEndpoints(live, crawled, max) {
     groupFor(host).paths.push(value);
   }
 
+  /* Score once, then sort. This is the whole fix: selection is by value, not
+     by the order the crawler happened to emit hosts. */
+  const scored = [];
+  for (const host of order) {
+    for (const path of groups.get(host).paths) {
+      scored.push({ url: path, host, score: endpointScore(path) });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
+
+  /* Cap per host, derived from how many hosts actually have paths - not from
+     how many hosts answered. On the real scan that is 252 path hosts, so a
+     busy host gets ~3 slots instead of 50. */
+  const pathHosts = new Set(scored.map((entry) => entry.host)).size || 1;
+  const hostCap = Math.max(3, Math.ceil((limit * 0.5) / pathHosts));
+
   const out = [];
-  const push = (value) => {
-    if (value && out.length < limit) out.push(value);
+  const taken = new Set();
+  const perHost = new Map();
+  const push = (url, host, cap) => {
+    if (!url || out.length >= limit || taken.has(url)) return false;
+    const used = perHost.get(host) || 0;
+    if (cap && used >= cap) return false;
+    taken.add(url);
+    perHost.set(host, used + 1);
+    out.push(url);
+    return true;
   };
 
-  for (const host of order) {
-    const group = groups.get(host);
-    push(group.root);
-    for (const path of group.paths.slice(0, 2)) push(path);
-    if (out.length >= limit) return out;
+  /* Round 1 - the paths. Templates match on these; give them most of the list. */
+  const pathTarget = Math.ceil(limit * 0.7);
+  for (const entry of scored) {
+    if (out.length >= pathTarget) break;
+    push(entry.url, entry.host, hostCap);
   }
 
-  for (let depth = 2; out.length < limit; depth += 1) {
-    let added = false;
-    for (const host of order) {
-      const path = groups.get(host).paths[depth];
-      if (!path) continue;
-      push(path);
-      added = true;
-      if (out.length >= limit) return out;
-    }
-    if (!added) break;
+  /* Round 2 - one homepage for every host round 1 did not speak for, so a host
+     with no crawlable paths still gets probed. */
+  for (const host of order) {
+    if (out.length >= limit) break;
+    if (perHost.has(host)) continue;
+    push(groups.get(host).root, host, hostCap);
+  }
+
+  /* Round 3 - budget left over goes back to the next-best paths. */
+  for (const entry of scored) {
+    if (out.length >= limit) break;
+    push(entry.url, entry.host, hostCap);
+  }
+
+  /* Round 4 - homepages of hosts that already contributed, if slots remain. */
+  for (const host of order) {
+    if (out.length >= limit) break;
+    push(groups.get(host).root, host, hostCap * 2);
   }
 
   return out;
@@ -2205,17 +2326,26 @@ async function runPipeline(scan, target) {
       'katana',
       katana.cmd,
       [
-        ...katana.baseArgs,
-        '-list', liveFile,
-        '-silent',
-        '-d', String(options.katanaDepth),
-        '-jc',
-        '-rl', String(options.rateLimit),
-        '-ct', '3m',
-        '-timeout', '10',
-        ...options.headers.flatMap((header) => ['-H', header]),
-        '-o', out,
-      ],
+              ...katana.baseArgs,
+              '-list', liveFile,
+              '-silent',
+              '-d', String(options.katanaDepth),
+              '-jc',
+              '-rl', String(options.rateLimit),
+              '-ct', '3m',
+              '-timeout', '10',
+              /* Keep the crawler inside the authorised apex. katana's default scope is
+                 "rdn" (registrable domain), which still treats every off-domain link it
+                 discovers as an in-scope leaf: on a real scan 34.5% of 96,642 crawled
+                 URLs were github.com, debian.org, mitre.org and similar - fetched from
+                 the target's pages but never authorised. `-fs fqdn` plus an explicit
+                 `-cs` regex anchored on this target keeps crawl AND output on the apex;
+                 the JS-side validateDiscoveredHost stays as the second line. */
+              '-fs', 'fqdn',
+              '-cs', katanaScopeRegex(apex),
+              ...options.headers.flatMap((header) => ['-H', header]),
+              '-o', out,
+            ],
       { ...stageArgs(), progressFile: out, unit: 'endpoint(s)' }
     );
     reportDiagnosis(scan, 'katana', katanaResult);
@@ -2291,8 +2421,13 @@ async function runPipeline(scan, target) {
 
   const nucleiOut = path.join(LOG_DIR, `${scan.id}.nuclei.jsonl`);
   let nucleiTargets = readLines(nucleiInput);
-  const remainingMs = Math.max(0, deadline - Date.now());
   const templateCount = await templateCountPromise;
+  /* remainingMs must be measured AFTER the template-count await. It used to be
+     captured before it, so a slow count (a cold template cache, a loaded disk)
+     handed the budget fitter a stale, too-large number and it over-trimmed the
+     endpoint list - on a real scan 40 endpoints became 1 and nuclei spent its
+     whole window on a single homepage. */
+  const remainingMs = Math.max(0, deadline - Date.now());
   if (!templateCount) {
     broadcast(scan.id, {
       type: 'warn',

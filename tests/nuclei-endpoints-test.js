@@ -25,8 +25,8 @@ function grab(name) {
 }
 
 /* eslint-disable no-new-func */
-const { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget } = new Function(
-  `${grab('stripAnsi')}\n${grab('parseNucleiStats')}\n${grab('rankNucleiEndpoints')}\n${grab('fitEndpointsToBudget')}\nreturn { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget };`
+const { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget, endpointScore } = new Function(
+  `${grab('stripAnsi')}\n${grab('parseNucleiStats')}\n${grab('endpointScore')}\n${grab('rankNucleiEndpoints')}\n${grab('fitEndpointsToBudget')}\nreturn { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget, endpointScore };`
 )();
 
 const cases = [];
@@ -96,7 +96,59 @@ test('cap zero and empty input are safe', () => {
 
 test('crawled hosts without a live root still appear', () => {
   const picked = rankNucleiEndpoints([], ['https://only.target.invalid/api/v1/users?id=1'], 5);
-  return [[picked.length === 1 && picked[0].includes('/api/v1/users'), picked.join(' ')]];
+  return [[picked.length === 1 && picked[0].includes('/api/v1/users'), picked.join(' ')]]; 
+});
+
+/* The bug this locks down, reproduced from a real scan: 352 live hosts, of
+   which 347 had no crawled paths at all. Hosts were walked in discovery order
+   and every root was pushed unconditionally, so the 40-slot budget filled with
+   the first 40 homepages and the 2,733 real paths on the one crawlable host
+   were never reached. nuclei then tested 40 homepages and reported "clean". */
+test('a wide host set does not bury the one host with paths', () => {
+  const hostCount = 352;
+  const live = Array.from({ length: hostCount }, (_, i) => `https://h${String(i).padStart(3, '0')}.target.invalid`);
+  const crawled = [
+    ...Array.from({ length: 40 }, (_, i) => `https://h000.target.invalid/api/item?id=${i}`),
+    ...Array.from({ length: 40 }, (_, i) => `https://h000.target.invalid/admin/panel${i}`),
+    ...Array.from({ length: 30 }, (_, i) => `https://h000.target.invalid/docs/page${i}.html`),
+  ];
+  const picked = rankNucleiEndpoints(live, crawled, 40);
+  const paths = picked.filter((u) => new URL(u).pathname !== '/');
+  const withQuery = picked.filter((u) => u.includes('?'));
+  return [
+    [picked.length === 40, `length=${picked.length}`],
+    [paths.length >= 20, `paths=${paths.length} (was 0)`],
+    [withQuery.length >= 5, `query=${withQuery.length} (was 0)`],
+    [picked.some((u) => u.includes('h000.target.invalid/api')), 'best host represented'],
+    [new Set(picked).size === picked.length, 'deduplicated'],
+  ];
+});
+
+test('static assets never outrank a parameterised endpoint', () => {
+  const picked = rankNucleiEndpoints(
+    ['https://a.target.invalid'],
+    [
+      'https://a.target.invalid/shared/css/nst.css?v=2',
+      'https://a.target.invalid/shared/js/nst.js?v=2',
+      'https://a.target.invalid/nmap/nselib/proxy.lua',
+      'https://a.target.invalid/opensshlib/auth.h',
+      'https://a.target.invalid/search.html?q=admin',
+    ],
+    2
+  );
+  return [
+    [picked[0] === 'https://a.target.invalid/search.html?q=admin', picked.join(' ')],
+    [picked.length === 2, `length=${picked.length}`],
+  ];
+});
+
+test('a cache-buster alone is not a meaningful parameter', () => {
+  const withBuster = endpointScore('https://a.target.invalid/site.css?v=2');
+  const withReal = endpointScore('https://a.target.invalid/item.php?id=2');
+  return [
+    [withReal > withBuster, `real=${withReal} buster=${withBuster}`],
+    [withBuster < 0, `asset must stay negative, got ${withBuster}`],
+  ];
 });
 
 test('nuclei stats line is decoded', () => {

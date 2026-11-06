@@ -162,6 +162,53 @@ test('a bare colon is not a port', () => {
   assert.match(out.reason, /host:port/i);
 });
 
+/* katana's -cs regex is a second scope gate: katana's own default is the
+   registrable domain, which let a real crawl fetch 34.5% off-domain URLs
+   (github.com, debian.org, mitre.org) from the target's pages. These cases
+   lock down that the pattern admits the apex and its subdomains and nothing
+   that merely looks like them. */
+{
+  const { katanaScopeRegex } = new Function(
+    'net',
+    `${grab('katanaScopeRegex')}\nreturn { katanaScopeRegex };`
+  )(net);
+
+  test('katana scope admits the apex and every subdomain', () => {
+    const rx = new RegExp(katanaScopeRegex('nmap.org'));
+    for (const url of [
+      'https://nmap.org/',
+      'https://nmap.org/shared/js/nst.js',
+      'http://svn.nmap.org/a',
+      'https://a.b.nmap.org/z',
+      'https://nmap.org:8443/x',
+    ]) {
+      assert.ok(rx.test(url), `should be in scope: ${url}`);
+    }
+  });
+
+  test('katana scope rejects lookalike and sibling domains', () => {
+    const rx = new RegExp(katanaScopeRegex('nmap.org'));
+    for (const url of [
+      'https://evil-nmap.org/',
+      'https://notnmap.org/',
+      'https://nmap.org.attacker.tld/',
+      'https://my-nmap.org.evil/',
+      'https://nmapproxy.org/',
+      'https://github.com/',
+      'https://www.google-analytics.com/',
+    ]) {
+      assert.ok(!rx.test(url), `must be out of scope: ${url}`);
+    }
+  });
+
+  test('katana scope for an IPv4 target matches only that address', () => {
+    const rx = new RegExp(katanaScopeRegex('198.112.59.4'));
+    assert.ok(rx.test('http://198.112.59.4/x'), 'the target itself');
+    assert.ok(!rx.test('http://198.112.59.40/'), 'adjacent address');
+    assert.ok(!rx.test('http://198.112.59.4.evil.tld/'), 'suffix spoof');
+  });
+}
+
 let passed = 0;
 let failed = 0;
 for (const { name, fn } of cases) {
