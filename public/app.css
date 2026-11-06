@@ -1601,7 +1601,7 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
 #office-canvas {
   display: block;
   width: 100%;
-  height: 340px;
+  height: 470px;
   border-radius: 12px;
   border: 1px solid rgba(140, 168, 255, 0.16);
   background: #070b19;
@@ -1637,16 +1637,31 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
 /* The sheet is 112x96 = 7 frames (16px) x 3 rows (32px). Background sizing shows
    exactly frame 0 of the down row: 4x scale, no cropping maths in JS. */
 .crew-desk {
-  width: 64px;
-  height: 128px;
   background-repeat: no-repeat;
+  /* Frame 0 of row 0 at an integer scale, then cropped by the box: the sheet is
+     sized so one frame is exactly the box, which is the only reliable way to
+     show a single frame of a multi-frame sheet without JS. */
   background-size: 448px 384px;
   background-position: 0 0;
   image-rendering: pixelated;
   filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.45));
   transition: filter 200ms var(--ease), opacity 200ms var(--ease);
+  align-self: end;
 }
-/* One rule per character: a data attribute keeps the markup CSP-clean. */
+/* 16x32 frames at 4x */
+.crew-desk[data-char='zhuyuan'],
+.crew-desk[data-char='iuno'],
+.crew-desk[data-char='kitasan'],
+.crew-desk[data-char='firefly'] {
+  width: 64px;
+  height: 128px;
+}
+/* Furina's sheet is 57x82 frames, so everything scales from a different base */
+.crew-desk[data-char='furina'] {
+  width: 76px;
+  height: 110px;
+  background-size: 532px 330px;
+}
 .crew-desk[data-char='furina'] { background-image: url('/office/characters/char_0.png'); }
 .crew-desk[data-char='zhuyuan'] { background-image: url('/office/characters/char_1.png'); }
 .crew-desk[data-char='iuno'] { background-image: url('/office/characters/char_2.png'); }

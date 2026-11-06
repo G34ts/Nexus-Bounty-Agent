@@ -7,6 +7,10 @@ logs/*
 .env
 *.log
 
+# --- python bytecode from scripts/ ---
+__pycache__/
+*.pyc
+
 # --- local / engagement data: never publish ---
 # live browser sessions + cookies
 config/sessions.json

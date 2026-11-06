@@ -12,7 +12,7 @@
     "dev": "node --watch server.js",
     "smoke": "node tests/smoke-test.js",
     "parse": "node tests/dnsx-parse-test.js",
-    "test": "node tests/families-test.js && node tests/burp-test.js && node tests/burp-config-test.js && node tests/rag-test.js && node tests/nuclei-endpoints-test.js && node tests/dnsx-parse-test.js && node tests/diagnosis-test.js && node tests/target-parse-test.js && node tests/endpoint-host-test.js && node tests/hunt-test.js && node tests/waf-test.js && node tests/smoke-test.js",
+    "test": "node tests/families-test.js && node tests/burp-test.js && node tests/burp-config-test.js && node tests/office-assets-test.js && node tests/rag-test.js && node tests/nuclei-endpoints-test.js && node tests/dnsx-parse-test.js && node tests/diagnosis-test.js && node tests/target-parse-test.js && node tests/endpoint-host-test.js && node tests/hunt-test.js && node tests/waf-test.js && node tests/smoke-test.js",
     "hunt": "node tests/hunt-test.js",
     "endpoints": "node tests/endpoint-host-test.js",
     "waf": "node tests/waf-test.js",

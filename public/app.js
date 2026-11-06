@@ -478,9 +478,13 @@
     return state.officeMode === 'strip' ? 'strip' : 'live';
   }
 
-  function setOfficeMode(mode) {
+  function setOfficeMode(mode, opts) {
     state.officeMode = mode === 'strip' ? 'strip' : 'live';
-    try { localStorage.setItem('nexus.officeMode', state.officeMode); } catch (_) { /* private mode */ }
+    /* A transient load failure must not pin strip mode for every later visit —
+       only an explicit toggle by the operator is remembered. */
+    if (!opts || opts.persist !== false) {
+      try { localStorage.setItem('nexus.officeMode', state.officeMode); } catch (_) { /* private mode */ }
+    }
     document.querySelectorAll('[data-office-mode]').forEach((btn) => {
       btn.setAttribute('aria-pressed', String(btn.dataset.officeMode === state.officeMode));
     });
@@ -492,23 +496,54 @@
     else renderCrew();
   }
 
+  /* A canvas that never resolves is a card that never loads. Two ways it used to
+     hang on "Loading sprites…" forever: the renderer script itself 404'd, so
+     `new window.NexusOffice.OfficeScene` threw before the hint could be hidden,
+     and a sprite request that stalled left load() pending with no timeout. Both
+     now land in officeFallback(), which always shows the strip. */
+  const OFFICE_LOAD_TIMEOUT_MS = 6000;
+
+  function withTimeout(promise, ms, message) {
+    let timer;
+    const guard = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    });
+    return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
+  }
+
+  function officeFallback(reason) {
+    const hint = $('office-hint');
+    if (hint) hint.hidden = true;
+    setOfficeMode('strip', { persist: false });
+    const note = document.querySelector('.crew-note');
+    if (note) {
+      note.dataset.fallback = '1';
+      note.textContent = `Live office unavailable (${reason || 'asset error'}) — showing the crew strip instead. Reload to retry the canvas.`;
+    }
+  }
+
   async function bootOffice() {
     if (!state.office) {
       const canvas = $('office-canvas');
       if (!canvas) return;
-      state.office = new window.NexusOffice.OfficeScene(canvas, CREW);
-      const ok = await state.office.load();
-      if (!ok) {
-        if ($('office-hint')) $('office-hint').textContent = `Sprite load failed: ${state.office.error} — showing strip`;
-        setOfficeMode('strip');
+      const Scene = window.NexusOffice && window.NexusOffice.OfficeScene;
+      if (!Scene) { officeFallback('renderer did not load'); return; }
+      let scene;
+      try {
+        scene = new Scene(canvas, CREW);
+        const ok = await withTimeout(scene.load(), OFFICE_LOAD_TIMEOUT_MS, 'sprite load timed out');
+        if (!ok) { officeFallback(scene.error || 'sprite load failed'); return; }
+        if ($('office-hint')) $('office-hint').hidden = true;
+        scene.start();
+        state.office = scene;
+        /* Handle for the smoke test: lets the harness read positions and stage
+           state without reaching into closure state. */
+        window.__nexusOffice = scene;
+        window.addEventListener('resize', () => state.office?.resize());
+      } catch (err) {
+        officeFallback(err && err.message ? err.message : 'office init failed');
         return;
       }
-      if ($('office-hint')) $('office-hint').hidden = true;
-      state.office.start();
-      /* Handle for the smoke test: lets the harness read positions and stage
-         state without reaching into closure state. */
-      window.__nexusOffice = state.office;
-      window.addEventListener('resize', () => state.office?.resize());
     }
     state.office.resize();
     for (const member of CREW) {
