@@ -25,8 +25,12 @@ function grab(name) {
 }
 
 /* eslint-disable no-new-func */
-const { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget, endpointScore } = new Function(
-  `${grab('stripAnsi')}\n${grab('parseNucleiStats')}\n${grab('endpointScore')}\n${grab('rankNucleiEndpoints')}\n${grab('fitEndpointsToBudget')}\nreturn { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget, endpointScore };`
+const consts = SRC.slice(
+  SRC.indexOf('const STAGE_TIME_SHARE'),
+  SRC.indexOf('\n', SRC.indexOf('const STAGE_MIN_MS'))
+);
+const { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget, endpointScore, endpointSelectionStats, planStageTimeout, stageTimeInfo, diagnoseStage, humanDuration } = new Function(
+  `${consts}\n${grab('stripAnsi')}\n${grab('parseNucleiStats')}\n${grab('endpointScore')}\n${grab('rankNucleiEndpoints')}\n${grab('endpointSelectionStats')}\n${grab('fitEndpointsToBudget')}\n${grab('planStageTimeout')}\n${grab('humanDuration')}\n${grab('stageTimeInfo')}\n${grab('diagnoseStage')}\nconst clean = (s) => String(s == null ? '' : s).replace(/\\u001b\\[[0-9;]*m/g, '').trim();\nreturn { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget, endpointScore, endpointSelectionStats, planStageTimeout, stageTimeInfo, diagnoseStage, humanDuration };`
 )();
 
 const cases = [];
@@ -210,6 +214,139 @@ test('unknown template count leaves the list alone', () => {
   return [[plan.fit === 40, `fit=${plan.fit}`]];
 });
 
+/* Reproduces the last real scan exactly: scanme.nmap.org answered, katana
+   returned four URLs, all of them .js/.css assets. Every candidate scored -80,
+   round 1 filled the list with assets and the budget fitter sliced it to fit=1,
+   so nuclei was handed `shared/js/nst.js` — a stylesheet's sibling. Assets must
+   never occupy a slot while a real page exists. */
+test('an all-asset crawl still selects the page, not the asset', () => {
+  const live = ['http://scanme.nmap.org'];
+  const crawled = [
+    'http://scanme.nmap.org',
+    'http://scanme.nmap.org/shared/js/nst.js',
+    'http://scanme.nmap.org/shared/css/nst-foot.css',
+    'http://scanme.nmap.org/shared/css/nst.css',
+    'http://scanme.nmap.org/site.css',
+  ];
+  const picked = rankNucleiEndpoints(live, crawled, 40);
+  const stats = endpointSelectionStats(picked);
+  return [
+    [picked.length === 1, `length=${picked.length} -> ${picked.join(' ')}`],
+    [picked[0] === 'http://scanme.nmap.org', `picked=${picked[0]}`],
+    [stats.assets === 0, `assets=${stats.assets}`],
+    [stats.root === 1, `roots=${stats.root}`],
+  ];
+});
+
+/* The root is now scored in the same pool as the paths instead of being
+   appended after them, so a homepage can never take slot #1 away from a
+   parameterised URL. */
+test('a root never outranks a real path in the same pool', () => {
+  const picked = rankNucleiEndpoints(
+    ['https://a.target.invalid'],
+    [
+      'https://a.target.invalid',
+      'https://a.target.invalid/item.php?id=3',
+      'https://a.target.invalid/api/users/7',
+      'https://a.target.invalid/about',
+    ],
+    4
+  );
+  return [
+    [!/\/$/.test(picked[0]), `first=${picked[0]}`],
+    [picked[0].includes('?'), `first=${picked[0]}`],
+    [picked.length === 4, `length=${picked.length}`],
+  ];
+});
+
+test('selection stats describe attack surface honestly', () => {
+  const stats = endpointSelectionStats([
+    'https://a.target.invalid',
+    'https://a.target.invalid/api/users?id=1',
+    'https://a.target.invalid/admin/panel',
+    'https://a.target.invalid/shared/app.js',
+    'https://b.target.invalid/x?y=2',
+    'not a url',
+  ]);
+  return [
+    [stats.total === 6, `total=${stats.total}`],
+    [stats.path === 4, `path=${stats.path}`],
+    [stats.root === 1, `root=${stats.root}`],
+    [stats.query === 2, `query=${stats.query}`],
+    [stats.assets === 1, `assets=${stats.assets}`],
+    [stats.hosts === 2, `hosts=${stats.hosts}`],
+  ];
+});
+
+/* The 64s kill on scan_mw57pzyu_bf11a7: nuclei was handed whatever katana left,
+   which can be nothing. Enumeration stages now have a nominal share and nuclei
+   keeps the rest, so a slow upstream stage cannot zero out the template pass. */
+test('enumeration stages cannot starve nuclei of its budget', () => {
+  const total = 20 * 60 * 1000;
+  const katana = planStageTimeout('katana', total, total);
+  const nuclei = planStageTimeout('nuclei', total, total - katana);
+  return [
+    [katana === 300_000, `katana=${katana}`],
+    [nuclei > 800_000, `nuclei=${nuclei}`],
+    [planStageTimeout('subfinder', total, total) === 120_000, 'subfinder share'],
+    [planStageTimeout('httpx', total, total) === 156_000, 'httpx share'],
+  ];
+});
+
+test('a nearly spent budget still leaves the terminal stage room to run', () => {
+  const total = 20 * 60 * 1000;
+  const late = planStageTimeout('nuclei', total, 3_000);
+  const drain = planStageTimeout('katana', total, 3_000);
+  return [
+    [late >= 20_000, `nuclei=${late} (floor, not 0)`],
+    [drain >= 20_000, `katana=${drain} (floor, not 0)`],
+    [planStageTimeout('katana', total, -5_000) >= 20_000, 'negative remaining'],
+  ];
+});
+
+/* A stage that spends its own slice is not a failed scan. subfinder capped at
+   90s of a 15m budget used to set the scan-wide timedOut flag, so the UI
+   reported failure and the diagnosis blamed "its 15 minute budget" for a
+   90 second stop. */
+test('spending a stage share is not a scan-wide overrun', () => {
+  const total = 15 * 60 * 1000;
+  const fresh = stageTimeInfo('subfinder', total, total);
+  const starved = stageTimeInfo('subfinder', total, 30_000);
+  return [
+    [fresh.shareLimited === true, 'fresh budget = share-limited'],
+    [fresh.budgetStarved === false, 'fresh budget is not starved'],
+    [fresh.clockMs === 90_000, `clock=${fresh.clockMs}`],
+    [starved.budgetStarved === true, 'late stage is starved'],
+    [starved.clockMs === 30_000, `starved clock=${starved.clockMs}`],
+    [stageTimeInfo('nuclei', total, total).shareLimited === false, 'terminal stage never share-limited'],
+  ];
+});
+
+/* The diagnosis has to name the clock that actually ran out. */
+test('a share stop is diagnosed as on-schedule, not as a budget failure', () => {
+  const share = diagnoseStage('subfinder', { code: 1, stderrTail: [], artifactLines: 12 }, {
+    stageShareExpired: true,
+    stageShareLabel: '2 minute',
+    timeoutMinutes: 15,
+  });
+  const real = diagnoseStage('nuclei', { code: 1, stderrTail: [] }, { timedOut: true, timeoutMinutes: 15 });
+  return [
+    [/share of the scan budget/.test(share), share.slice(0, 80)],
+    [/continued to the next stage/.test(share), 'pipeline continues is stated'],
+    [!/ran out of its 15 minute budget/.test(share), 'does not blame the whole budget'],
+    [/ran out of its 15 minute budget/.test(real), 'real overrun still says so'],
+  ];
+});
+/* 36s of a 6m budget must not be reported as "1 minute": the operator would
+   go looking for a cap that was never applied. */
+test('a duration is described in the unit it was measured in', () => {
+  return [
+    [humanDuration(36_000) === '36 second', humanDuration(36_000)],
+    [humanDuration(90_000) === '2 minute', humanDuration(90_000)],
+    [humanDuration(225_000) === '4 minute', humanDuration(225_000)],
+    [humanDuration(0) === '0 second', humanDuration(0)],
+  ];
+});
 let passed = 0;
 let failed = 0;
 

@@ -143,6 +143,38 @@ shares it, so a slow crawl cannot leave nuclei thinking it has a fresh 20
 minutes. When it expires the running stage is stopped and its partial artifact
 is still parsed.
 
+### Stage time shares
+
+Giving every stage the full remaining budget meant the sum could reach minutes
+× 5 under a UI that promised minutes × 1. Enumeration stages therefore get a
+nominal share of the total, and nuclei — the stage that finds things — keeps
+whatever is left, which *grows* when the earlier stages finish early:
+
+| Stage | Share of `timeoutMinutes` | At the 20m default |
+|---|---|---|
+| `subfinder` | 10% | 2m |
+| `dnsx` | 7% | 1m 24s |
+| `httpx` | 13% | 2m 36s |
+| `katana` | 25% | 5m |
+| `nuclei` | remainder | 9m 24s and any time the others left on the table |
+
+Every stage also gets a 20s floor, so a nearly spent budget still lets the last
+stage run instead of being handed 0 and exiting instantly.
+
+**Spending a share is not a failure.** A stage that stops on its own share is
+stopping on schedule: it is reported as `done`, the pipeline continues, and the
+diagnosis says so in those words:
+
+```
+[nexus] stage subfinder exceeded 36s (its share of the scan budget - the pipeline continues) - terminating
+[nexus] diagnosis · subfinder used its 36 second share of the scan budget and was stopped on schedule;
+        its results were kept and the scan continued to the next stage.
+```
+
+Only a stage that is handed *less* than its share — because earlier stages ate
+the wall clock — is a real overrun; that still sets the scan-wide `timedOut`
+flag and fails the scan, which is the honest outcome.
+
 Before nuclei starts, the orchestrator counts the templates that match the
 current severity/tag filter (`nuclei -tl`, cached per process, run in parallel
 with recon) and trims the endpoint list so the *request* estimate fits the
@@ -159,11 +191,46 @@ hour at the ~90 req/s a WAF-fronted target actually delivers, which is why the
 scan used to die at the 20-minute wall. If the count itself fails, the scan says
 so and runs the full list rather than failing silently.
 
-The nuclei target list is balanced, not first-come: each host contributes its
-root plus up to two crawled paths, leftover budget is filled round-robin with
-deeper paths, duplicates collapse, and WAF challenge URLs (`_Incapsula_Resource`,
-`/cdn-cgi/`) are dropped. With many live hosts and a small `maxEndpoints`,
-breadth wins; raise the cap to go deeper.
+### What nuclei is actually pointed at
+
+Selection is by score, not by crawl order. Roots and paths compete in one pool
+(a real path outscores a bare `/`), static assets are dropped outright while any
+real page exists, duplicates collapse, and WAF challenge URLs
+(`_Incapsula_Resource`, `/cdn-cgi/`) are filtered. The pool is then filled in
+three passes: a strict per-host cap for diversity, the same pool again with the
+cap relaxed for hosts with a deep real surface, then leftover roots.
+
+Every scan prints what was chosen, in the console *and* in the scan history:
+
+```
+[nexus] endpoint selection · 40 selected from 96642 crawled URL(s) · 28 path(s) · 24 with query · 12 root(s) · 0 asset(s) · 30 host(s)
+```
+
+If the selection contains no paths at all, a warning says so — `40 endpoints`
+used to read the same whether those were parameterised URLs or forty homepages:
+
+```
+the crawl found no paths on 1 host(s) - nuclei will only probe homepages, so injection templates have no input to reach
+```
+
+### Seed URLs and scheme guessing
+
+A bare domain expands into both `https://` and `http://` seeds, so a host that
+only speaks plain HTTP is still reachable. Seeds are merged into the *live* list
+that selection reads, not written straight to `endpoints.txt` — that file is
+rewritten later, so a seed written there survived only when katana happened to be
+skipped, and when it survived it bypassed selection entirely.
+
+When httpx has already answered the scheme question, its answer wins: a seed that
+contradicts the probed scheme is dropped and the drop is logged.
+
+```
+[nexus] 1 seed URL(s) dropped: the host answered on the other scheme
+```
+
+On `scanme.nmap.org` this was worth a whole scan: the guessed `https://` seed
+sits on a host that only serves `http://`, and it sent 77% of nuclei's requests
+into connection failures against a single dead URL.
 
 ## Safety model
 
@@ -373,47 +440,6 @@ at call time.
 `tests/burp-test.js` (14 checks) runs the bridge and all three wrappers against a
 mock MCP server using the real tool names; `tests/burp-config-test.js` asserts
 `config/burp.json` never drifts from the constants in `lib/burp.js`.
-
-### Burp bridge — Proxy, Repeater, Intruder
-
-Burp's desktop build has no plain REST API; the supported automation surface is
-the official **MCP Server** extension (BApp Store), which speaks JSON-RPC over
-SSE. `lib/burp.js` is an MCP client, and the sidebar **Burp** page wraps the three
-tools that matter:
-
-```
-config/burp.json  ->  { "url": "http://127.0.0.1:9876/sse" }
-# or:  BURP_MCP_URL=http://127.0.0.1:9876/sse npm start
-```
-
-**Proxy**
-
-* `GET  /api/burp/proxy/history?count=50&offset=0&regex=login` — history, paged,
-  with server-side regex filtering (`get_proxy_http_history` /
-  `get_proxy_http_history_regex`). Clicking a row loads it into the raw-request
-  editor and fills in host, port and TLS.
-* `POST /api/burp/proxy/intercept` — `{ "intercepting": true|false }`
-  (`set_proxy_intercept_state`).
-
-**Repeater**
-
-* `POST /api/burp/repeater` — `{ content, targetHostname, targetPort, usesHttps,
-  tabName, http2 }` → `create_repeater_tab` / `create_repeater_tab_http2`. The raw
-  request is passed through byte for byte; the route never rewrites it.
-
-**Intruder**
-
-* `POST /api/burp/intruder` — same body shape → `send_to_intruder`, so a request
-  with `§payload§` markers lands in Burp ready to run.
-
-Capabilities are reported, not assumed: `/api/burp/tools` returns a
-`capabilities` block derived from the tool names Burp actually advertises, so a
-missing tool reads as `false` instead of failing at call time. Tool names are the
-snake_case of the extension's Kotlin classes (verified against
-PortSwigger/mcp-server), which is why they are stable.
-
-`tests/burp-test.js` runs the bridge and all three wrappers against a mock MCP
-server with the real tool names and wire format — 14 checks, no Burp required.
 
 ### Recall (local RAG)
 

@@ -1071,6 +1071,9 @@ function runStage(scan, stage, cmd, args, options = {}) {
     const timeoutMs = options.timeoutMs || scan.timeoutMs || SCAN_TIMEOUT_MS;
     const stderrTail = [];
     let lineCount = 0;
+    /* Set when this stage stopped on its own share of the budget rather than
+       on a real scan-wide overrun; carried into the result for the diagnosis. */
+    let stageShareExpired = false;
 
     const child = spawn(cmd, args, {
       cwd: ROOT,
@@ -1226,9 +1229,16 @@ function runStage(scan, stage, cmd, args, options = {}) {
       logStream.end();
     };
 
+    /* `scan.timedOut` means the operator's whole scan budget is gone and the UI
+       must say so. A stage that spent only its own share of that budget is a
+       different event: it stops on schedule, the pipeline continues, and the
+       scan normally completes. Conflating the two turned a healthy 90s subfinder
+       cap into a failed scan blamed on a 15 minute budget. */
     const timeout = setTimeout(() => {
-      emit('stderr', `[nexus] stage ${stage} exceeded ${Math.round(timeoutMs / 1000)}s - terminating`);
-      scan.timedOut = true;
+      const shareNote = options.shareLimited ? ' (its share of the scan budget - the pipeline continues)' : '';
+      emit('stderr', `[nexus] stage ${stage} exceeded ${Math.round(timeoutMs / 1000)}s${shareNote} - terminating`);
+      stageShareExpired = Boolean(options.shareLimited);
+      if (!options.shareLimited) scan.timedOut = true;
       killTree(child.pid);
     }, timeoutMs);
 
@@ -1246,7 +1256,7 @@ function runStage(scan, stage, cmd, args, options = {}) {
       setTimeout(flush, 0);
       emit('stderr', `[nexus] stage ${stage} exited code=${code} signal=${signal || 'none'}`);
       if (scan.child === child) scan.child = null;
-      const result = { code, signal, killed: scan.killed || Boolean(signal), lines: lineCount };
+      const result = { code, signal, killed: scan.killed || Boolean(signal), lines: lineCount, stageShareExpired };
       if (stage === 'nuclei' && lastStats) {
         const summary =
           `[nexus] nuclei finished · ${lastStats.requests} request(s) · ` +
@@ -1255,7 +1265,8 @@ function runStage(scan, stage, cmd, args, options = {}) {
         broadcast(scan.id, { type: 'log', scanId: scan.id, stage, raw: false, data: summary, ts: new Date().toISOString() });
       }
       finish(result);
-      stageState(scan.id, stage, code === 0 ? 'done' : scan.timedOut || signal ? 'killed' : 'failed', {
+      const outcome = code === 0 || result.stageShareExpired ? 'done' : scan.timedOut || signal ? 'killed' : 'failed';
+      stageState(scan.id, stage, outcome, {
         count: result.artifactLines ?? lineCount,
         durationMs: result.durationMs,
         code,
@@ -1471,20 +1482,38 @@ function rankNucleiEndpoints(live, crawled, max) {
     groupFor(host).paths.push(value);
   }
 
-  /* Score once, then sort. This is the whole fix: selection is by value, not
-     by the order the crawler happened to emit hosts. */
+  /* Score every candidate once - roots included. The root used to be appended
+     after the paths in a later round, which was tolerable when the list was
+     never trimmed; once the budget fitter started slicing, slot #1 could be a
+     homepage while a parameterised URL sat further down. Putting the root in
+     the same pool makes the two compete on one scale: `/` scores -10 and any
+     real path scores at least +15, so the ordering is honest. */
   const scored = [];
   for (const host of order) {
-    for (const path of groups.get(host).paths) {
-      scored.push({ url: path, host, score: endpointScore(path) });
+    const group = groups.get(host);
+    if (group.root) {
+      scored.push({ url: group.root, host, score: endpointScore(group.root), root: true });
+    }
+    for (const path of group.paths) {
+      scored.push({ url: path, host, score: endpointScore(path), root: false });
     }
   }
   scored.sort((a, b) => b.score - a.score);
 
+  /* Static assets are dropped from the pool, not merely outranked. On a real
+     scan (one host, four crawled URLs, all .js/.css) every candidate scored
+     -80, round 1 filled the list with assets, and the budget fitter then
+     sliced to fit=1 - which selected `shared/js/nst.js` and sent nuclei at a
+     JavaScript file. A template cannot do anything with a stylesheet, so an
+     asset must never take a slot while a real page exists. Assets survive only
+     when the crawl produced nothing else. */
+  const viable = scored.filter((entry) => entry.score > -80);
+  const pool = viable.length ? viable : scored;
+
   /* Cap per host, derived from how many hosts actually have paths - not from
      how many hosts answered. On the real scan that is 252 path hosts, so a
      busy host gets ~3 slots instead of 50. */
-  const pathHosts = new Set(scored.map((entry) => entry.host)).size || 1;
+  const pathHosts = new Set(pool.filter((entry) => !entry.root).map((entry) => entry.host)).size || 1;
   const hostCap = Math.max(3, Math.ceil((limit * 0.5) / pathHosts));
 
   const out = [];
@@ -1500,14 +1529,36 @@ function rankNucleiEndpoints(live, crawled, max) {
     return true;
   };
 
-  /* Round 1 - the paths. Templates match on these; give them most of the list. */
+  /* Round 1a - the pool, best first, under the strict per-host cap. This pass
+     exists for diversity, not for volume: it guarantees that the 70% path
+     share is spread over as many hosts as possible instead of being taken by
+     whichever host happens to hold the highest-scoring URL.
+     The old single pass stopped as soon as `out.length` hit the share without
+     noticing that cap refusals left the list short - on the real crawl only 14
+     of 354 hosts had any paths at all, so a cap of 18 gave the entire path pool
+     a ceiling of 252 while the share wanted 336, and rounds 2-4 padded the
+     difference with 363 homepages. Two passes fix that: strict first, then
+     relaxed for whatever the strict pass could not fill. */
   const pathTarget = Math.ceil(limit * 0.7);
-  for (const entry of scored) {
+  for (const entry of pool) {
     if (out.length >= pathTarget) break;
     push(entry.url, entry.host, hostCap);
   }
 
-  /* Round 2 - one homepage for every host round 1 did not speak for, so a host
+  /* Round 1b - the pool again, cap relaxed, only if the share is still short.
+     A host with 6,003 crawled URLs is the attack surface; leaving 5,980 of them
+     on the floor so that a host with a single `/` gets an equal slot is the
+     wrong trade. The relaxed cap still bounds the noisiest host to a fifth of
+     the list. */
+  if (out.length < pathTarget) {
+    const relaxed = Math.max(hostCap, Math.ceil(limit * 0.2));
+    for (const entry of pool) {
+      if (out.length >= pathTarget) break;
+      push(entry.url, entry.host, relaxed);
+    }
+  }
+
+  /* Round 2 - one root for every host round 1 did not speak for, so a host
      with no crawlable paths still gets probed. */
   for (const host of order) {
     if (out.length >= limit) break;
@@ -1515,19 +1566,51 @@ function rankNucleiEndpoints(live, crawled, max) {
     push(groups.get(host).root, host, hostCap);
   }
 
-  /* Round 3 - budget left over goes back to the next-best paths. */
-  for (const entry of scored) {
+  /* Round 3 - budget left over goes back to the pool, with the cap relaxed for
+     hosts that have far more real paths than the fair share. A host with 6,003
+     crawled URLs is the attack surface; leaving 5,980 of them on the floor to
+     give a host with a single `/` its slot is the wrong trade. */
+  for (const entry of pool) {
     if (out.length >= limit) break;
-    push(entry.url, entry.host, hostCap);
+    push(entry.url, entry.host, Math.max(hostCap, Math.ceil(limit * 0.15)));
   }
 
-  /* Round 4 - homepages of hosts that already contributed, if slots remain. */
+  /* Round 4 - roots of hosts that already contributed, if slots remain. */
   for (const host of order) {
     if (out.length >= limit) break;
     push(groups.get(host).root, host, hostCap * 2);
   }
 
   return out;
+}
+
+/**
+ * Counters for the selection log. Written for the operator who needs to know
+ * whether nuclei was handed attack surface or homepages: on the bug this
+ * replaced, "40 endpoints" meant 40 homepages and every number here would have
+ * said so.
+ */
+function endpointSelectionStats(urls) {
+  const asset = /\.(?:css|js|mjs|json|png|jpe?g|gif|svg|ico|woff2?|ttf|map|txt|xml|pdf|zip|lua|h|c|go|rs|py|sh)$/i;
+  const stats = { total: 0, query: 0, path: 0, root: 0, assets: 0, hosts: 0 };
+  const hosts = new Set();
+  for (const url of urls || []) {
+    stats.total += 1;
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (_) {
+      continue;
+    }
+    hosts.add(parsed.hostname.toLowerCase());
+    const isRoot = (parsed.pathname || '/') === '/';
+    if (isRoot) stats.root += 1;
+    else stats.path += 1;
+    if (parsed.searchParams.size && [...parsed.searchParams.keys()].some(Boolean)) stats.query += 1;
+    if (asset.test(parsed.pathname || '')) stats.assets += 1;
+  }
+  stats.hosts = hosts.size;
+  return stats;
 }
 
 /**
@@ -1620,6 +1703,70 @@ function fitEndpointsToBudget(templates, endpoints, rateLimit, remainingMs, requ
     perEndpoint,
     requests,
     minutes: Math.round((requests / rps / 60) * 10) / 10,
+  };
+}
+
+/**
+ * Per-stage share of the scan's wall-clock budget.
+ *
+ * `stageArgs()` used to return `deadline - Date.now()` for every stage, which
+ * means each stage was entitled to the whole remaining budget. A slow katana
+ * could therefore consume the window that nuclei was planned around: on a real
+ * scan nuclei was killed at 64s while the UI still said 20 minutes, and the
+ * budget fitter had already trimmed 40 endpoints to 1 on the assumption that a
+ * full window existed. Enumeration stages are now capped at a nominal share so
+ * no upstream stage can starve the template pass. Anything unlisted (nuclei,
+ * the money stage) still gets everything that is left - which grows when the
+ * earlier stages finish early, and that is the intended flow-forward.
+ */
+const STAGE_TIME_SHARE = { subfinder: 0.10, dnsx: 0.07, httpx: 0.13, katana: 0.25 };
+const STAGE_MIN_MS = 20_000;
+
+function planStageTimeout(stage, totalMs, remainingMs) {
+  const remaining = Math.max(0, Number(remainingMs) || 0);
+  const total = Math.max(0, Number(totalMs) || 0);
+  const share = STAGE_TIME_SHARE[stage];
+  /* No share = the terminal stage: take what is left. */
+  if (!share) return Math.max(STAGE_MIN_MS, remaining);
+  const nominal = Math.round(total * share);
+  return Math.max(STAGE_MIN_MS, Math.min(remaining, nominal));
+}
+/**
+ * Why a stage got the clock it got. `planStageTimeout` alone cannot answer the
+ * question the timeout handler has to ask: did this stage exceed its
+ * entitlement, or did it simply spend the share it was given?
+ *
+ *   shareLimited  - the stage used its own slice of the scan budget and stopped
+ *                   on schedule. Normal. The next stage still runs and the scan
+ *                   is NOT a failure.
+ *   budgetStarved - the stage was handed less than its share because earlier
+ *                   stages already ate the wall clock. That is a real overrun
+ *                   and the operator should hear about it.
+ *
+ * Without this distinction a reconnaissance stage that politely used its 10%
+ * set the scan-wide `timedOut` flag, the UI reported the whole scan as failed,
+ * and the diagnosis blamed "its 15 minute budget" for a 90 second cap.
+ */
+/** `36 second` / `2 minute` - the diagnosis must not round 36s up to "1 minute". */
+function humanDuration(ms) {
+  const seconds = Math.round(Math.max(0, Number(ms) || 0) / 1000);
+  return seconds >= 90 ? `${Math.round(seconds / 60)} minute` : `${seconds} second`;
+}
+
+function stageTimeInfo(stage, totalMs, remainingMs) {
+  const total = Math.max(0, Number(totalMs) || 0);
+  const remaining = Math.max(0, Number(remainingMs) || 0);
+  const clockMs = planStageTimeout(stage, total, remaining);
+  const share = STAGE_TIME_SHARE[stage];
+  if (!share) {
+    return { clockMs, nominalMs: null, shareLimited: false, budgetStarved: false };
+  }
+  const nominalMs = Math.round(total * share);
+  return {
+    clockMs,
+    nominalMs,
+    shareLimited: remaining >= nominalMs,
+    budgetStarved: remaining < nominalMs,
   };
 }
 
@@ -1823,6 +1970,12 @@ function diagnoseStage(stage, result, ctx = {}) {
   if (result.error && /ENOENT|not found|no such file/i.test(result.error)) {
     return `${stage} could not start: ${clean(result.error)}. Install it or pin its path in config/tools.json.`;
   }
+  /* A stage that used only its own slice stopped on schedule. That is normal
+     pipeline behaviour, not a fault, so it gets its own sentence and the
+     operator is told the truth about which clock ran out. */
+  if (ctx.stageShareExpired) {
+    return `${stage} used its ${ctx.stageShareLabel || 'allocated'} share of the scan budget and was stopped on schedule; its results were kept and the scan continued to the next stage. Raise Budget under Advanced options if this stage needs a longer crawl.`;
+  }
   if (ctx.timedOut) {
     return `${stage} ran out of its ${ctx.timeoutMinutes || 'scan'} minute budget and was stopped; whatever it had found was kept. Narrow severity/tags, lower Max endpoints, or raise Budget under Advanced options to finish the pass.`;
   }
@@ -1995,8 +2148,29 @@ async function runPipeline(scan, target) {
   /* Budget is wall-clock for the whole scan, not per stage. The old code gave
      every stage the full timeout, so subfinder 15m + katana 15m + nuclei 15m
      could run for 45 minutes under a UI that promised 20. */
-  const deadline = Date.now() + (scan.timeoutMs || SCAN_TIMEOUT_MS);
-  const stageArgs = () => ({ timeoutMs: Math.max(20_000, deadline - Date.now()) });
+  const totalBudgetMs = scan.timeoutMs || SCAN_TIMEOUT_MS;
+  const deadline = Date.now() + totalBudgetMs;
+  /* The diagnosis needs the same numbers the stage got, otherwise it can only
+     say "timed out" without saying which clock. */
+  const stageCtx = (stage, result, extra = {}) => {
+    const timing = stageTimeInfo(stage, totalBudgetMs, deadline - Date.now());
+    return {
+      stageShareExpired: Boolean(result && result.stageShareExpired),
+      stageShareLabel: humanDuration(timing.clockMs),
+      totalBudgetMinutes: Math.round(totalBudgetMs / 60_000),
+      timeoutMinutes: Math.round(totalBudgetMs / 60_000),
+      ...extra,
+    };
+  };
+
+  const stageArgs = (stage) => {
+    const timing = stageTimeInfo(stage, totalBudgetMs, deadline - Date.now());
+    return {
+      timeoutMs: timing.clockMs,
+      totalBudgetMs,
+      shareLimited: timing.shareLimited,
+    };
+  };
 
   /* Counting matching templates costs 5-20 s because nuclei loads its index
      first. Kick it off now so it finishes while subfinder/dnsx/httpx/katana
@@ -2056,9 +2230,9 @@ async function runPipeline(scan, target) {
       'subfinder',
       subfinder.cmd,
       [...subfinder.baseArgs, '-d', apex, '-silent', '-all', '-o', out],
-      { ...stageArgs(), progressFile: out, unit: 'subdomain(s)' }
+      { ...stageArgs('subfinder'), progressFile: out, unit: 'subdomain(s)' }
     );
-    reportDiagnosis(scan, 'subfinder', result);
+    reportDiagnosis(scan, 'subfinder', result, stageCtx('subfinder', result));
     if (scan.killed) return 'killed';
 
     for (const host of readLines(out)) {
@@ -2107,9 +2281,9 @@ async function runPipeline(scan, target) {
       'dnsx',
       dnsx.cmd,
       [...dnsx.baseArgs, '-l', subsFile, '-silent', '-json', '-a', '-o', out],
-      { ...stageArgs(), progressFile: out, unit: 'resolving host(s)' }
+      { ...stageArgs('dnsx'), progressFile: out, unit: 'resolving host(s)' }
     );
-    reportDiagnosis(scan, 'dnsx', result);
+    reportDiagnosis(scan, 'dnsx', result, stageCtx('dnsx', result));
     if (scan.killed) return 'killed';
 
     const resolved = [];
@@ -2230,9 +2404,9 @@ async function runPipeline(scan, target) {
       ...options.headers.flatMap((header) => ['-H', header]),
       '-o', httpxOut,
     ],
-    { ...stageArgs(), progressFile: httpxOut, unit: 'live URL(s)' }
+    { ...stageArgs('httpx'), progressFile: httpxOut, unit: 'live URL(s)' }
   );
-  reportDiagnosis(scan, 'httpx', httpxResult);
+  reportDiagnosis(scan, 'httpx', httpxResult, stageCtx('httpx', httpxResult));
   if (scan.killed) return 'killed';
 
   const live = [];
@@ -2346,9 +2520,9 @@ async function runPipeline(scan, target) {
               ...options.headers.flatMap((header) => ['-H', header]),
               '-o', out,
             ],
-      { ...stageArgs(), progressFile: out, unit: 'endpoint(s)' }
+      { ...stageArgs('katana'), progressFile: out, unit: 'endpoint(s)' }
     );
-    reportDiagnosis(scan, 'katana', katanaResult);
+    reportDiagnosis(scan, 'katana', katanaResult, stageCtx('katana', katanaResult));
     if (scan.killed) return 'killed';
 
     const endpoints = [];
@@ -2363,6 +2537,49 @@ async function runPipeline(scan, target) {
     fs.writeFileSync(endpointFile, combined.join('\n') + (combined.length ? '\n' : ''), 'utf8');
     nucleiInput = endpointFile;
     sanitizeFile(out);
+
+    /* Say what was selected, not just how many. The old log printed only the
+       target count, so "40 endpoints" read the same whether nuclei got 40
+       parameter-bearing paths or 40 homepages. These counters make the
+       difference visible in the console and in the scan history. */
+    const picked = endpointSelectionStats(combined);
+    /* broadcast() only reaches sockets that are open right now. Persisting the
+       line is what makes it survive a reload, reach the scan summary and show up
+       in `GET /api/scans/:id` - the console panel re-reads history, not just the
+       live stream. */
+    const selectionLine =
+      `[nexus] endpoint selection · ${picked.total} selected from ${endpoints.length} crawled URL(s) ` +
+      `· ${picked.path} path(s) · ${picked.query} with query · ${picked.root} root(s) ` +
+      `· ${picked.assets} asset(s) · ${picked.hosts} host(s)`;
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'katana',
+      raw: false,
+      data: selectionLine,
+      ts: new Date().toISOString(),
+    });
+    try {
+      store.addEvents(scan.id, 'katana', [{ stream: 'operator', line: selectionLine }]);
+    } catch (_) {
+      /* history is best-effort */
+    }
+    if (picked.path === 0 && picked.total > 0) {
+      const warnLine =
+        `the crawl found no paths on ${picked.hosts} host(s) - nuclei will only probe homepages, ` +
+        'so injection templates have no input to reach';
+      broadcast(scan.id, {
+        type: 'warn',
+        scanId: scan.id,
+        stage: 'katana',
+        data: warnLine,
+      });
+      try {
+        store.addEvents(scan.id, 'katana', [{ stream: 'stderr', line: `[nexus] ${warnLine}` }]);
+      } catch (_) {
+        /* history is best-effort */
+      }
+    }
   } else {
     const why = skip.has('katana') ? 'katana skipped by scan options' : katana.reason;
     broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'katana', data: why });
@@ -2383,11 +2600,52 @@ async function runPipeline(scan, target) {
         }
       })
       .filter((value) => value && validateDiscoveredHost(endpointHost(value), apex).ok);
+    /* Seeds used to be written straight into endpoints.txt. That file is stages
+       later *overwritten* by rankNucleiEndpoints(), so a seed survived only if
+       katana happened to be skipped - and when it did survive it bypassed
+       selection entirely. Seeds belong on the live list, which selection reads:
+       from there a seed competes on score like every other URL and cannot be
+       silently dropped. */
     if (seedTargets.length) {
-      const current = fs.existsSync(endpointFile) ? readLines(endpointFile) : [];
-      const merged = [...new Set([...seedTargets, ...current])].slice(0, options.maxEndpoints);
-      fs.writeFileSync(endpointFile, merged.join(String.fromCharCode(10)) + String.fromCharCode(10), 'utf8');
-      nucleiInput = endpointFile;
+      const known = new Set(live.map((l) => l.url.replace(/\/+$/, '')));
+      /* httpx already answered the scheme question for every host it probed.
+         A bare domain is expanded into BOTH an https:// and an http:// seed,
+         and on a host that only speaks http the https seed is a dead URL:
+         on scanme.nmap.org that single guess sent 77% of nuclei's requests
+         into connection failures. Where the host is known live, the probed
+         scheme wins and a contradicting guess is dropped rather than merged. */
+      const liveScheme = new Map();
+      for (const entry of live) {
+        try {
+          const parsed = new URL(entry.url);
+          liveScheme.set(parsed.host, parsed.protocol);
+        } catch (_) {
+          /* unparsable live entry - ignore */
+        }
+      }
+      let dropped = 0;
+      for (const seed of seedTargets) {
+        if (known.has(seed.replace(/\/+$/, ''))) continue;
+        let parsed = null;
+        try {
+          parsed = new URL(seed);
+        } catch (_) {
+          continue;
+        }
+        const probed = liveScheme.get(parsed.host);
+        if (probed && probed !== parsed.protocol) {
+          dropped += 1;
+          continue;
+        }
+        known.add(seed.replace(/\/+$/, ''));
+        live.push({ url: seed });
+        emitAsset('url', seed);
+      }
+      if (dropped) {
+        const note = `${dropped} seed URL(s) dropped: the host answered on the other scheme`;
+        broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'nexus', raw: false, data: `[nexus] ${note}`, ts: new Date().toISOString() });
+        try { store.addEvents(scan.id, 'nexus', [{ stream: 'operator', line: `[nexus] ${note}` }]); } catch (_) { /* best effort */ }
+      }
       broadcast(scan.id, {
         type: 'log', scanId: scan.id, stage: 'nexus', raw: false,
         data: `[nexus] ${seedTargets.length} seed URL(s) kept in the nuclei target list`,
@@ -2492,10 +2750,10 @@ async function runPipeline(scan, target) {
       ...options.headers.flatMap((header) => ['-H', header]),
       '-o', nucleiOut,
     ],
-    { ...stageArgs(), progressFile: nucleiOut, unit: 'finding(s)' }
+    { ...stageArgs('nuclei'), progressFile: nucleiOut, unit: 'finding(s)' }
   );
   const nucleiCutShort = scan.killed || scan.timedOut;
-  reportDiagnosis(scan, 'nuclei', nucleiResult, {
+  reportDiagnosis(scan, 'nuclei', nucleiResult, stageCtx('nuclei', nucleiResult, {
     wasKilled: scan.killed,
     timedOut: scan.timedOut,
     timeoutMinutes: options.timeoutMinutes,
@@ -2504,7 +2762,7 @@ async function runPipeline(scan, target) {
     tags: options.includeTags,
     severity: options.severity,
     challenge: scan.challenge,
-  });
+  }));
 
   /* Even a stopped scan keeps what it already found: parse the artifact before
      returning, otherwise a long run looks like "zero findings" when it was
