@@ -423,6 +423,39 @@ config/burp.json  ->  { "url": "http://127.0.0.1:9876/sse", "features": { ... } 
 * `POST /api/burp/proxy/intercept` — `{ "intercepting": true|false }`
   (`set_proxy_intercept_state`).
 
+**Proxy settings dialog**
+
+**Proxy settings…** in the Proxy card opens a reproduction of Burp's own
+`Settings → Proxy → Options` window: the same left section tree (Options,
+History, Intercept, WebSockets), the same two-column options table, and the
+same description pane pinned to the right. It is shaped that way on purpose —
+an operator who knows Burp should not have to learn a second layout to change
+a port.
+
+The dialog is honest about what it can reach. Burp's MCP Server extension can
+read proxy and WebSocket history and can set intercept state; it cannot read
+or write the listener table, listen on a port, or flip every switch in that
+window. So every row declares where it lives:
+
+| chip | meaning |
+|---|---|
+| *(none)* | applied through the bridge — OK really does it |
+| `bridge` | read from the bridge connection, not settable |
+| `manual` | no API exists; change it in Burp itself |
+
+OK applies what the bridge can apply, then says the rest out loud rather than
+closing with a silent no-op:
+
+```
+Settings · applied: history limit
+Settings · needs Burp: Port
+```
+
+The panel also refuses to fake a reading. The bridge endpoint is the MCP SSE
+port (`9876`), which is **not** Burp's proxy listener, so `Port` keeps Burp's
+documented default of `8080` instead of displaying `9876` under "Proxy
+listeners".
+
 **Repeater**
 
 * `POST /api/burp/repeater` — `{ content, targetHostname, targetPort, usesHttps,

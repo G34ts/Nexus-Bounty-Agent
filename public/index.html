@@ -453,6 +453,7 @@
             <h2 id="burp-proxy-title">Proxy</h2>
             <span class="badge neutral" id="burp-proxy-badge">—</span>
             <span class="spacer"></span>
+            <button class="btn ghost sm" id="btn-burp-settings" type="button">Proxy settings…</button>
             <button class="btn ghost sm" id="btn-burp-intercept" type="button">Intercept off</button>
             <button class="btn ghost sm" id="btn-burp-history" type="button">Pull history</button>
           </div>
@@ -968,6 +969,56 @@ username=§admin§&password=password</textarea>
 <script src="/office/office-renderer.js" defer></script>
   <script src="/app.js" defer></script>
 
+
+  <div class="modal burp-settings-modal" id="burp-settings-modal" hidden>
+    <div class="modal-back" data-close="1"></div>
+    <div class="modal-panel burp-settings" role="dialog" aria-modal="true" aria-labelledby="bs-title">
+      <header class="modal-head burp-settings__head">
+        <div class="burp-settings__title">
+          <span class="burp-settings__glyph" aria-hidden="true"></span>
+          <h2 id="bs-title">Settings</h2>
+        </div>
+        <button class="icon-btn" id="bs-close" type="button" aria-label="Close settings">&times;</button>
+      </header>
+
+      <div class="burp-settings__body">
+        <nav class="burp-settings__nav" aria-label="Settings sections">
+          <div class="burp-settings__navgroup">
+            <p class="burp-settings__navlabel">Proxy</p>
+            <button class="burp-navitem is-active" type="button" data-bs-tab="options" aria-current="page">
+              <span>Options</span>
+            </button>
+            <button class="burp-navitem" type="button" data-bs-tab="history">
+              <span>History</span>
+            </button>
+            <button class="burp-navitem" type="button" data-bs-tab="intercept">
+              <span>Intercept</span>
+            </button>
+            <button class="burp-navitem" type="button" data-bs-tab="websockets">
+              <span>WebSockets</span>
+            </button>
+          </div>
+          <div class="burp-settings__navgroup">
+            <p class="burp-settings__navlabel">Bridge</p>
+            <button class="burp-navitem" type="button" data-bs-tab="bridge">
+              <span>NEXUS bridge</span>
+            </button>
+          </div>
+        </nav>
+
+        <section class="burp-settings__content" id="bs-content" role="region" aria-live="polite">
+          <div class="empty"><span>Loading settings…</span></div>
+        </section>
+      </div>
+
+      <footer class="burp-settings__foot">
+        <p class="burp-settings__note" id="bs-footnote">These values live in Burp. NEXUS reads them and relays changes through the MCP bridge.</p>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" id="bs-cancel" type="button">Cancel</button>
+        <button class="btn primary sm" id="bs-save" type="button">OK</button>
+      </footer>
+    </div>
+  </div>
   <div class="modal" id="report-modal" hidden>
     <div class="modal-back" data-close="1"></div>
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="rm-title">

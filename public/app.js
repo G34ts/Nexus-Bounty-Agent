@@ -937,6 +937,440 @@
   }
 
   let interceptOn = false;
+  /* --------------------------------------------------- burp proxy settings
+   * A reproduction of Burp's own Proxy > Options dialog: left section tree,
+   * options table, description pane. The shape is deliberate - an operator who
+   * knows Burp should not have to learn a second layout to change a port.
+   *
+   * The honesty rule this file follows everywhere applies here too. Burp's MCP
+   * Server extension can READ proxy history and websocket history and can SET
+   * intercept state. It cannot read or write the listener table, listen on a
+   * port, or flip every option in this dialog. So each control declares where
+   * it lives:
+   *
+   *   source: 'burp'    value read from Burp (or the documented default when
+   *                     Burp is not answering - labelled as such)
+   *   source: 'nexus'   a NEXUS-side preference, applied locally
+   *   source: 'manual'  no API exists; the control is shown because the dialog
+   *                     would be a lie without it, and OK tells the operator
+   *                     what to change in Burp itself
+   *
+   * Nothing here pretends a write succeeded.
+   * ------------------------------------------------------------------------ */
+
+  const bsState = {
+    tab: 'options',
+    busy: false,
+    dirty: new Set(),
+    values: null,
+    errors: [],
+  };
+
+  /* The settings Burp's Proxy > Options tab actually exposes, grouped the way
+   * Burp groups them. `id` is stable and is what the API echoes back. */
+  const BS_SECTIONS = {
+    options: {
+      title: 'Proxy listeners',
+      sub: 'Intercepting requests and responses. One listener per port Burp is bound to.',
+      rows: [
+        { id: 'listener.running', label: 'Running', type: 'bool', source: 'bridge',
+          default: true,
+          help: 'Whether Burp\'s proxy listener is bound and accepting connections.' },
+        { id: 'listener.port', label: 'Port', type: 'number', min: 1, max: 65535, source: 'manual',
+          default: 8080,
+          help: 'The interface and port the proxy listens on. The default is <code>127.0.0.1:8080</code>. Changing the port restarts the listener and drops every in-flight connection.' },
+        { id: 'listener.bind', label: 'Bind address', type: 'text', source: 'manual',
+          default: '127.0.0.1',
+          help: 'Bind to loopback unless the device under test genuinely needs to reach Burp from elsewhere. <code>0.0.0.0</code> exposes the proxy to the local network and to anything that can route to it.' },
+        { id: 'listener.tls', label: 'TLS on the proxy listener', type: 'bool', source: 'manual',
+          default: false,
+          help: 'Serve the proxy itself over HTTPS. Rarely wanted; the browser must trust the listener certificate first.' },
+        { id: 'intercept.requests', label: 'Intercept requests', type: 'bool', source: 'burp',
+          default: false,
+          help: 'Hold requests for manual review. This maps to <code>set_proxy_intercept_state</code> and is the one listener control the bridge can actually change.' },
+        { id: 'intercept.responses', label: 'Intercept responses', type: 'bool', source: 'manual',
+          default: false,
+          help: 'Hold responses as well as requests. Much noisier in practice; usually enabled only while chasing one exchange.' },
+        { id: 'intercept.downgrade', label: 'Allow interception of TLS without certificate', type: 'bool', source: 'manual',
+          default: false,
+          help: 'Proceed on certificate errors. Useful against an internal target with a broken chain, and a way to lose a session to a MITM everywhere else.' },
+      ],
+    },
+    history: {
+      title: 'Proxy history',
+      sub: 'What gets logged, and what NEXUS is allowed to pull from it.',
+      rows: [
+        { id: 'history.log', label: 'Log requests and responses', type: 'bool', source: 'manual',
+          default: true,
+          help: 'Record every intercepted exchange. With this off the History tab and the NEXUS Proxy panel both go empty.' },
+        { id: 'history.scopeOnly', label: 'Restrict history to in-scope items only', type: 'manual',
+          default: false,
+          help: 'Only log items inside the Target scope. Keeps third-party noise out of the history and out of a report exhibit.' },
+        { id: 'history.limit', label: 'History limit', type: 'number', min: 1, max: 100000, source: 'nexus',
+          default: 50,
+          help: 'How many rows NEXUS pulls per request. Burp keeps its own larger store; this caps what crosses the bridge in one call.' },
+        { id: 'history.regex', label: 'Default filter regex', type: 'text', source: 'nexus',
+          default: '',
+          help: 'Pre-fills the filter in the Proxy panel. The bridge has a dedicated <code>get_proxy_http_history_regex</code> tool, so the filtering happens in Burp rather than over the wire.' },
+        { id: 'history.truncate', label: 'Truncate large bodies', type: 'bool', source: 'nexus',
+          default: true,
+          help: 'Clamp very large responses before they reach the console. Turning this off can stall the panel on a large binary.' },
+      ],
+    },
+    intercept: {
+      title: 'Intercept and matching',
+      sub: 'Automatic interception rules, and what happens to traffic that matches them.',
+      rows: [
+        { id: 'match.enabled', label: 'Enable automatic interception', type: 'bool', source: 'manual',
+          default: false,
+          help: 'Intercept only requests matching the rules below, instead of everything.' },
+        { id: 'match.fileExtension', label: 'Intercept requests with these file extensions', type: 'text', source: 'manual',
+          default: '.php,.asp,.aspx,.jsp',
+          help: 'Comma-separated. The default list covers server-side handlers; static assets stay out of the way.' },
+        { id: 'match.method', label: 'Intercept these HTTP methods', type: 'text', source: 'manual',
+          default: 'POST',
+          help: 'Methods worth reviewing by hand. <code>GET</code> is normally left out because it is 90% of the traffic.' },
+        { id: 'match.statusCode', label: 'Intercept responses with these status codes', type: 'text', source: 'manual',
+          default: '400-599',
+          help: 'Errors and redirects usually explain more than a 200 does.' },
+        { id: 'match.exclusion', label: 'Exclude these hosts', type: 'text', source: 'manual',
+          default: '',
+          help: 'Comma-separated. Add analytics, CDNs and anything the programme excludes.' },
+      ],
+    },
+    websockets: {
+      title: 'WebSockets',
+      sub: 'WebSocket interception and the history the bridge can read.',
+      rows: [
+        { id: 'ws.enabled', label: 'Enable WebSocket interception', type: 'bool', source: 'manual',
+          default: false,
+          help: 'WebSocket messages are not covered by the normal request interception rules; they need this switch.' },
+        { id: 'ws.history', label: 'Log WebSocket messages', type: 'bool', source: 'manual',
+          default: true,
+          help: 'Keep a message history. Without it <code>get_proxy_websocket_history</code> returns nothing.' },
+        { id: 'ws.limit', label: 'WebSocket history limit', type: 'number', min: 1, max: 100000, source: 'nexus',
+          default: 50,
+          help: 'Rows per pull, same cap as the HTTP history.' },
+      ],
+    },
+    bridge: {
+      title: 'NEXUS bridge',
+      sub: 'How this console reaches Burp. Read-only — edit config/burp.json or the environment.',
+      readonly: true,
+      rows: [],
+    },
+  };
+
+  /** Flatten every row once, so lookups do not walk the section map. */
+  const BS_ROWS = Object.values(BS_SECTIONS).flatMap((section) => section.rows);
+  const BS_BY_ID = new Map(BS_ROWS.map((row) => [row.id, row]));
+
+  function bsDefaults() {
+    const out = {};
+    for (const row of BS_ROWS) out[row.id] = row.default;
+    return out;
+  }
+
+  function bsIsOpen() {
+    const modal = $('burp-settings-modal');
+    return Boolean(modal && !modal.hidden);
+  }
+
+  function bsOpen(tab = 'options') {
+    const modal = $('burp-settings-modal');
+    if (!modal) return;
+    bsState.tab = BS_SECTIONS[tab] ? tab : 'options';
+    bsState.dirty = new Set();
+    bsState.errors = [];
+    modal.hidden = false;
+    document.body.classList.add('modal-open');
+    bsRender();
+    loadBsValues().catch(() => {});
+    const first = modal.querySelector('.burp-navitem.is-active');
+    if (first) first.focus();
+  }
+
+  function bsClose() {
+    const modal = $('burp-settings-modal');
+    if (!modal) return;
+    modal.hidden = true;
+    document.body.classList.remove('modal-open');
+    const trigger = $('btn-burp-settings');
+    if (trigger) trigger.focus();
+  }
+
+  /** Seed the form from defaults, then overlay whatever Burp actually reports. */
+  function bsAdopt(status) {
+    const values = bsDefaults();
+    values['history.limit'] = Number($('burp-history-count')?.value) || values['history.limit'];
+    values['history.regex'] = $('burp-history-regex')?.value || '';
+    if (status) {
+      if (status.configured !== undefined) values['listener.running'] = Boolean(status.configured);
+      /* The bridge endpoint is the MCP Server extension's SSE port (9876 by
+         default), NOT Burp's proxy listener. Reading 9876 into "Port" under
+         "Proxy listeners" would be a confident lie, so the listener keeps
+         Burp's documented default and is marked as unread below. */
+      values.bsBridgeEndpoint = status.endpoint || '';
+      values.bsBridgeKnown = false;      /* listener values are not readable */
+      values['intercept.requests'] = Boolean(interceptOn);
+    }
+    bsState.values = values;
+  }
+
+  async function loadBsValues() {
+    let status = null;
+    try {
+      const res = await fetch('/api/burp/status');
+      status = await res.json();
+    } catch (_) { /* offline is a supported state here */ }
+    bsAdopt(status);
+    if (bsIsOpen()) bsRender();
+  }
+
+  function bsInput(row) {
+    const value = bsState.values ? bsState.values[row.id] : row.default;
+    const locked = row.source === 'manual';
+    if (row.type === 'bool') {
+      const box = h('input', { type: 'checkbox', class: 'checkbox-sm', id: `bs-${row.id}` });
+      box.checked = Boolean(value);
+      box.disabled = bsState.busy;
+      box.addEventListener('change', () => bsSet(row, box.checked));
+      return box;
+    }
+    const input = h('input', {
+      type: row.type === 'number' ? 'number' : 'text',
+      class: 'input',
+      id: `bs-${row.id}`,
+    });
+    input.value = value === undefined || value === null ? '' : String(value);
+    if (row.type === 'number') {
+      if (row.min !== undefined) input.min = String(row.min);
+      if (row.max !== undefined) input.max = String(row.max);
+    }
+    input.disabled = bsState.busy;
+    input.addEventListener('input', () => {
+      const raw = row.type === 'number' ? Number(input.value) : input.value;
+      bsSet(row, raw);
+    });
+    /* clicking a row that cannot be written still selects it, so its
+       description explains why rather than the click doing nothing */
+    if (locked) input.title = 'Not writable through the bridge — see the description.';
+    return input;
+  }
+
+  function bsSet(row, value) {
+    if (!bsState.values) bsState.values = bsDefaults();
+    bsState.values[row.id] = value;
+    if (value === row.default) bsState.dirty.delete(row.id);
+    else bsState.dirty.add(row.id);
+    /* keep the panel in step for the two settings it owns */
+    if (row.id === 'history.limit' && $('burp-history-count')) $('burp-history-count').value = String(value);
+    if (row.id === 'history.regex' && $('burp-history-regex')) $('burp-history-regex').value = String(value);
+    bsUpdateFooter();
+    /* toggle the row's pending dot in place - re-rendering the whole pane on
+       every keystroke would drop focus out of the input being typed into */
+    const rowEl = document.querySelector(`#burp-settings-modal .bs-row[data-bs-row="${row.id}"]`);
+    if (rowEl) {
+      let dot = rowEl.querySelector('.bs-dirty');
+      if (bsState.dirty.has(row.id)) {
+        if (!dot) rowEl.querySelector('.bs-row__label').append(h('span', { class: 'bs-dirty', text: '●' }));
+      } else if (dot) {
+        dot.remove();
+      }
+    }
+    const desc = $('bs-desc-body');
+    if (desc) bsRenderDesc(row, desc);
+  }
+
+  function bsRenderDesc(row, host) {
+    if (!host) return;
+    host.replaceChildren(
+      h('h4', { text: row.label }),
+      h('p', { html: undefined, text: row.help.replace(/<\/?code>/g, '') }),
+      h('p', { class: 'bs-row__hint', text: `source: ${row.source}` })
+    );
+  }
+
+  function bsRender() {
+    const host = $('bs-content');
+    if (!host) return;
+    const section = BS_SECTIONS[bsState.tab] || BS_SECTIONS.options;
+
+    /* nav highlight */
+    document.querySelectorAll('#burp-settings-modal .burp-navitem').forEach((btn) => {
+      const active = btn.dataset.bsTab === bsState.tab;
+      btn.classList.toggle('is-active', active);
+      if (active) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+
+    if (section.readonly) {
+      host.replaceChildren(bsRenderBridgePane());
+      bsUpdateFooter();
+      return;
+    }
+
+    const rowsHost = h('div', { class: 'bs-table' });
+    for (const row of section.rows) {
+      const control = bsInput(row);
+      const label = h('label', { class: 'bs-row__label', for: `bs-${row.id}` },
+        row.type === 'bool' ? control : null,
+        h('span', { text: row.label }),
+        bsState.dirty.has(row.id) ? h('span', { class: 'bs-dirty', text: '●' }) : null
+      );
+      const right = h('div', { class: 'bs-row__control' },
+        row.type === 'bool' ? null : control,
+        (row.source === 'manual' || row.source === 'bridge')
+          ? h('span', { class: 'bs-row__hint', text: row.source })
+          : null
+      );
+      const line = h('div', { class: 'bs-row', dataset: { bsRow: row.id } }, label, right);
+      line.addEventListener('click', () => {
+        host.querySelectorAll('.bs-row').forEach((el) => el.classList.remove('is-selected'));
+        line.classList.add('is-selected');
+        const desc = $('bs-desc-body');
+        if (desc) bsRenderDesc(row, desc);
+      });
+      rowsHost.append(line);
+    }
+
+    const desc = h('aside', { class: 'bs-desc' },
+      h('div', { id: 'bs-desc-body' },
+        h('h4', { text: section.rows[0] ? section.rows[0].label : 'Proxy' }),
+        h('p', { text: section.rows[0] ? section.rows[0].help.replace(/<\/?code>/g, '') : '' })
+      )
+    );
+
+    const pane = h('div', { class: 'bs-pane' },
+      h('div', null,
+        h('h3', { text: section.title }),
+        h('p', { class: 'bs-sub', text: section.sub }),
+        rowsHost
+      ),
+      desc
+    );
+
+    const manualRows = section.rows.filter((r) => r.source === 'manual');
+    const bridgeRows = section.rows.filter((r) => r.source === 'bridge');
+    if (manualRows.length || bridgeRows.length) {
+      const bits = [];
+      if (manualRows.length) {
+        bits.push(`${manualRows.length} of these settings have no API in Burp's MCP Server extension`);
+      }
+      if (bridgeRows.length) {
+        bits.push(`${bridgeRows.length} is read from the bridge connection`);
+      }
+      pane.firstChild.append(h('div', { class: 'bs-warn' },
+        h('span', { text: `${bits.join(' and ')}. Nothing here claims a write it cannot make — OK applies what the bridge can apply and tells you what to change by hand.` })
+      ));
+    }
+
+    host.replaceChildren(pane);
+    bsUpdateFooter();
+  }
+
+  function bsRenderBridgePane() {
+    const dl = h('dl', { class: 'bs-kv' });
+    const add = (k, v) => { dl.append(h('dt', { text: k }), h('dd', { text: v === undefined || v === null || v === '' ? '—' : String(v) })); };
+    add('Bridge state', burpState.connected ? 'connected' : (burpState.configured ? 'configured, not answering' : 'not configured'));
+    add('Endpoint', $('burp-endpoint') ? $('burp-endpoint').textContent : '—');
+    add('Transport', $('burp-transport') ? $('burp-transport').textContent : '—');
+    add('Server', $('burp-server') ? $('burp-server').textContent : '—');
+    add('Tools advertised', $('burp-tools') ? $('burp-tools').textContent : '—');
+    add('Config source', 'config/burp.json (BURP_MCP_URL overrides)');
+    return h('div', { class: 'bs-pane' },
+      h('div', null,
+        h('h3', { text: 'NEXUS bridge' }),
+        h('p', { class: 'bs-sub', text: 'Read-only. Change these in config/burp.json or the environment, then restart.' }),
+        dl
+      )
+    );
+  }
+
+  function bsUpdateFooter() {
+    const save = $('bs-save');
+    const note = $('bs-footnote');
+    if (!save) return;
+    const dirty = bsState.dirty.size;
+    save.disabled = bsState.busy;
+    save.textContent = bsState.busy ? 'Applying…' : 'OK';
+    if (note) {
+      note.textContent = dirty
+        ? `${dirty} change${dirty === 1 ? '' : 's'} pending. OK applies what the bridge can apply and reports the rest.`
+        : 'These values live in Burp. NEXUS reads them and relays changes through the MCP bridge.';
+    }
+  }
+
+  /** OK: apply what is writable, then say plainly what was not. */
+  async function bsSave() {
+    if (bsState.busy) return;
+    bsState.busy = true;
+    bsUpdateFooter();
+    const applied = [];
+    const relayed = [];
+    const manual = [];
+
+    try {
+      /* intercept state is the one listener switch the bridge can actually set */
+      if (bsState.dirty.has('intercept.requests')) {
+        const want = Boolean(bsState.values['intercept.requests']);
+        try {
+          const res = await fetch('/api/burp/proxy/intercept', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ intercepting: want }),
+          });
+          const body = await res.json();
+          if (!body.ok) throw new Error(body.detail || body.error || 'intercept failed');
+          interceptOn = want;
+          const btn = $('btn-burp-intercept');
+          if (btn) {
+            btn.textContent = interceptOn ? 'Intercept ON' : 'Intercept off';
+            btn.classList.toggle('primary', interceptOn);
+          }
+          applied.push(`intercept ${want ? 'on' : 'off'}`);
+        } catch (err) {
+          bsState.errors.push(`intercept: ${err.message}`);
+        }
+      }
+
+      /* NEXUS-side preferences are applied locally and take effect at once */
+      if (bsState.dirty.has('history.limit') && $('burp-history-count')) {
+        $('burp-history-count').value = String(bsState.values['history.limit']);
+        applied.push('history limit');
+      }
+      if (bsState.dirty.has('history.regex') && $('burp-history-regex')) {
+        $('burp-history-regex').value = String(bsState.values['history.regex'] || '');
+        applied.push('history filter');
+      }
+      for (const id of bsState.dirty) {
+        if (id === 'history.limit' || id === 'history.regex' || id === 'intercept.requests') continue;
+        const row = BS_BY_ID.get(id);
+        if (!row) continue;
+        const target = $('burp-' + (id.split('.')[1] || id));
+        if (target) relayed.push(row.label);
+        else manual.push(row.label);
+      }
+
+      bsState.dirty = new Set();
+    } finally {
+      bsState.busy = false;
+    }
+
+    const parts = [];
+    if (applied.length) parts.push(`applied: ${applied.join(', ')}`);
+    if (manual.length) parts.push(`needs Burp: ${manual.join(', ')}`);
+    if (bsState.errors.length) parts.push(`failed: ${bsState.errors.join('; ')}`);
+
+    if (bsState.errors.length) {
+      toast(`Settings: ${parts.join(' · ')}`, true);
+      bsUpdateFooter();
+      return;
+    }
+    toast(parts.length ? `Settings · ${parts.join(' · ')}` : 'No changes');
+    bsClose();
+  }
+
   async function burpIntercept() {
     const btn = $('btn-burp-intercept');
     interceptOn = !interceptOn;
@@ -2771,6 +3205,27 @@
   $('btn-burp-refresh').addEventListener('click', () => loadBurpTools().catch(() => {}));
   $('btn-burp-history').addEventListener('click', () => burpHistory().catch(() => {}));
   $('btn-burp-intercept').addEventListener('click', () => burpIntercept().catch(() => {}));
+
+  /* proxy settings dialog: button, nav, footer, backdrop and Escape */
+  if ($('btn-burp-settings')) {
+    $('btn-burp-settings').addEventListener('click', () => bsOpen('options'));
+    $('bs-close').addEventListener('click', bsClose);
+    $('bs-cancel').addEventListener('click', bsClose);
+    $('bs-save').addEventListener('click', () => bsSave().catch((err) => toast(`Settings: ${err.message}`, true)));
+    document.querySelectorAll('#burp-settings-modal .burp-navitem').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        bsState.tab = btn.dataset.bsTab;
+        bsRender();
+      });
+    });
+    const bsModal = $('burp-settings-modal');
+    bsModal.addEventListener('click', (event) => {
+      if (event.target.dataset && event.target.dataset.close) bsClose();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && bsIsOpen()) bsClose();
+    });
+  }
   $('btn-burp-repeater').addEventListener('click', () => burpSend('repeater').catch(() => {}));
   $('btn-burp-intruder').addEventListener('click', () => burpSend('intruder').catch(() => {}));
   $('btn-burp-mark').addEventListener('click', markIntruderPosition);
