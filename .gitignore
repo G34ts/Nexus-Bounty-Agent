@@ -37,3 +37,7 @@ database/rag.db-shm
 # Real exports are customer data and must never be committed either.
 fixtures/waf/
 
+# raw HTTP responses cached by tools/build-cve-feed.py (9 MB of NVD pages).
+# config/cve-feed.json is the derived, committed artifact; this cache is not.
+config/.cache/
+
