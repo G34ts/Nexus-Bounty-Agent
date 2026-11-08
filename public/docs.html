@@ -93,7 +93,8 @@
       <a href="#packs">Rule packs</a>
       <a href="#waf">WAF coverage</a>
       <a href="#families">Attack families</a>
-      <a href="#office">Live pixel office</a>
+            <a href="#proof">Payload proof</a>
+            <a href="#office">Live pixel office</a>
       <a href="#burp">Burp bridge</a>
       <a href="#recall">Recall (RAG)</a>
       <a href="#advanced">Advanced options</a>
@@ -368,6 +369,19 @@
     </section>
 
     <!-- ------------------------------------------------------------------ -->
+    <section id="checklist" aria-labelledby="checklist-title">
+      <h2 id="checklist-title">Scan reference</h2>
+      <p class="docs-note">
+        What to test on this app, in the order that makes the next test worth
+        running. Each class carries the signals that make it worth trying, the
+        request shapes, the gate that turns a hit into a finding, and the
+        false positive that wastes a submission. The payload forge supplies the
+        strings; this supplies the decision of which string goes where.
+      </p>
+      <div id="docs-checklist"></div>
+    </section>
+
+    <!-- ------------------------------------------------------------------ -->
     <section id="payloads" aria-labelledby="payloads-title">
       <h2 id="payloads-title">Payload reference</h2>
       <p class="docs-note">
@@ -421,13 +435,44 @@
         </tbody>
       </table>
       <p class="docs-note">
-        A default <code>cve,exposure,misconfig</code> sweep leaves every injection family
-        idle. That is the correct answer for that scan, not a bug — the strip is the
-        difference between "no findings" and "not tested".
-      </p>
-    </section>
+              A default <code>cve,exposure,misconfig</code> sweep leaves every injection family
+              idle. That is the correct answer for that scan, not a bug — the strip is the
+              difference between "no findings" and "not tested".
+            </p>
+          </section>
 
-    <section id="office" aria-labelledby="office-title">
+          <!-- ------------------------------------------------------------------ -->
+          <section id="proof" aria-labelledby="proof-title">
+            <h2 id="proof-title">Payload proof</h2>
+            <p>
+              A payload library is a claim. <code>npm run prove</code> is the evidence: every
+              string in <code>lib/hunt.js</code> is fired at a loopback fixture
+              (<code>tests/lab-server.js</code>) that has the sink the payload declares, and the
+              verdict is the <b>effect</b>, never the reflection.
+            </p>
+            <table class="docs-table">
+              <thead><tr><th>Family</th><th>Graded by</th></tr></thead>
+              <tbody>
+                <tr><td>XSS</td><td>Execution in real Chromium — a dialog or a DOM mutation. The interaction the payload declares (hover, click) is fired first.</td></tr>
+                <tr><td>SQLi</td><td>Row-set or error-class differential against a benign baseline; time payloads by measured delay.</td></tr>
+                <tr><td>Command injection</td><td>A modelled shell: separators, <code>$()</code>, backticks, <code>${IFS}</code>, glob/brace expansion, redirects, <code>timeout</code>.</td></tr>
+                <tr><td>LFI / XXE</td><td>Reads resolved inside a staged root; evasion encodings decoded the way a sloppy app decodes them.</td></tr>
+                <tr><td>Deserialisation</td><td>Stream shape detected (hex vs base64) before the fixture decodes it.</td></tr>
+                <tr><td>NoSQLi</td><td>Form-encoded operators sent as forms; <code>$where</code> strings sent where a login would evaluate them.</td></tr>
+                <tr><td>SSRF / cloud</td><td>The canned metadata document comes back, including null-byte host truncation.</td></tr>
+              </tbody>
+            </table>
+            <p class="docs-note">
+              Current run: <b>232/232</b> proven across 19 families, with 24 of 25 XSS payloads
+              executed in Chromium. The remaining row is a <code>data:</code> URI that modern
+              Chromium refuses to navigate to — it is proven structurally and labelled as such
+              rather than counted as a dialog. <code>tests/payload-proof.json</code> is the
+              machine-readable record; <code>tests/lfi-test.js</code> pins the fixture sinks so
+              they cannot silently regress.
+            </p>
+          </section>
+
+          <section id="office" aria-labelledby="office-title">
       <h2 id="office-title">Live pixel office</h2>
       <p>
         The Agent page renders the pipeline as a room. Two modes, switched in the card

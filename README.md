@@ -46,8 +46,68 @@ npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
 npm run smoke        # 71 assertions against a throwaway DB
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # endpoints + parser + diagnosis + target grammar + hunt + smoke
+npm test             # 204 assertions: endpoints, parsers, lab sinks, hunt, smoke
+npm run prove        # 232/232 payloads against the vulnerability lab
+npm run prove:json   # …and write tests/payload-proof.json
 ```
+
+### Payload proof (does the library actually work?)
+
+`tests/lab-server.js` is a loopback-only fixture with one deliberately vulnerable
+route per family; `tests/payload-prover.js` fires every payload in `lib/hunt.js`
+at the sink that payload declares and grades the effect, not the string:
+
+```
+npm run prove
+```
+
+```
+  family              payloads  proven  state
+  xss                       25       25  full      (24/25 executed in Chromium)
+  sqli                      30       30  full
+  ssrf                      29       29  full
+  ssti                      21       21  full
+  lfi                       16       16  full
+  open_redirect              9        9  full
+  xxe                        6        6  full
+  cmdi                      26       26  full
+  crlf                       5        5  full
+  nosqli                     6        6  full
+  jwt                        6        6  full
+  graphql                    5        5  full
+  proto                      5        5  full
+  cloud_meta                 6        6  full
+  bypass_403                10       10  full
+  cors                       5        5  full
+  host_header                4        4  full
+  deser                     12       12  full
+  jndi                       6        6  full
+
+  232/232 payloads proven against http://127.0.0.1:8111
+  chromium: 24/25 XSS payloads executed
+```
+
+Grading rules, because a reflected string is not a finding:
+
+* **XSS** is executed in real Chromium — a dialog or a DOM mutation. Interaction
+  the payload declares (hover for a handler attribute, click for a `javascript:`
+  href) is fired by the prover. The one non-executing row is a `data:` URI that
+  Chromium 60+ refuses to navigate to; it is proven structurally and labelled.
+* **SQLi** is a row-set/error-class differential against a benign baseline;
+  time payloads are a measured delay.
+* **cmdi** runs against a modelled shell that honours `;`, `|`, `&&`, `%0a`,
+  `$()`, backticks, `${IFS}`, brace/glob expansion, redirects and `timeout`, so
+  `;/???/??d` and `;$(printf \x69\x64)` are graded on execution, not on echo.
+* **LFI/XXE** resolve inside a staged fixture root — evasion shapes (`....//`,
+  double encoding, overlong UTF-8, absolute Windows paths) are decoded the way a
+  sloppy app decodes them, and no payload ever reads the host disk.
+* **deser** detects the stream shape (hex vs base64) instead of re-encoding it.
+* **nosqli** sends form-encoded operators as forms and `$where` strings where a
+  Mongo-backed login would evaluate them.
+
+`tests/lfi-test.js` (35 assertions) pins every one of those sinks so the fixture
+cannot silently rot back into returning "no hit" for a correct payload. It runs
+as part of `npm test`.
 
 ### Recon binaries
 
