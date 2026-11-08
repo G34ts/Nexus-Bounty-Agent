@@ -70,6 +70,62 @@
     );
   }
 
+  /* ------------------------------------------------------------ checklist */
+  /**
+   * The scan reference, rendered from /api/checklist so a class can never
+   * disagree with the API the console reads. One block per phase, because the
+   * order is the advice: a class that needs two sessions is useless before
+   * you have two sessions.
+   */
+  async function renderChecklist() {
+    const host = $('docs-checklist');
+    if (!host) return;
+    const data = await api('/api/checklist?limit=500');
+    const byPhase = new Map(data.phases.map((p) => [p.id, []]));
+    for (const row of data.classes) {
+      if (!byPhase.has(row.phase)) byPhase.set(row.phase, []);
+      byPhase.get(row.phase).push(row);
+    }
+
+    set(host,
+      h('p', { class: 'docs-note' },
+        `${data.counts.classes} classes across ${data.counts.phases} phases · `,
+        `${data.counts.tests} concrete tests · ${data.counts.authRequired} need a session · `,
+        `${data.counts.signals} signals. Sources: `,
+        data.sources.map((s) => s.name).join(' + '),
+        '.'
+      ),
+      ...data.phases.map((phase) => {
+        const rows = byPhase.get(phase.id) || [];
+        return h('article', { class: 'tool', id: `phase-${phase.id}` },
+          h('div', { class: 'tool-head' },
+            h('h3', { text: phase.label }),
+            h('span', { class: 'tag', text: `${rows.length} classes` }),
+            phase.critical ? h('span', { class: 'tag', text: `${phase.critical} critical` }) : null,
+            phase.authRequired ? h('span', { class: 'tag', text: `${phase.authRequired} auth` }) : null
+          ),
+          h('p', { class: 'docs-note', text: phase.why }),
+          ...rows.map((row) => h('details', { class: 'doc-class' },
+            h('summary', {},
+              h('strong', { text: row.title }),
+              h('span', { class: 'tag', text: row.cwe }),
+              h('span', { class: 'tag', text: row.impact }),
+              row.auth ? h('span', { class: 'tag', text: 'needs session' }) : null,
+              row.families.length ? h('span', { class: 'tag', text: `${row.families.join(' · ')} (${row.payloadCount} payloads)` }) : null
+            ),
+            dl([
+              ['Signals', h('ul', { class: 'docs-list' }, ...row.signals.map((s) => h('li', { text: s })))],
+              ['Tests', h('ol', { class: 'docs-list' }, ...row.tests.map((t) => h('li', { text: t })))],
+              ['Confirm', row.confirm],
+              ['Reject', row.kill],
+              ...(row.chain.length ? [['Chains into', row.chain.join(', ')]] : []),
+            ])
+          ))
+        );
+      })
+    );
+  }
+
   /* ------------------------------------------------------------ payloads */
   async function renderPayloads() {
     const host = $('docs-payloads');

@@ -28,6 +28,7 @@ const { WebSocketServer, WebSocket } = require('ws');
 const cors = require('cors');
 const store = require('./database/db');
 const hunt = require('./lib/hunt');
+const checklist = require('./lib/checklist');
 const waf = require('./lib/waf');
 const browserSession = require('./lib/browser-session');
 const reportExport = require('./lib/report-export');
@@ -3781,6 +3782,57 @@ app.post('/api/burp/call', asyncRoute(async (req, res) => {
     res.status(code).json({ ok: false, error: err.code || 'BURP_ERROR', detail: clean(err.message) });
   }
 }));
+
+/* ----------------------------- scan reference ---------------------------- *
+ * lib/checklist.js is the "what do I test on this app" layer above the payload
+ * forge: phases, classes, the confirmation gate and the false-positive to
+ * reject. Read-only; it never sends traffic.
+ * ------------------------------------------------------------------------ */
+
+app.get('/api/checklist', (req, res) => {
+  const rows = checklist.search({
+    phase: req.query.phase,
+    impact: req.query.impact,
+    family: req.query.family,
+    auth: req.query.auth === 'true' ? true : req.query.auth === 'false' ? false : undefined,
+    q: req.query.q,
+    limit: req.query.limit,
+  });
+  res.json({
+    ok: true,
+    counts: checklist.counts(),
+    phases: checklist.phases(),
+    sources: checklist.SOURCES,
+    count: rows.length,
+    classes: rows,
+  });
+});
+
+app.get('/api/checklist/phases', (req, res) => {
+  res.json({ ok: true, phases: checklist.phases(), counts: checklist.counts() });
+});
+
+app.get('/api/checklist/coverage', (req, res) => {
+  const raw = req.query.families;
+  const armed = Array.isArray(raw) ? raw : String(raw || '').split(',').map((s) => s.trim()).filter(Boolean);
+  res.json({ ok: true, ...checklist.coverage(armed) });
+});
+
+app.get('/api/checklist/runbook', (req, res) => {
+  const phase = typeof req.query.phase === 'string' ? req.query.phase : null;
+  if (phase && !checklist.PHASES.some((p) => p.id === phase)) {
+    return res.status(400).json({ ok: false, error: 'UNKNOWN_PHASE', detail: `phases: ${checklist.PHASES.map((p) => p.id).join(', ')}` });
+  }
+  const steps = checklist.runbook(phase);
+  res.json({ ok: true, phase: phase || 'all', count: steps.length, steps });
+});
+
+app.get('/api/checklist/:id', (req, res) => {
+  const row = checklist.classById(req.params.id);
+  if (!row) return res.status(404).json({ ok: false, error: 'CLASS_NOT_FOUND' });
+  const payloads = row.families.flatMap((family) => hunt.search({ family, limit: 60 }));
+  res.json({ ok: true, class: row, payloads });
+});
 
 app.get('/api/hunt', (req, res) => {
   res.json({
