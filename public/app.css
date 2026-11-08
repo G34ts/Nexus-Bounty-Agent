@@ -900,9 +900,15 @@ select.input { appearance: none; background-image: url("data:image/svg+xml;chars
 .counter { font-size: 11px; color: inherit; letter-spacing: 0.02em; white-space: nowrap; }
 .counter b { font-size: 12px; font-weight: 700; color: #ffffff; font-variant-numeric: tabular-nums; }
 
+/* One progress bar per surface. This is the top one; it carries the ember
+   treatment the (now removed) bottom pill used to have: warm gradient fill,
+   soft outer glow on the leading edge, no sweep animation once the value is
+   known. The track stays visible at 0% so an idle scan still reads as a bar
+   rather than a hairline. */
 .progress {
-  height: 3px;
-  background: rgba(244, 247, 255, 0.12);
+  height: 5px;
+  background: linear-gradient(180deg, rgba(255, 122, 0, 0.10), rgba(255, 122, 0, 0.04));
+  border-bottom: 1px solid rgba(255, 122, 0, 0.18);
   overflow: hidden;
 }
 .progress[hidden] { display: none; }
@@ -910,12 +916,14 @@ select.input { appearance: none; background-image: url("data:image/svg+xml;chars
   display: block;
   height: 100%;
   width: 40%;
-  background: linear-gradient(90deg, transparent, var(--pink), transparent);
+  background: var(--grad-accent);
+  box-shadow: 0 0 10px rgba(255, 122, 0, 0.55);
   animation: sweep 1.5s linear infinite;
 }
 .progress.determinate > span {
   animation: none;
-  background: var(--pink);
+  background: var(--grad-accent);
+  box-shadow: 0 0 12px rgba(255, 122, 0, 0.5);
   transition: width 500ms var(--ease);
 }
 
@@ -2854,31 +2862,12 @@ body.modal-open { overflow: hidden; }
 .rm-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .rm-actions .btn { text-decoration: none; }
 
-/* Stage progress bar: fixed under the terminal, never drifts with the log. */
-.stage-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 12px 10px;
-  padding: 7px 12px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 122, 0, 0.3);
-  background: linear-gradient(180deg, rgba(255, 122, 0, 0.12), rgba(9, 14, 28, 0.9));
-  font-family: var(--mono);
-  font-size: 11px;
-  color: #ffc48a;
-}
-.stage-bar[hidden] { display: none; }
-.stage-bar-dot {
-  width: 7px; height: 7px; border-radius: 50%;
-  background: var(--pink);
-  box-shadow: 0 0 0 0 rgba(255, 122, 0, 0.55);
-  animation: barpulse 1.6s ease-out infinite;
-}
+/* Ember pulse for the process bar's status dot. Kept as a shared keyframe: the
+   old `.stage-bar-dot` that first used it is gone, this one is still live. */
 @keyframes barpulse {
-  0% { box-shadow: 0 0 0 0 rgba(255, 122, 0, 0.5); }
-  70% { box-shadow: 0 0 0 7px rgba(255, 122, 0, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(255, 122, 0, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(43, 91, 255, 0.5); }
+  70% { box-shadow: 0 0 0 7px rgba(43, 91, 255, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(43, 91, 255, 0); }
 }
 
 /* payload family rows with an enable checkbox */

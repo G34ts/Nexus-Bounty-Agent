@@ -146,6 +146,10 @@ Optional environment:
 | `NEXUS_NUCLEI_EXCLUDE_TAGS` | `intrusive,dos` | comma-separated nuclei tags to skip; empty string disables |
 | `NEXUS_NUCLEI_INTERACTSH` | unset | `1` re-enables OAST callbacks (leaks target names to a third party) |
 | `NEXUS_NUCLEI_CONCURRENCY` | `50` | nuclei `-c`; the upstream default of 25 tops out near 76 req/s on a 300 ms target |
+| `NEXUS_USER_AGENT` | Chrome 131 UA | User-Agent sent to every stage. Overridden by an operator-supplied `User-Agent:` header |
+| `NEXUS_BURP_AUTOPUSH` | *(off)* | `1` pushes each finding into Burp as a Repeater tab |
+| `NEXUS_BURP_AUTOPUSH_MAX` | `25` | Cap on Repeater tabs opened per scan |
+| `NEXUS_BURP_AUTOPUSH_TIMEOUT_MS` | `8000` | Per-tab timeout; a slow Burp is skipped, never waited on |
 | `NEXUS_TICK_MS` | `8000` | how often a running stage reports elapsed time + result count |
 | `NEXUS_SKIP_TOOL_IDENTITY` | unset | `1` disables the `-version` probe (not recommended) |
 

@@ -4,6 +4,53 @@ All notable changes to NEXUS-BOUNTY. Versions follow SemVer; patch releases
 carry backwards-compatible feature additions or fixes that do not change an
 existing contract.
 
+## [0.7.2] — WAF-honest scanning and Burp hand-off
+
+A scan against a Cloudflare-fronted host reported "0 findings, clean run" while
+27% of its requests were being answered 403. The report was not wrong about the
+data it had; it was wrong about what the data meant — the scanner had announced
+itself in its User-Agent and been refused at the edge. This release fixes the
+announcement, fixes the progress indicator that vanished mid-run, and connects a
+finding to Burp so a candidate is one click from a human.
+
+### Added
+
+- **`lib/burp-mirror.js`** — per-scan hand-off of findings into Burp as Repeater
+  tabs through the existing MCP bridge. Off unless `NEXUS_BURP_AUTOPUSH=1`.
+  Fail-open by construction: a dead, slow or unconfigured Burp produces one
+  status line, never a failed scan. Capped at `NEXUS_BURP_AUTOPUSH_MAX` (25)
+  tabs so one template matching 400 vhosts cannot take Burp down.
+- **`tests/burp-mirror-test.js`** (9 assertions) — raw-request construction, port
+  and scheme derivation, CRLF header-injection refusal, the disabled path, the
+  capped path, and a real connection failure against a closed port.
+- **`NEXUS_USER_AGENT`** and **`NEXUS_BURP_AUTOPUSH*`** documented in the README.
+- `npm test` now runs **360 assertions across 18 suites** (was 349 / 17).
+
+### Fixed
+
+- **Every stage now sends a browser User-Agent.** nuclei's default UA
+  (`Nuclei - Open-source project …`) is blocked outright by Cloudflare bot
+  management. Measured on a real scan of a Cloudflare-fronted apex: 8,278 of
+  30,603 requests rejected (27%), 0 findings. The same URLs with a browser UA
+  answered 200. After the fix, a repeat scan of the same host: **249 of 24,558
+  rejected (1%)**, 0 challenge pages, and the diagnosis reads "clean run" for the
+  first time. An operator-supplied `User-Agent:` header still wins.
+- **The top progress bar no longer disappears mid-scan.** `setScanState()` used
+  to hide `#scan-progress` on any label other than `running`, so a single
+  `done` stage-state blanked the only progress indicator the operator had, and
+  `setStageProgress()` wrote its percentage into a card-head label instead of the
+  bar. Both now target the bar, which is the one indicator per surface.
+- **Dead CSS removed.** `.stage-bar`, `.stage-bar-dot` and `@keyframes barpulse`
+  were left behind when the duplicate bottom bar was deleted in 0.7.1.
+
+### Compatibility
+
+- No route removed, no response shape changed. The Burp hand-off adds one `log`
+  frame with `stage: 'burp'` and one `scan.burp_handoff` audit row, both only
+  when the feature is enabled and something happened.
+- The User-Agent default changes the argv of every stage; `smoke` asserts it is
+  present exactly once per stage and that header redaction still masks the value.
+
 ## [0.7.1] — Finding lifecycle
 
 A scan could tell you what was broken during that run. It could not tell you

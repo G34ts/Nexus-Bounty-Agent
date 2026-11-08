@@ -474,6 +474,20 @@ function watchScan(timeoutMs = 45000) {
     assert('header values masked in the command echo', cmdFor('httpx').includes('-H Authorization: [REDACTED]'), cmdFor('httpx'));
     assert('header secrets never reach the stream', !joined.includes('uniq-secret-token-9f3a'));
 
+    /* The 403 fix: without a browser UA, Cloudflare blocks nuclei outright and the
+       run reports "no findings" on a host that refused to be scanned. */
+    /* The value is masked by the same header redactor as Authorization, so the
+       assertion is on presence: the header must be on the argv of every stage. */
+    const uaCount = (cmd) => (cmd.match(/-H User-Agent: /g) || []).length;
+    assert('a browser User-Agent reaches every stage',
+      uaCount(cmdFor('httpx')) === 1
+      && uaCount(cmdFor('katana')) === 1
+      && uaCount(nucleiCmd) === 1,
+      cmdFor('httpx'));
+    assert('the User-Agent is injected exactly once per stage',
+      uaCount(cmdFor('httpx')) === 1 && uaCount(nucleiCmd) === 1,
+      `${uaCount(cmdFor('httpx'))} in httpx, ${uaCount(nucleiCmd)} in nuclei`);
+
     const ticks = frames.filter((f) => f.type === 'log' && /working · \d+s elapsed/.test(String(f.data)));
     assert('progress ticks emitted while a stage runs', ticks.length > 0, `${ticks.length} tick(s)`);
 

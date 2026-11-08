@@ -37,6 +37,7 @@ const lifecycleModule = require('./lib/lifecycle');
 
 const { familiesForTags } = require('./lib/families');
 const burpBridge = require('./lib/burp');
+const { BurpMirror } = require('./lib/burp-mirror');
 const rag = require('./lib/rag');
 const cveFeed = require('./lib/cve');
 
@@ -69,6 +70,14 @@ const NUCLEI_INTERACTSH = process.env.NEXUS_NUCLEI_INTERACTSH === '1';
    of 3,393 templates needs 30 minutes and dies on the 20-minute budget. 50 gets
    ~135 rps at the same latency and keeps the rate limit reachable. */
 const NUCLEI_CONCURRENCY = Number(process.env.NEXUS_NUCLEI_CONCURRENCY || 50);
+/* Cloudflare (and most WAFs) block nuclei's default UA on sight. Measured on a
+   real scan: `Nuclei - Open-source project` -> 403 on every request, a browser
+   UA -> 200 on the same URL. That turned into 8278 "errors" out of 30603
+   requests and a zero-finding report that read like a clean target.
+   A browser-shaped UA is now sent to every stage; an operator-supplied
+   User-Agent header still wins, because it is checked for below. */
+const DEFAULT_USER_AGENT = process.env.NEXUS_USER_AGENT
+  || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 /* How often a running stage reports progress (artifact line count + elapsed). */
 const TICK_MS = Number(process.env.NEXUS_TICK_MS || 8000);
 const RATE_LIMIT_PER_MIN = Number(process.env.NEXUS_RATE_LIMIT || 120);
@@ -1875,12 +1884,20 @@ function normaliseScanOptions(raw) {
       continue;
     }
     options.headers.push(line);
-  }
+      }
 
-  const severities = String(body.severity ?? DEFAULT_SCAN_OPTIONS.severity)
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
+      /* One User-Agent for every stage unless the operator set one. Without this,
+         nuclei announces itself and a WAF answers 403 to all of its traffic while
+         httpx and katana keep working - the scan then reports "no findings" on a
+         host that simply refused to be scanned. */
+      if (!options.headers.some((header) => /^user-agent\s*:/i.test(header))) {
+        options.headers.push(`User-Agent: ${DEFAULT_USER_AGENT}`);
+      }
+
+      const severities = String(body.severity ?? DEFAULT_SCAN_OPTIONS.severity)
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
   const allowedSeverities = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
   if (!severities.length || severities.some((s) => !allowedSeverities.includes(s))) {
     errors.push(`severity: choose from ${allowedSeverities.join(', ')}`);
@@ -2835,9 +2852,21 @@ async function runPipeline(scan, target) {
         matcher: rec['matcher-name'] || '',
       });
       inserted += 1;
-      scan.counts.findings = inserted;
+            scan.counts.findings = inserted;
 
-      broadcast(scan.id, {
+            /* Queue the same finding into Burp as a Repeater tab. Fire-and-forget: the
+               mirror owns its own timeout, its own queue and its own failures, so a
+               slow or absent Burp can never delay the scanner. */
+            try {
+              scan.burp?.push({
+                severity,
+                title: String(info.name || templateId),
+                endpoint,
+                template_id: templateId,
+              });
+            } catch (_) { /* the hand-off must never break the scan */ }
+
+            broadcast(scan.id, {
               type: 'finding',
               scanId: scan.id,
               data: {
@@ -2934,8 +2963,20 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
     families: familiesForTags(options.includeTags),
     timeoutMs: options.timeoutMinutes * 60_000,
     diagnoses: [],
-    counts: { subdomains: 0, hosts: 0, urls: 0, endpoints: 0, findings: 0 },
-  };
+        counts: { subdomains: 0, hosts: 0, urls: 0, endpoints: 0, findings: 0 },
+        /* Findings found during this run are handed to Burp as Repeater tabs, one
+           queued per finding, drained off the stage's critical path. Off unless the
+           operator opted in (NEXUS_BURP_AUTOPUSH=1). */
+        burp: new BurpMirror({
+          onStatus: (kind, text) => broadcast(scanId, {
+            type: kind === 'warn' ? 'warn' : 'log',
+            scanId,
+            stage: 'burp',
+            data: text,
+            ts: new Date().toISOString(),
+          }),
+        }),
+      };
   activeScans.set(scanId, scan);
 
   broadcast(scanId, {
@@ -3010,12 +3051,31 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
         }
       }
 
-      broadcast(scanId, {
-        type: 'scan-end',
-        scanId,
-        data: { status: finalStatus, durationMs: Date.now() - scan.startedAt },
-        ts: new Date().toISOString(),
-      });
+      /* Drain the Burp hand-off queue before the scan is declared finished, so the
+               tally is complete and no tab is opened after the run has ended. Bounded by
+               finish() itself and swallowed: a closed Burp is not a failed scan. */
+            let burpHandoff = null;
+            try {
+              burpHandoff = await scan.burp?.finish();
+            } catch (_) { /* accounted for inside the mirror */ }
+            if (burpHandoff?.enabled && (burpHandoff.opened || burpHandoff.failed)) {
+              broadcast(scanId, {
+                type: 'log',
+                scanId,
+                stage: 'burp',
+                raw: false,
+                data: `[nexus] burp hand-off · ${burpHandoff.opened} Repeater tab(s) opened · ${burpHandoff.failed} failed · ${burpHandoff.skipped} skipped${burpHandoff.capped ? ' · capped' : ''}`,
+                ts: new Date().toISOString(),
+              });
+              store.audit('scan.burp_handoff', { scanId, ...burpHandoff });
+            }
+
+            broadcast(scanId, {
+              type: 'scan-end',
+              scanId,
+              data: { status: finalStatus, durationMs: Date.now() - scan.startedAt },
+              ts: new Date().toISOString(),
+            });
       store.audit('scan.finish', { scanId, status: finalStatus });
       setTimeout(() => activeScans.delete(scanId), 60_000).unref?.();
     }

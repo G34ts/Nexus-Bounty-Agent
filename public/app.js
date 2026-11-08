@@ -193,26 +193,21 @@
   }
 
   /**
-   * Stage progress lives in its own bar under the terminal. As a log line it
-   * always drifted (new output pushed it up), and as a sticky child it pinned to
-   * the top when the list was not scrolled. A dedicated element cannot drift.
-   */
-  function writeProgressLine(text, stage) {
-    const bar = $('stage-bar');
-    const label = $('stage-bar-text');
-    if (!bar || !label) return;
-    bar.hidden = false;
-    bar.dataset.stage = stage || '';
-    label.textContent = String(text);
-  }
-
-  function hideProgressBar() {
-    const bar = $('stage-bar');
-    if (bar) {
-      bar.hidden = true;
-      if ($('stage-bar-text')) $('stage-bar-text').textContent = '';
+     * Stage progress used to be duplicated: a 3px bar under the card head and a
+     * second ember pill at the bottom of the terminal. The bottom one is gone -
+     * the top bar now carries its look (ember fill, soft track) and the live
+     * percentage is written into the NUCLEI chip in the stage strip, so there is
+     * exactly one progress indicator per surface.
+     */
+    function writeProgressLine(text, stage) {
+      /* No-op kept for call sites: the strip chip and the top bar already show
+         this. The text still reaches the Activity log through setProcess(). */
+      void text; void stage;
     }
-  }
+
+    function hideProgressBar() {
+      /* Nothing to hide any more; the top bar hides itself at 0%. */
+    }
 
   /* ------------------------------------------------------------- stage state */
   function resetStages() {
@@ -655,26 +650,37 @@
     badge.textContent = String(text);
   }
 
-  function setScanState(label, tone) {
-    const badge = $('scan-state');
-    if (!badge) return;
-    badge.textContent = label;
-    badge.className = 'badge' + (tone === 'ok' ? '' : ' neutral') + (label === 'running' ? ' running' : '');
-    if (label !== 'running') {
-      const bar = $('scan-progress');
-      if (bar) bar.hidden = true;
-      const note = $('stage-note');
-      if (note) { note.hidden = true; note.textContent = ''; }
+  /* The top bar is owned by updateOverallProgress(); a status badge change must
+       never hide it, or one 'done' stage-state mid-pipeline blanks the only
+       progress indicator the operator has. */
+    function setScanState(label, tone) {
+      const badge = $('scan-state');
+      if (!badge) return;
+      badge.textContent = label;
+      badge.className = 'badge' + (tone === 'ok' ? '' : ' neutral') + (label === 'running' ? ' running' : '');
     }
-  }
 
-  function setStageProgress(progress) {
-    const note = $('stage-note');
-    if (!note) return;
-    if (!progress) { note.hidden = true; note.textContent = ''; return; }
-    note.hidden = false;
-    note.textContent = `${progress.stage} ${Math.round(progress.percent)}%`;
-  }
+    /* Written into the top bar's fill, not into the card-head note: the note is a
+       label, the bar is the progress. */
+    function setStageProgress(progress) {
+      const note = $('stage-note');
+      const bar = $('scan-progress');
+      const fill = $('scan-progress-fill');
+      if (!progress || progress.percent == null) {
+        if (note) { note.hidden = true; note.textContent = ''; }
+        return;
+      }
+      const pct = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+      if (note) {
+        note.hidden = false;
+        note.textContent = `${progress.stage} ${Math.round(pct)}%`;
+      }
+      if (bar && fill) {
+        bar.hidden = false;
+        bar.classList.add('determinate');
+        fill.style.width = `${Math.max(2, pct)}%`;
+      }
+    }
 
   /* ---------------------------------------------------------------- assets */
   function addAsset(asset) {
