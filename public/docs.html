@@ -50,8 +50,9 @@
 
     <div class="side-card">
       <p class="side-card-title">Reference</p>
-      <div class="status-row"><i class="dot ok"></i><span>v0.5.0</span></div>
-      <div class="status-row"><i class="dot"></i><span>17 payload families · 11 rule packs · 16 WAF gaps</span></div>
+      <div class="status-row"><i class="dot ok"></i><span>v0.7.1</span></div>
+      <div class="status-row"><i class="dot"></i><span>19 payload families · 12 rule packs · 16 WAF gaps</span></div>
+      <div class="status-row"><i class="dot"></i><span>Finding lifecycle · fingerprint + retest diff</span></div>
       <p class="side-note">Loopback console · 127.0.0.1</p>
     </div>
   </aside>
@@ -99,6 +100,7 @@
       <a href="#recall">Recall (RAG)</a>
       <a href="#advanced">Advanced options</a>
       <a href="#targets">Targets &amp; findings</a>
+      <a href="#lifecycle">Finding lifecycle</a>
       <a href="#progress">Progress &amp; diagnostics</a>
       <a href="#data">Where data lands</a>
       <a href="#safety">Safety model</a>
@@ -744,6 +746,167 @@ curl -s http://localhost:3000/api/findings/42 | jq '{severity: .finding.severity
         real percentage from <code>-stats-json</code>. The console shows a five-segment
         strip under the terminal tabs; the Agent page shows the same data as full rows with
         counts and durations.
+      </p>
+    </section>
+
+    <section id="lifecycle" aria-labelledby="lifecycle-title">
+      <h2 id="lifecycle-title">Finding lifecycle</h2>
+      <p>
+        A scan answers "what is broken right now". It cannot answer the two questions that
+        actually drive an engagement: <b>is this the same bug I already reported?</b> and
+        <b>did the fix land?</b> Before this feature, scanning the same target twice wrote
+        two identical rows, so the finding count grew every run and a fixed bug looked
+        exactly like an unfixed one.
+      </p>
+      <p>
+        Every finding now carries a <b>fingerprint</b>: a 16-hex SHA-256 over the template
+        id, the matcher name and a normalised endpoint. The fingerprint is the finding's
+        identity across scans; the row id is only its identity within one run.
+      </p>
+
+      <h3>What the fingerprint ignores</h3>
+      <p>
+        Normalisation is deliberately aggressive, because a fingerprint that changes when
+        the response changes is not a fingerprint. These all collapse to one identity:
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead>
+            <tr>
+              <th scope="col">Variant</th>
+              <th scope="col">Normalised to</th>
+              <th scope="col">Why</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>https://api.example.com/x/</code></td>
+              <td rowspan="3"><code>api.example.com/x</code></td>
+              <td>Scheme is dropped: http → https is the same surface.</td>
+            </tr>
+            <tr>
+              <td><code>http://API.example.com:80/x</code></td>
+              <td>Default port and host case are noise.</td>
+            </tr>
+            <tr>
+              <td><code>https://api.example.com/x?_t=1712345678</code></td>
+              <td>Cache-busters and CSRF nonces are dropped.</td>
+            </tr>
+            <tr>
+              <td><code>?b=2&amp;a=1</code> vs <code>?a=1&amp;b=2</code></td>
+              <td><code>?a=1&amp;b=2</code></td>
+              <td>Parameter order is not identity.</td>
+            </tr>
+            <tr>
+              <td><code>?id=1</code> vs <code>?id=2</code></td>
+              <td>kept distinct</td>
+              <td><code>id</code> is not volatile — different object, different finding.</td>
+            </tr>
+            <tr>
+              <td><code>:8443</code> vs no port</td>
+              <td>kept distinct</td>
+              <td>A non-default port is a different service.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        The template id and matcher name are part of the key, so two templates on one URL
+        are two findings, and one template with several matchers reports each matcher
+        separately. Nothing volatile — timestamps, extracted values, response bodies — is
+        ever part of the key.
+      </p>
+
+      <h3>The four states</h3>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead>
+            <tr>
+              <th scope="col">State</th>
+              <th scope="col">Means</th>
+              <th scope="col">Set by</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>new</code></td>
+              <td>First time this fingerprint is seen for the target.</td>
+              <td>insert</td>
+            </tr>
+            <tr>
+              <td><code>recurring</code></td>
+              <td>Seen again in a later scan; still open, nothing changed.</td>
+              <td>insert</td>
+            </tr>
+            <tr>
+              <td><code>resolved</code></td>
+              <td>Absent from the most recent completed scan.</td>
+              <td>reconcile</td>
+            </tr>
+            <tr>
+              <td><code>regressed</code></td>
+              <td>Was resolved, then came back. Not the same event as "never left".</td>
+              <td>insert</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Only the reconcile pass may write <code>resolved</code>, and it runs once at the end
+        of a <code>completed</code> or <code>killed</code> scan. A failed run proves nothing
+        about what is still there, so it never resolves anything. A superseded sighting is
+        marked <code>recurring</code>, never <code>resolved</code> — otherwise "resolved"
+        would mean "we re-reported it", which is the opposite of useful.
+      </p>
+
+      <h3>Counting</h3>
+      <p>
+        Two numbers, and they answer different questions. <b>Sightings</b> counts rows: a
+        bug seen in five scans is five rows. <b>Distinct</b> counts fingerprints: the same
+        bug is one. Reports use distinct; the raw sighting count stays available for anyone
+        who wants the history.
+      </p>
+
+      <h3>HTTP surface</h3>
+      <pre class="cmd"><span class="c"># what changed in this scan vs the previous run on the same target</span>
+curl -s http://localhost:3000/api/scans/scan_abc123/diff | jq '.counts'
+<span class="c"># { "added": 2, "persistent": 11, "regressed": 1, "resolved": 4, "current": 14, "previous": 15 }</span>
+
+<span class="c"># compare two specific runs (e.g. before and after a fix)</span>
+curl -s 'http://localhost:3000/api/scans/scan_after/diff?against=scan_before' | jq '.resolved[].endpoint'
+
+<span class="c"># distinct vs raw counts for one target</span>
+curl -s 'http://localhost:3000/api/lifecycle/summary?targetId=1' | jq '{distinct, sightings}'
+
+<span class="c"># every finding in one state</span>
+curl -s 'http://localhost:3000/api/lifecycle/findings?state=regressed' | jq '.findings[].endpoint'
+
+<span class="c"># the full sighting history of one finding</span>
+curl -s http://localhost:3000/api/findings/42/history | jq '.sightings[] | {scan_id, lifecycle, seen_count}'
+
+<span class="c"># operator override: close a finding the scanner will not stop reporting</span>
+curl -s -X POST http://localhost:3000/api/findings/42/resolve | jq '.finding.lifecycle'</pre>
+
+      <p>
+        The scan report (<code>GET /api/scans/:id/report</code>) now carries both
+        <code>lifecycle</code> counts and the <code>diff</code> block, so a PDF or PPTX
+        export can state "2 new, 1 regressed, 4 resolved" without a second request. The
+        reconcile result is also written to the audit log as <code>scan.lifecycle</code>.
+      </p>
+
+      <h3>Existing databases</h3>
+      <p>
+        The columns are added in place on boot and every pre-existing row is backfilled with
+        a fingerprint computed from what is already stored. Without the backfill the first
+        rescan would treat every historical finding as brand new. The backfill runs once:
+        after it, every insert carries a fingerprint and the query matches nothing.
+      </p>
+      <p>
+        Covered by <code>tests/lifecycle-test.js</code> (27 assertions on the state machine
+        and normalisation) and <code>tests/lifecycle-api-test.js</code> (37 assertions
+        driving two real scans over HTTP, including a check that
+        <code>/api/findings/:id/history</code> is not shadowed by
+        <code>/api/findings/:id</code>).
       </p>
     </section>
 

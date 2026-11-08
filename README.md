@@ -15,6 +15,7 @@ NexusBountyAgent/
 ├─ lib/
 │  ├─ hunt.js             payload forge (19 families) + rule packs (12 intents)
 │  ├─ waf.js              F5/Imperva coverage model: 16 evidence-backed gaps
+│  ├─ lifecycle.js        finding fingerprint, dedupe and retest diff
 │  └─ endpoints.js        scanner endpoint -> hostname (network templates)
 ├─ tools/
 │  └─ build-waf-profile.py   exports -> config/waf-profile.json
@@ -699,6 +700,70 @@ the cookie jar + User-Agent to httpx, katana and nuclei.
   are refused.
 
 Requirements: `npm install playwright && npx playwright install chromium`.
+
+### Finding lifecycle (fingerprint, dedupe, retest diff)
+
+A scan answers "what is broken right now". It cannot answer the two questions
+that actually drive an engagement: **is this the same bug I already reported?**
+and **did the fix land?** Before this feature every rescan wrote a fresh set of
+rows, so the finding count grew every run and a fixed bug was indistinguishable
+from an open one.
+
+Every finding now carries a **fingerprint** — a 16-hex SHA-256 over the template
+id, the matcher name and a normalised endpoint. The row id identifies a sighting;
+the fingerprint identifies the bug.
+
+Normalisation is deliberately aggressive, because a fingerprint that changes when
+the response changes is not a fingerprint:
+
+| Variant | Normalised to | Why |
+|---|---|---|
+| `https://api.example.com/x/` · `http://API.example.com:80/x` | `api.example.com/x` | scheme, default port, host case, trailing slash are noise |
+| `?b=2&a=1` vs `?a=1&b=2` | `?a=1&b=2` | parameter order is not identity |
+| `?_t=1712345678`, `?_csrf=…` | dropped | cache-busters and nonces are volatile |
+| `?id=1` vs `?id=2` | kept distinct | `id` selects a different object |
+| `:8443` vs no port | kept distinct | non-default port is a different service |
+
+Template id and matcher are part of the key, so two templates on one URL are two
+findings and one template with several matchers reports each matcher.
+
+Four states, derived — never hand-edited except by the explicit resolve route:
+
+| State | Means | Written by |
+|---|---|---|
+| `new` | first sighting of this fingerprint for the target | insert |
+| `recurring` | seen again in a later scan, still open | insert |
+| `resolved` | absent from the most recent completed/killed scan | reconcile |
+| `regressed` | was resolved, then came back | insert |
+
+Only the reconcile pass may write `resolved`, and it runs once in the scan's
+`finally` block for `completed` / `killed` runs. A failed run proves nothing, so
+it resolves nothing. Two counts are kept because they answer different questions:
+**sightings** (rows — one bug in five scans is five rows) and **distinct**
+(fingerprints — one bug).
+
+```
+GET  /api/scans/:id/diff                    # vs previous run on the same target
+GET  /api/scans/:id/diff?against=<scanId>   # vs a specific baseline (retest after a fix)
+GET  /api/lifecycle/summary?targetId=1      # distinct vs sightings
+GET  /api/lifecycle/findings?state=regressed
+GET  /api/findings/:id/history              # every sighting of one fingerprint
+POST /api/findings/:id/resolve              # operator override
+```
+
+`GET /api/scans/:id/report` now carries `lifecycle` counts and the `diff` block,
+so an export can state "2 new, 1 regressed, 4 resolved" without a second request.
+Every reconcile is written to the audit log as `scan.lifecycle`.
+
+Existing databases are migrated in place on boot and every pre-existing row is
+backfilled with a fingerprint from what is already stored — without that, the
+first rescan would label all history as brand new.
+
+Covered by `tests/lifecycle-test.js` (27 assertions: normalisation, identity,
+state machine, target scoping) and `tests/lifecycle-api-test.js` (37 assertions:
+two real scans over HTTP, diff routes, and a guard that
+`/api/findings/:id/history` is not shadowed by `/api/findings/:id`). Both run as
+part of `npm test`.
 
 ### Scan report and agent loop
 

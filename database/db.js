@@ -15,6 +15,11 @@
 const path = require('node:path');
 const fs = require('node:fs');
 
+/* Finding identity lives in lib/lifecycle so the store, the API and the tests
+   all agree on what "the same finding" means. Required here (not injected)
+   because addFinding cannot insert a row without a fingerprint. */
+const lifecycle = require('../lib/lifecycle');
+
 const DB_PATH = process.env.NEXUS_DB_PATH
   ? path.resolve(process.env.NEXUS_DB_PATH)
   : path.join(__dirname, 'nexus.db');
@@ -174,8 +179,52 @@ try {
   if (!columns.includes('template_id')) db.exec('ALTER TABLE findings ADD COLUMN template_id TEXT');
   if (!columns.includes('tags')) db.exec('ALTER TABLE findings ADD COLUMN tags TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id)');
+
+  /* Lifecycle columns. `fingerprint` is the stable identity that survives a
+     rescan; without it every run re-inserts last run's bugs and the operator
+     cannot tell a new finding from a re-report. `lifecycle` holds the derived
+     state, `seen_count` how many scans have now shown it, and the two scan ids
+     bracket its history. All nullable so pre-existing rows stay readable; the
+     backfill below gives them a fingerprint from what is already stored. */
+  if (!columns.includes('fingerprint')) db.exec('ALTER TABLE findings ADD COLUMN fingerprint TEXT');
+  if (!columns.includes('lifecycle')) db.exec("ALTER TABLE findings ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'new'");
+  if (!columns.includes('first_seen_scan')) db.exec('ALTER TABLE findings ADD COLUMN first_seen_scan TEXT');
+  if (!columns.includes('last_seen_scan')) db.exec('ALTER TABLE findings ADD COLUMN last_seen_scan TEXT');
+  if (!columns.includes('seen_count')) db.exec('ALTER TABLE findings ADD COLUMN seen_count INTEGER NOT NULL DEFAULT 1');
+  if (!columns.includes('resolved_at')) db.exec('ALTER TABLE findings ADD COLUMN resolved_at DATETIME');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_findings_fingerprint ON findings(target_id, fingerprint)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_findings_lifecycle ON findings(lifecycle)');
 } catch (err) {
   console.warn(`[db] could not add findings scan attribution: ${err.message}`);
+}
+
+/* Backfill: rows written before fingerprinting existed still need an identity,
+   otherwise the first rescan sees them as "not previously known" and reports
+   every historical finding as brand new. Runs once - after this, every insert
+   carries a fingerprint, so the query matches nothing. */
+try {
+  const legacy = db
+    .prepare("SELECT id, endpoint, template_id, raw_proof, scan_id FROM findings WHERE fingerprint IS NULL OR fingerprint = ''")
+    .all();
+  if (legacy.length) {
+    const update = db.prepare(
+      'UPDATE findings SET fingerprint = ?, first_seen_scan = COALESCE(first_seen_scan, scan_id), last_seen_scan = COALESCE(last_seen_scan, scan_id) WHERE id = ?'
+    );
+    const backfill = db.transaction((rows) => {
+      for (const row of rows) {
+        const fp = lifecycle.fingerprint({
+          templateId: row.template_id,
+          endpoint: row.endpoint,
+          matcher: lifecycle.matcherFromProof(row.raw_proof),
+        });
+        update.run(fp, row.id);
+      }
+    });
+    backfill(legacy);
+    console.log(`[db] backfilled ${legacy.length} finding fingerprint(s)`);
+  }
+} catch (err) {
+  console.warn(`[db] could not backfill finding fingerprints: ${err.message}`);
 }
 
 /* The agent loop keeps its own record: each iteration is a decision, not just
@@ -222,10 +271,97 @@ const q = {
   listTargets: db.prepare(`SELECT * FROM targets ORDER BY created_at DESC, id DESC`),
 
   insertFinding: db.prepare(
-    `INSERT INTO findings (target_id, scan_id, severity, title, endpoint, verified, raw_proof, template_id, tags)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
-  ),
-  getFinding: db.prepare(`SELECT * FROM findings WHERE id = ?`),
+      `INSERT INTO findings (target_id, scan_id, severity, title, endpoint, verified, raw_proof, template_id, tags,
+                             fingerprint, lifecycle, first_seen_scan, last_seen_scan, seen_count)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
+    ),
+    getFinding: db.prepare(`SELECT * FROM findings WHERE id = ?`),
+    /* Lifecycle lookups. `findFingerprint` deliberately ignores the current scan:
+       the row we want is the previous sighting, which by definition carries a
+       different scan_id. Ordering by id DESC makes "most recent sighting" the
+       first row, so the state machine only has to look at one. */
+    findFingerprint: db.prepare(
+      `SELECT * FROM findings
+        WHERE target_id = ? AND fingerprint = ? AND (? IS NULL OR scan_id IS NOT ?)
+        ORDER BY id DESC LIMIT 1`
+    ),
+    latestScanForTarget: db.prepare(
+      `SELECT id, started_at, finished_at, status FROM scans
+        WHERE target_id = ? AND status IN ('completed', 'killed')
+        ORDER BY started_at DESC, rowid DESC LIMIT 1`
+    ),
+    previousScanForTarget: db.prepare(
+      `SELECT id, started_at, finished_at, status FROM scans
+        WHERE target_id = ? AND status IN ('completed', 'killed') AND id != ?
+        ORDER BY started_at DESC, rowid DESC LIMIT 1`
+    ),
+    findingsForScanFp: db.prepare(
+      `SELECT * FROM findings WHERE scan_id = ? AND fingerprint IS NOT NULL AND fingerprint != '' ORDER BY id`
+    ),
+    markFindingLifecycle: db.prepare(
+        `UPDATE findings SET lifecycle = ?, last_seen_scan = ?, seen_count = seen_count + 1, resolved_at = NULL
+          WHERE id = ?`
+      ),
+      /* A superseded sighting is still open: it reappeared, so the operator reads
+         "recurring", not "resolved". Only the reconcile pass below may resolve. */
+      markFindingSuperseded: db.prepare(
+        `UPDATE findings SET lifecycle = 'recurring', seen_count = seen_count + 1 WHERE id = ?`
+      ),
+      markFindingResolved: db.prepare(
+        `UPDATE findings SET lifecycle = 'resolved', resolved_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND lifecycle != 'resolved'`
+      ),
+      /* Reconcile: every still-open finding of this target whose fingerprint did not
+         appear in the scan that just finished. `fingerprint NOT IN (...)` is avoided
+         because an empty set is a syntax error and a huge set is a slow query; the
+         join form covers both. */
+      openFindingsNotInScan: db.prepare(
+        `SELECT f.id, f.fingerprint FROM findings f
+          WHERE f.target_id = ?
+            AND f.lifecycle != 'resolved'
+            AND f.fingerprint IS NOT NULL AND f.fingerprint != ''
+            AND NOT EXISTS (
+              SELECT 1 FROM findings g
+               WHERE g.scan_id = ? AND g.fingerprint = f.fingerprint
+            )`
+      ),
+      /* Distinct-finding counts: one row per fingerprint (the newest), so a bug
+         reported in five scans counts once. */
+      distinctLifecycleCounts: db.prepare(
+        `SELECT lifecycle, COUNT(*) AS n FROM (
+           SELECT f.lifecycle
+             FROM findings f
+             JOIN (SELECT fingerprint, MAX(id) AS max_id FROM findings
+                    WHERE target_id = ? AND fingerprint IS NOT NULL AND fingerprint != ''
+                    GROUP BY fingerprint) latest
+               ON latest.max_id = f.id
+         ) GROUP BY lifecycle`
+      ),
+      lifecycleCounts: db.prepare(
+        `SELECT lifecycle, COUNT(*) AS n FROM findings GROUP BY lifecycle`
+      ),
+    lifecycleCountsForTarget: db.prepare(
+      `SELECT lifecycle, COUNT(*) AS n FROM findings WHERE target_id = ? GROUP BY lifecycle`
+    ),
+    lifecycleCountsForScan: db.prepare(
+      `SELECT lifecycle, COUNT(*) AS n FROM findings WHERE scan_id = ? GROUP BY lifecycle`
+    ),
+    findingsByLifecycle: db.prepare(
+      `SELECT f.*, t.apex_domain FROM findings f
+         JOIN targets t ON t.id = f.target_id
+        WHERE f.lifecycle = ?
+        ORDER BY CASE f.severity
+                   WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Med' THEN 2 ELSE 3 END,
+                 f.id DESC
+        LIMIT ?`
+    ),
+    historyForFingerprint: db.prepare(
+      `SELECT id, scan_id, severity, title, endpoint, lifecycle, first_seen_scan, last_seen_scan,
+              seen_count, resolved_at, created_at
+         FROM findings
+        WHERE target_id = ? AND fingerprint = ?
+        ORDER BY id ASC`
+    ),
   findingsByScan: db.prepare(
     `SELECT * FROM findings WHERE scan_id = ? ORDER BY
        CASE severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Med' THEN 2 ELSE 3 END,
@@ -346,19 +482,128 @@ const api = {
     rawProof = '',
     templateId = null,
     tags = null,
+    fingerprint = null,
+    matcher = '',
   }) {
+    /* The fingerprint is computed here when the caller did not supply one, so a
+       direct POST /api/findings is fingerprinted exactly like a scanner hit.
+       Without this the manual path would be invisible to de-duplication. */
+    const fp = fingerprint
+      ? String(fingerprint)
+      : lifecycle.fingerprint({ templateId, endpoint, matcher: matcher || lifecycle.matcherFromProof(rawProof) });
+
+    const sameScan = scanId ? String(scanId) : null;
+    /* In-scan de-duplication: the parser already collapses template+endpoint
+       within one run, but a second sighting of the same fingerprint in the same
+       scan (two matchers, two paths that normalise alike) must not create a
+       second row. Returning the existing row keeps counts honest. */
+    const inScan = sameScan
+      ? q.findFingerprint.get(Number(targetId), fp, null, null)
+      : null;
+    if (inScan && inScan.scan_id === sameScan) return inScan;
+
+    const prior = q.findFingerprint.get(Number(targetId), fp, sameScan, sameScan);
+    const seenBefore = Boolean(prior);
+    const wasResolved = seenBefore && prior.lifecycle === 'resolved';
+    const state = lifecycle.lifecycleState({ seenBefore, wasResolved, present: true });
+
     const row = q.insertFinding.get(
       Number(targetId),
-      scanId ? String(scanId) : null,
+      sameScan,
       severity,
       String(title).slice(0, 500),
       String(endpoint).slice(0, 2048),
       verified ? 1 : 0,
       rawProof ? String(rawProof).slice(0, 65536) : null,
       templateId ? String(templateId).slice(0, 200) : null,
-      tags ? String(tags).slice(0, 1000) : null
+      tags ? String(tags).slice(0, 1000) : null,
+      fp,
+      state,
+      prior?.first_seen_scan || sameScan,
+      sameScan || prior?.last_seen_scan || null,
+      seenBefore ? (prior.seen_count || 1) + 1 : 1
     );
+
+    /* The previous sighting is superseded, not resolved: the bug is still there,
+       we just have a newer row for it. Resolving it here would make "resolved"
+       mean "we re-reported it", which is the opposite of useful. */
+    if (seenBefore && prior.lifecycle !== 'recurring') q.markFindingSuperseded.run(prior.id);
+
     return api.getFinding(row.id);
+  },
+
+  /**
+   * Close the books on a finished scan.
+   *
+   * Anything still open for this target whose fingerprint did not show up in
+   * `scanId` is resolved. This is the only place that may write `resolved`, so
+   * the state always means "absent from the most recent look" and a later
+   * reappearance is detectable as `regressed`.
+   */
+  reconcileScan(targetId, scanId) {
+    const rows = q.openFindingsNotInScan.all(Number(targetId), String(scanId));
+    if (!rows.length) return { resolved: 0 };
+    const tx = db.transaction((list) => {
+      for (const row of list) q.markFindingResolved.run(row.id);
+    });
+    tx(rows);
+    return { resolved: rows.length };
+  },
+
+  /**
+   * Open findings counted once per fingerprint. This is the number an operator
+   * reports: a bug seen in five scans is one bug, not five.
+   */
+  openLifecycleCounts(targetId) {
+    const out = { new: 0, recurring: 0, regressed: 0, resolved: 0 };
+    for (const row of q.distinctLifecycleCounts.all(Number(targetId))) {
+      if (row.lifecycle in out) out[row.lifecycle] = row.n;
+    }
+    return out;
+  },
+
+  /** Previous sighting of the same fingerprint, ignoring the given scan. */
+  previousSighting(targetId, fp, scanId = null) {
+    const sameScan = scanId ? String(scanId) : null;
+    return q.findFingerprint.get(Number(targetId), String(fp), sameScan, sameScan) || null;
+  },
+
+  latestScan(targetId) {
+    return q.latestScanForTarget.get(Number(targetId)) || null;
+  },
+
+  previousScan(targetId, scanId) {
+    return q.previousScanForTarget.get(Number(targetId), String(scanId)) || null;
+  },
+
+  findingsWithFingerprint(scanId) {
+    return q.findingsForScanFp.all(String(scanId));
+  },
+
+  resolveFinding(id) {
+    q.markFindingResolved.run(Number(id));
+    return api.getFinding(id);
+  },
+
+  lifecycleCounts(targetId = null, scanId = null) {
+    const out = { new: 0, recurring: 0, regressed: 0, resolved: 0 };
+    const rows = scanId
+      ? q.lifecycleCountsForScan.all(String(scanId))
+      : targetId
+        ? q.lifecycleCountsForTarget.all(Number(targetId))
+        : q.lifecycleCounts.all();
+    for (const row of rows) {
+      if (row.lifecycle in out) out[row.lifecycle] = row.n;
+    }
+    return out;
+  },
+
+  findingsByLifecycle(state, limit = 500) {
+    return q.findingsByLifecycle.all(String(state), Number(limit));
+  },
+
+  historyFor(targetId, fp) {
+    return q.historyForFingerprint.all(Number(targetId), String(fp));
   },
 
   findingsForScan(scanId) {

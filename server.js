@@ -33,6 +33,7 @@ const waf = require('./lib/waf');
 const browserSession = require('./lib/browser-session');
 const reportExport = require('./lib/report-export');
 const { endpointHost } = require('./lib/endpoints');
+const lifecycleModule = require('./lib/lifecycle');
 
 const { familiesForTags } = require('./lib/families');
 const burpBridge = require('./lib/burp');
@@ -2828,6 +2829,10 @@ async function runPipeline(scan, target) {
         rawProof: proof,
         templateId,
         tags: Array.isArray(info.tags) ? info.tags.join(',') : String(info.tags || ''),
+        /* The matcher is part of the fingerprint: one template with several
+           matchers reports several distinct issues, and collapsing them would
+           hide findings. */
+        matcher: rec['matcher-name'] || '',
       });
       inserted += 1;
       scan.counts.findings = inserted;
@@ -2980,6 +2985,31 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
     } finally {
       scan.status = finalStatus;
       store.finishScan(scanId, finalStatus === 'killed' ? 'killed' : finalStatus, scan.stage, scan.killedBy || null);
+
+      /* Close the lifecycle books. Anything still open whose fingerprint did not
+         reappear in this run is now resolved, and the operator gets the diff
+         instead of re-reading the whole list. Only completed/killed runs get
+         reconciled: a failed run proved nothing about what is still there. */
+      if (finalStatus === 'completed' || finalStatus === 'killed') {
+        try {
+          const { resolved } = store.reconcileScan(target.id, scanId);
+          const lifecycle = store.lifecycleCounts(target.id, scanId);
+          broadcast(scanId, {
+            type: 'log',
+            scanId,
+            stage: 'lifecycle',
+            raw: false,
+            data: `[nexus] lifecycle · ${lifecycle.new} new · ${lifecycle.recurring} recurring · ${lifecycle.regressed} regressed · ${resolved} resolved`,
+            ts: new Date().toISOString(),
+          });
+          store.audit('scan.lifecycle', { scanId, target: target.apex_domain, resolved, ...lifecycle });
+        } catch (err) {
+          /* A reconcile failure must not fail the scan: the findings are already
+             persisted, and losing the diff is cheaper than losing the run. */
+          console.error(`[lifecycle] ${scanId}: ${err.message}`);
+        }
+      }
+
       broadcast(scanId, {
         type: 'scan-end',
         scanId,
@@ -3613,6 +3643,77 @@ app.patch('/api/findings/:id', (req, res) => {
   res.json({ ok: true, finding: store.getFinding(finding.id) });
 });
 
+/* ----------------------------- lifecycle -------------------------------- *
+ * Finding identity across scans. Every route here reads what the pipeline
+ * already wrote; none of them touch a target. The diff is the operator-facing
+ * answer to "what changed since last time", which the scan report cannot give
+ * because it only knows its own run.
+ * ------------------------------------------------------------------------ */
+
+app.get('/api/lifecycle/summary', (req, res) => {
+  const targetId = req.query.targetId ? Number(req.query.targetId) : null;
+  if (targetId !== null && !store.getTarget(targetId)) {
+    return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+  }
+  res.json({
+    ok: true,
+    targetId,
+    /* Once per fingerprint: a bug seen in five scans is one bug. */
+    distinct: targetId ? store.openLifecycleCounts(targetId) : null,
+    /* Every row, so a caller that wants the raw sighting count still has it. */
+    sightings: store.lifecycleCounts(targetId),
+  });
+});
+
+app.get('/api/lifecycle/findings', (req, res) => {
+  const state = String(req.query.state || 'new').toLowerCase();
+  if (!['new', 'recurring', 'regressed', 'resolved'].includes(state)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_LIFECYCLE_STATE' });
+  }
+  const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
+  res.json({ ok: true, state, findings: store.findingsByLifecycle(state, limit) });
+});
+
+/**
+ * Diff a scan against the previous run on the same target.
+ *
+ * `previous` defaults to the scan that came before `scanId`; passing
+ * `against=<scanId>` compares two specific runs (useful for "what did the retest
+ * after the fix actually change"). Fingerprints are compared, not row ids, so
+ * this works even if the earlier run predates the feature.
+ */
+app.get('/api/scans/:id/diff', (req, res) => {
+  const scan = store.getScan(req.params.id);
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  const result = scanDiffFor(scan, req.query.against ? String(req.query.against) : null);
+  if (!result.ok) return res.status(404).json(result);
+  res.json(result);
+});
+
+app.get('/api/findings/:id/history', (req, res) => {
+  const finding = store.getFinding(Number(req.params.id));
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+  if (!finding.fingerprint) {
+    return res.status(409).json({ ok: false, error: 'NO_FINGERPRINT', detail: 'this finding predates lifecycle tracking' });
+  }
+  res.json({
+    ok: true,
+    fingerprint: finding.fingerprint,
+    endpoint: lifecycleModule.normalizeEndpoint(finding.endpoint),
+    sightings: store.historyFor(finding.target_id, finding.fingerprint),
+  });
+});
+
+/** Operator override: close a finding the scanner will not stop reporting. */
+app.post('/api/findings/:id/resolve', (req, res) => {
+  const finding = store.getFinding(Number(req.params.id));
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+  const updated = store.resolveFinding(finding.id);
+  store.audit('finding.resolved', { id: finding.id, fingerprint: finding.fingerprint, manual: true });
+  broadcast('*', { type: 'finding-lifecycle', data: { id: updated.id, lifecycle: updated.lifecycle }, ts: new Date().toISOString() });
+  res.json({ ok: true, finding: updated });
+});
+
 app.get('/api/audit', (req, res) => {
   res.json({ ok: true, entries: store.listAudit(Number(req.query.limit || 100)) });
 });
@@ -3939,6 +4040,45 @@ app.post('/api/rules/merge', (req, res) => {
  * 7b. Scan report · rule coverage · agent loop
  * ========================================================================== */
 
+/**
+ * Diff one scan against a baseline (default: the previous run on the target).
+ *
+ * Shared by GET /api/scans/:id/diff and the report payload so the two can never
+ * disagree about what "new" means. Fingerprints are compared, never row ids.
+ */
+function scanDiffFor(scan, againstScanId = null) {
+  const current = store.findingsWithFingerprint(scan.id);
+  let baseline = null;
+  let previous = [];
+
+  if (againstScanId) {
+    baseline = store.getScan(String(againstScanId));
+    if (!baseline) return { ok: false, error: 'BASELINE_SCAN_NOT_FOUND' };
+    previous = store.findingsWithFingerprint(baseline.id);
+  } else {
+    baseline = store.previousScan(scan.target_id, scan.id);
+    previous = baseline ? store.findingsWithFingerprint(baseline.id) : [];
+  }
+
+  /* A fingerprint that was resolved at some point and is present again is a
+     regression, not a new finding. Read from the store so a restart does not
+     lose the distinction. */
+  const resolvedHistory = new Set(
+    store
+      .findingsByLifecycle('resolved', 1000)
+      .filter((row) => row.target_id === scan.target_id && row.fingerprint)
+      .map((row) => row.fingerprint)
+  );
+
+  return {
+    ok: true,
+    scanId: scan.id,
+    baselineScanId: baseline ? baseline.id : null,
+    target: store.getTarget(scan.target_id)?.apex_domain || null,
+    ...lifecycleModule.diff(previous, current, { resolvedHistory }),
+  };
+}
+
 /** One scan, assembled for a report view: counts, findings, stage timeline. */
 function buildScanReport(scanId) {
   const scan = store.getScan(scanId);
@@ -3986,6 +4126,11 @@ function buildScanReport(scanId) {
     target: store.getTarget(scan.target_id),
     counts,
     total: counts.Critical + counts.High + counts.Med + counts.Low,
+    /* The report answers two different questions: "what did this run find" and
+       "how does that compare to the last look". counts/total cover the first,
+       lifecycle/diff the second. */
+    lifecycle: store.lifecycleCounts(scan.target_id, scan.id),
+    diff: scanDiffFor(scan),
     findings,
     stages: [...stageMap.values()],
     challenge: live?.challenge || null,
