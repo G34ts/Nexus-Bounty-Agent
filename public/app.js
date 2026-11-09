@@ -799,17 +799,291 @@
   }
 
   /* ---------------------------------------------------------------- pages */
-  const PAGES = {
+const PAGES = {
     console: { crumb: 'Console', title: 'Scan console' },
     scans: { crumb: 'Scans', title: 'Scan history' },
     payloads: { crumb: 'Payloads', title: 'Payload forge' },
+    scripts: { crumb: 'Scripts', title: 'Script library' },
     agent: { crumb: 'Agent', title: 'Agent pipeline' },
     burp: { crumb: 'Burp', title: 'Burp bridge' },
     report: { crumb: 'Report', title: 'Report builder' },
     profile: { crumb: 'Profile', title: 'Operator profile' },
   };
 
-  /* ------------------------------------------------------------ rag recall */
+  /* ------------------------------------------------------------ scripts */
+  state.script = {
+    loaded: false,
+    list: [],
+    categories: [],
+    selected: null,
+    category: 'all',
+    query: '',
+    runs: [],
+    activeRunId: null,
+    pollTimer: null,
+  };
+
+  const SEV_CLASS = { Critical: 'sev-critical', High: 'sev-high', Med: 'sev-med', Low: 'sev-low' };
+
+  async function loadScripts(force = false) {
+    if (state.script.loaded && !force) return;
+    const body = await api('/api/scripts');
+    state.script.list = body.scripts || [];
+    state.script.categories = body.categories || [];
+    state.script.loaded = true;
+    if ($('chip-scripts')) $('chip-scripts').textContent = String(state.script.list.length);
+    if ($('nav-scripts')) $('nav-scripts').textContent = String(state.script.list.length);
+    if ($('scripts-count')) $('scripts-count').textContent = String(state.script.list.length);
+    renderScriptCats();
+    renderScriptList();
+  }
+
+  function renderScriptCats() {
+    const host = $('script-cats');
+    if (!host) return;
+    host.replaceChildren();
+    const all = h('button', {
+      class: 'script-cat',
+      type: 'button',
+      'aria-selected': String(state.script.category === 'all'),
+      text: `all ${state.script.list.length}`,
+      onclick: () => { state.script.category = 'all'; renderScriptCats(); renderScriptList(); },
+    });
+    host.append(all);
+    for (const category of state.script.categories) {
+      host.append(h('button', {
+        class: 'script-cat',
+        type: 'button',
+        'aria-selected': String(state.script.category === category.name),
+        text: `${category.name} ${category.count}`,
+        onclick: () => { state.script.category = category.name; renderScriptCats(); renderScriptList(); },
+      }));
+    }
+  }
+
+  function renderScriptList() {
+    const host = $('script-list');
+    if (!host) return;
+    const query = state.script.query.trim().toLowerCase();
+    const list = state.script.list.filter((template) => {
+      if (state.script.category !== 'all' && template.category !== state.script.category) return false;
+      if (!query) return true;
+      return [template.id, template.name, template.category, template.description, ...(template.tags || [])]
+        .join(' ').toLowerCase().includes(query);
+    });
+    if (!list.length) {
+      host.replaceChildren(h('div', { class: 'empty' }, h('strong', { text: 'No matches' }), h('span', { text: 'Try another category or search term.' })));
+      return;
+    }
+    host.replaceChildren(...list.map((template) => h('button', {
+      class: 'script-item',
+      type: 'button',
+      'aria-selected': String(state.script.selected?.id === template.id),
+      onclick: () => selectScript(template.id),
+    },
+      h('span', { class: 'script-item-top' },
+        h('b', { text: template.name }),
+        h('span', { class: `badge ${SEV_CLASS[template.severity] || 'neutral'}`, text: template.severity })),
+      h('span', { class: 'script-item-meta', text: `${template.category} · ${template.id}${template.intrusive ? ' · intrusive' : ''}` }),
+      h('span', { class: 'script-item-desc', text: template.description }),
+    )));
+  }
+
+  function selectScript(id) {
+    const template = state.script.list.find((item) => item.id === id);
+    if (!template) return;
+    state.script.selected = template;
+    $('script-run-title').textContent = template.name;
+    $('script-run-badge').className = `badge ${SEV_CLASS[template.severity] || 'neutral'}`;
+    $('script-run-badge').textContent = template.severity;
+    $('script-desc').textContent = template.description;
+    $('script-confirm-wrap').hidden = !template.intrusive;
+    $('script-confirm').checked = false;
+    $('btn-script-run').disabled = false;
+    const target = $('script-target');
+    if (target && !target.value.trim()) {
+      const seed = ($('target')?.value || '').trim();
+      if (seed) target.value = /^https?:\/\//i.test(seed) ? seed : `http://${seed}`;
+    }
+    renderScriptParams(template);
+    renderScriptList();
+    $('script-out').textContent = `Ready: ${template.id}\n${template.params.length} parameter(s).`;
+  }
+
+  function renderScriptParams(template) {
+    const host = $('script-params');
+    if (!host) return;
+    host.replaceChildren();
+    if (!template.params.length) {
+      host.append(h('p', { class: 'hint', text: 'This template has no parameters.' }));
+      return;
+    }
+    for (const param of template.params) {
+      const id = `script-p-${param.name}`;
+      const field = h('div', { class: 'field field--tight' }, h('label', { for: id, text: param.label }));
+      let input;
+      if (param.type === 'textarea') {
+        input = h('textarea', { class: 'input', id, rows: '3', spellcheck: 'false', 'data-param': param.name, placeholder: param.placeholder || '' });
+        input.value = String(param.default ?? '');
+      } else if (param.type === 'select' && param.options.length) {
+        input = h('select', { class: 'input', id, 'data-param': param.name });
+        for (const option of param.options) {
+          input.append(h('option', { value: option, text: option, selected: String(option) === String(param.default) ? 'selected' : null }));
+        }
+      } else if (param.type === 'boolean') {
+        input = h('input', { type: 'checkbox', id, 'data-param': param.name });
+        input.checked = Boolean(param.default);
+      } else {
+        input = h('input', {
+          class: 'input', id, type: param.type === 'number' ? 'number' : 'text',
+          'data-param': param.name, placeholder: param.placeholder || '',
+          value: String(param.default ?? ''), spellcheck: 'false', autocomplete: 'off',
+        });
+      }
+      field.append(input);
+      if (param.help) field.append(h('p', { class: 'hint', text: param.help }));
+      host.append(field);
+    }
+  }
+
+  function appendScriptOut(line, kind = '') {
+    const out = $('script-out');
+    if (!out) return;
+    out.append(document.createTextNode(`${line}\n`));
+    if (kind) {
+      const span = document.createElement('span');
+      span.className = kind;
+      span.textContent = '';
+      /* text already appended; class is a visual hint only in history rows */
+    }
+    out.scrollTop = out.scrollHeight;
+  }
+
+  async function runSelectedScript() {
+    const template = state.script.selected;
+    if (!template) return toast('Pick a template first', true);
+    const target = $('script-target')?.value.trim() || '';
+    if (!target) return toast('Target URL is required', true);
+    if (template.intrusive && !$('script-confirm')?.checked) {
+      return toast('Confirm the intrusive template first', true);
+    }
+    const params = {};
+    for (const input of document.querySelectorAll('#script-params [data-param]')) {
+      params[input.dataset.param] = input.type === 'checkbox' ? input.checked : input.value;
+    }
+    const body = {
+      id: template.id,
+      target,
+      params,
+      maxRequests: Number($('script-max')?.value) || 120,
+      delayMs: Number($('script-delay')?.value) || 0,
+      persist: true,
+    };
+    if (template.intrusive) body.confirm = true;
+    const cookie = $('script-cookie')?.value.trim();
+    if (cookie) body.cookie = cookie;
+
+    $('btn-script-run').disabled = true;
+    $('script-run-badge').className = 'badge neutral';
+    $('script-run-badge').textContent = 'running';
+    $('script-out').textContent = `Starting ${template.id} → ${target}\n`;
+    try {
+      const started = await api('/api/scripts/run', { method: 'POST', body: JSON.stringify(body) });
+      state.script.activeRunId = started.runId;
+      appendScriptOut(`run ${started.runId}`);
+      pollScriptRun(started.runId);
+    } catch (err) {
+      $('btn-script-run').disabled = false;
+      $('script-run-badge').className = 'badge sev-critical';
+      $('script-run-badge').textContent = 'rejected';
+      appendScriptOut(`error: ${err.message}`);
+      toast(err.message, true);
+    }
+  }
+
+  function pollScriptRun(runId) {
+    clearTimeout(state.script.pollTimer);
+    const tick = async () => {
+      try {
+        const body = await api(`/api/scripts/runs/${encodeURIComponent(runId)}`);
+        const run = body.run;
+        if (!run) return;
+        if (run.status === 'running') {
+          state.script.pollTimer = setTimeout(tick, 700);
+          return;
+        }
+        finishScriptRun(run);
+      } catch (err) {
+        state.script.pollTimer = setTimeout(tick, 1500);
+      }
+    };
+    state.script.pollTimer = setTimeout(tick, 500);
+  }
+
+  function finishScriptRun(run) {
+      if (!run || state.script.lastDone === run.id) return;
+      state.script.lastDone = run.id;
+      state.script.activeRunId = null;
+    const result = run.result || {};
+    const count = result.findings?.length || 0;
+    $('btn-script-run').disabled = false;
+    $('script-run-badge').className = `badge ${run.status === 'completed' ? 'sev-high' : 'sev-critical'}`;
+    $('script-run-badge').textContent = run.status;
+    appendScriptOut(`\nrun ${run.status} · ${run.requests || 0} request(s) · ${count} finding(s)`);
+    if (result.error) appendScriptOut(`error: ${result.error}`, 'err');
+    for (const finding of result.findings || []) {
+      appendScriptOut(`[${finding.severity}] ${finding.title} — ${finding.endpoint} (${finding.confidence})`, 'hit');
+    }
+    loadScriptRuns();
+    loadFindings();
+  }
+
+  async function loadScriptRuns() {
+    try {
+      const body = await api('/api/scripts/runs?limit=25');
+      state.script.runs = body.runs || [];
+      if ($('chip-script-runs')) $('chip-script-runs').textContent = String(state.script.runs.length);
+      if ($('script-runs-count')) $('script-runs-count').textContent = String(state.script.runs.length);
+      const findings = state.script.runs.reduce((sum, run) => sum + Number(run.findings || 0), 0);
+      if ($('chip-script-findings')) $('chip-script-findings').textContent = String(findings);
+      renderScriptRuns();
+    } catch (_) { /* history is not critical */ }
+  }
+
+  function renderScriptRuns() {
+    const host = $('script-history');
+    if (!host) return;
+    if (!state.script.runs.length) {
+      host.replaceChildren(h('div', { class: 'empty' }, h('strong', { text: 'No runs yet' }), h('span', { text: 'Run a template and the result lands here.' })));
+      return;
+    }
+    host.replaceChildren(...state.script.runs.map((run) => {
+      const statusClass = run.status === 'completed' ? 'ok' : 'bad';
+      return h('div', {
+        class: 'script-run-row',
+        title: 'Click to load this run',
+        onclick: () => {
+          const template = state.script.list.find((item) => item.id === run.script_id);
+          if (template) selectScript(template.id);
+          const result = run.result || {};
+          $('script-out').textContent = (result.logs || []).join('\n') || '(no logs)';
+          for (const finding of result.findings || []) {
+            $('script-out').append(document.createTextNode(`\n[${finding.severity}] ${finding.title} — ${finding.endpoint} (${finding.confidence})`));
+          }
+          $('script-run-badge').className = `badge ${run.status === 'completed' ? 'sev-high' : 'sev-critical'}`;
+          $('script-run-badge').textContent = run.status;
+        },
+      },
+        h('b', { text: run.script_id }),
+        h('span', { class: `mono ${statusClass}`, text: run.status }),
+        h('span', { class: 'mono', text: run.target, title: run.target }),
+        h('span', { class: 'mono', text: `${run.findings || 0} hit${Number(run.findings) === 1 ? '' : 's'}` }),
+        h('span', { class: 'mono', text: `${run.requests || 0} req` }),
+        h('time', { class: 'mono', text: when(run.started_at) }));
+    }));
+  }
+
+    /* ------------------------------------------------------------ rag recall */
   async function loadRag() {
     try {
       const res = await fetch('/api/rag/stats');
@@ -1568,6 +1842,7 @@
     if (page === 'report') renderReport();
     if (page === 'scans') renderScans(state.scans);
     if (page === 'payloads') { ensurePayloads().catch(() => toast('Payload library unavailable.', true)); loadProbeScans().catch(() => {}); }
+    if (page === 'scripts') { loadScripts().catch((err) => toast(`Script library unavailable: ${err.message}`, true)); loadScriptRuns(); }
     if (page === 'profile') loadProfile().catch(() => toast('Profile unavailable.', true));
     if (page === 'console') {
       replayLog();
@@ -1706,6 +1981,27 @@
         loadFindings();
         break;
       }
+      case 'script-log':
+        if (frame.runId === state.script.activeRunId) appendScriptOut(frame.data?.line || '');
+        break;
+      case 'script-finding':
+        if (frame.runId === state.script.activeRunId) {
+          appendScriptOut(`[${frame.data?.severity}] ${frame.data?.title} — ${frame.data?.endpoint}`, 'hit');
+        }
+        break;
+      case 'script-done':
+        if (frame.runId === state.script.activeRunId && state.script.lastDone !== frame.runId) {
+          state.script.lastDone = frame.runId;
+          const data = frame.data || {};
+          appendScriptOut(`\nrun ${data.status} · ${data.requests || 0} request(s) · ${data.findings || 0} finding(s)`);
+          state.script.activeRunId = null;
+          $('btn-script-run').disabled = false;
+          $('script-run-badge').className = `badge ${data.status === 'completed' ? 'sev-high' : 'sev-critical'}`;
+          $('script-run-badge').textContent = data.status || 'done';
+          loadScriptRuns();
+          loadFindings();
+        }
+        break;
       case 'error':
         writeLine(frame.data, 'err', 'nexus');
         break;
@@ -3338,6 +3634,14 @@
   });
 
   if ($('btn-probe')) $('btn-probe').addEventListener('click', runProbeFromUi);
+  if ($('btn-script-run')) $('btn-script-run').addEventListener('click', runSelectedScript);
+  if ($('btn-script-refresh')) $('btn-script-refresh').addEventListener('click', () => loadScriptRuns());
+  if ($('script-search')) {
+    $('script-search').addEventListener('input', (event) => {
+      state.script.query = event.target.value || '';
+      renderScriptList();
+    });
+  }
 
   /* report modal */
   const modal = $('report-modal');

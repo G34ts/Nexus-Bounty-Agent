@@ -214,6 +214,17 @@ function watchScan(timeoutMs = 45000) {
     const defaultPreflight = await req('/api/families/preflight');
     assert('default preflight holds injection families', defaultPreflight.status === 200 && defaultPreflight.body?.ready === 0, `${defaultPreflight.body?.ready} ready`);
 
+    const scripts = await req('/api/scripts');
+    assert('script library is exposed', scripts.status === 200 && (scripts.body?.scripts || []).length >= 25, `${(scripts.body?.scripts || []).length} templates`);
+    const scriptDetail = await req('/api/scripts/xss-reflect');
+    assert('script detail omits the run function', scriptDetail.status === 200 && scriptDetail.body?.script?.id === 'xss-reflect' && !('run' in (scriptDetail.body?.script || {})));
+    const scriptOos = await req('/api/scripts/run', { method: 'POST', body: { id: 'security-headers', target: 'https://example.com' } });
+    assert('script run is scope-gated', scriptOos.status === 403 && scriptOos.body?.error === 'OUT_OF_SCOPE', `${scriptOos.status} ${scriptOos.body?.error || ''}`);
+    const scriptIntrusive = await req('/api/scripts/run', { method: 'POST', body: { id: 'cache-poisoning', target: 'http://target.nexus.invalid' } });
+    assert('intrusive script requires confirmation', scriptIntrusive.status === 400 && scriptIntrusive.body?.error === 'CONFIRM_REQUIRED', `${scriptIntrusive.status} ${scriptIntrusive.body?.error || ''}`);
+    const scriptRuns = await req('/api/scripts/runs?limit=5');
+    assert('script run history is readable', scriptRuns.status === 200 && Array.isArray(scriptRuns.body?.runs));
+
     const page = await fetch(BASE + '/');
     const html = await page.text();
     assert('static frontend served', page.status === 200 && html.includes('NEXUS'), `HTTP ${page.status}`);

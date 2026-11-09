@@ -8,6 +8,25 @@ existing contract.
 
 ### Added
 
+- **Suites: `dvwa` and `evolve`.** Two multi-check runners on top of the script
+  engine (`lib/scripts/suites/`), each with one login, one cookie jar, one
+  request budget and one report. `dvwa` (21 checks) walks a Damn Vulnerable Web
+  Application box module by module: upload→RCE proven by executing the uploaded
+  marker, CSRF proven by changing the password and logging in with the new one
+  (restored afterwards), auth bypass, exposed files, weak session IDs, open
+  redirect, CSP allowlist bypass, brute force, default credentials. `evolve`
+  (21 checks) is target-agnostic: fingerprint → crawl + parameter discovery
+  (including JSON route maps and REST `:id` templates) → one combined canary per
+  point → class selection from reflection/SQL-error/template signals → proof
+  with a differential or echo check. Both report `blocked` (edge filter ate the
+  payload) separately from `not-vulnerable` (app answered, primitive did not
+  land), and both walk per-class payload ladders that rotate to the encoding
+  that survived the edge. New: `lib/scripts/session.js` (cookie jar, manual
+  redirects, real multipart, `node:http` instead of `fetch`), `lib/scripts/waf.js`
+  (12 products, 7 ladders), `npm run dvwa`, `npm run evolve`, `--json`,
+  `--only/--skip`, `--confirm`, JSON+Markdown reports in `security-reports/`.
+  `tests/suites-test.js` covers the primitives and the evolve suite end-to-end
+  against the lab (45 assertions).
 - **Pre-scan payload-family readiness.** `GET /api/families/preflight` checks
   every family before a scan starts: the library must hold payloads, the
   encoder must derive at least one variant, and (unless `library=1`) a selected
@@ -30,6 +49,17 @@ existing contract.
   A scan can run it automatically with the `activeProbe` option: after nuclei it
   reuses the endpoint artifact and session headers, logs a `probe` stage, and
   persists findings into the same lifecycle/diff path.
+- **Script library.** 30 runnable templates under `lib/scripts/templates`, a
+  validating registry, a scope-aware engine with a raw HTTP client (Origin/Host/
+  Cookie headers work), per-run budget and timeout, and a `script_runs` history.
+  Covers injection (XSS, SQLi error/boolean/time, LFI, CMDi, SSTI, CRLF, SSRF,
+  XXE, NoSQL, deserialization, prototype pollution), browser/protocol (CORS,
+  open redirect, host header, cache poisoning, clickjacking), API (GraphQL,
+  JWT alg:none), access control (IDOR, 403 bypass, default creds) and logic
+  (race condition). New sidebar **Scripts** page, `POST /api/scripts/run`,
+  `npm run script`, five API smoke assertions and 43 template tests (30/30
+  against the lab). Research trail in `docs/scripts-research.md`, architecture
+  in `docs/scripts.md`.
 
 ### Fixed
 

@@ -256,6 +256,29 @@ CREATE TABLE IF NOT EXISTS agent_steps (
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_steps_run ON agent_steps(run_id);
+
+/* Script runs are a separate history from scans: a template run is one
+   deliberate action against one URL, not a multi-stage pipeline. Keeping it
+   separate means the scan list stays a list of scans, and a script can be
+   re-run without fabricating a scan row. */
+CREATE TABLE IF NOT EXISTS script_runs (
+  id          TEXT PRIMARY KEY,
+  script_id   TEXT NOT NULL,
+  target      TEXT NOT NULL,
+  target_id   INTEGER REFERENCES targets(id) ON DELETE SET NULL,
+  status      TEXT NOT NULL DEFAULT 'running'
+                CHECK (status IN ('running', 'completed', 'failed', 'killed')),
+  params      TEXT NOT NULL DEFAULT '{}',
+  result      TEXT,
+  error       TEXT,
+  requests    INTEGER NOT NULL DEFAULT 0,
+  findings    INTEGER NOT NULL DEFAULT 0,
+  started_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at DATETIME
+);
+
+CREATE INDEX IF NOT EXISTS idx_script_runs_started ON script_runs(started_at);
+CREATE INDEX IF NOT EXISTS idx_script_runs_script  ON script_runs(script_id);
 `);
 
 /* ------------------------------------------------------------------ *
@@ -426,11 +449,28 @@ const q = {
   ),
   agentSteps: db.prepare(`SELECT * FROM agent_steps WHERE run_id = ? ORDER BY id`),
   reapAgentRuns: db.prepare(
-    `UPDATE agent_runs SET status = 'failed', finished_at = CURRENT_TIMESTAMP,
-            summary = 'Interrupted by a server restart before the loop finished.'
-      WHERE status = 'running'`
-  ),
-};
+      `UPDATE agent_runs SET status = 'failed', finished_at = CURRENT_TIMESTAMP,
+              summary = 'Interrupted by a server restart before the loop finished.'
+        WHERE status = 'running'`
+    ),
+
+    insertScriptRun: db.prepare(
+      `INSERT INTO script_runs (id, script_id, target, target_id, status, params)
+       VALUES (?, ?, ?, ?, 'running', ?)`
+    ),
+    finishScriptRun: db.prepare(
+      `UPDATE script_runs SET status = ?, result = ?, error = ?, requests = ?, findings = ?,
+              finished_at = CURRENT_TIMESTAMP
+        WHERE id = ?`
+    ),
+    getScriptRunRow: db.prepare(`SELECT * FROM script_runs WHERE id = ?`),
+    listScriptRunRows: db.prepare(`SELECT * FROM script_runs ORDER BY started_at DESC, rowid DESC LIMIT ?`),
+    reapScriptRuns: db.prepare(
+      `UPDATE script_runs SET status = 'failed', error = 'Interrupted by a server restart',
+              finished_at = CURRENT_TIMESTAMP
+        WHERE status = 'running'`
+    ),
+  };
 
 /* ------------------------------------------------------------------ *
  * Public API
@@ -737,6 +777,52 @@ const api = {
   finishAgentRun(id, status, summary) {
     q.finishAgentRun.run(String(status), String(summary || '').slice(0, 4000), String(id));
     return api.getAgentRun(id);
+  },
+
+  /* ---------------------------------------------------------- script runs */
+  createScriptRun({ id, scriptId, target, targetId = null, params = {} }) {
+    q.insertScriptRun.run(
+      String(id),
+      String(scriptId),
+      String(target).slice(0, 2048),
+      targetId ? Number(targetId) : null,
+      JSON.stringify(params || {})
+    );
+    return api.getScriptRun(id);
+  },
+
+  finishScriptRun(id, { status, result = null, error = null, requests = 0, findings = 0 }) {
+    q.finishScriptRun.run(
+      String(status),
+      result ? JSON.stringify(result).slice(0, 262144) : null,
+      error ? String(error).slice(0, 4000) : null,
+      Number(requests) || 0,
+      Number(findings) || 0,
+      String(id)
+    );
+    return api.getScriptRun(id);
+  },
+
+  getScriptRun(id) {
+    const row = q.getScriptRunRow.get(String(id));
+    if (!row) return null;
+    let params = {};
+    let result = null;
+    try { params = JSON.parse(row.params || '{}'); } catch (_) {}
+    try { result = row.result ? JSON.parse(row.result) : null; } catch (_) {}
+    return { ...row, params, result };
+  },
+
+  listScriptRuns(limit = 50) {
+    return q.listScriptRunRows.all(Number(limit)).map((row) => {
+      let result = null;
+      try { result = row.result ? JSON.parse(row.result) : null; } catch (_) {}
+      return { ...row, result };
+    });
+  },
+
+  reapScriptRuns() {
+    return q.reapScriptRuns.run().changes;
   },
 
   close() {

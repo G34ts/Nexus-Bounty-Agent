@@ -1094,6 +1094,80 @@ route('GET', '/api/reports/:id', (req, res, id) => {
   return reply(res, 200, JSON.stringify({ ok: true, id, owner: id === '3' ? 'bob' : 'alice', body: `report ${id} contents` }), { 'Content-Type': 'application/json' });
 });
 
+/* ---- 22. Script-library fixtures ---- */
+route('GET', '/uploads/', (req, res) => {
+  reply(res, 200, page('uploads', '<title>Index of /uploads</title><h1>Index of /uploads</h1><a href="invoice-2026.pdf">invoice-2026.pdf</a>'));
+});
+
+route('GET', '/assets/app.js', (req, res) => {
+  reply(res, 200, [
+    'const API_KEY = "AKIAIOSFODNN7EXAMPLE";',
+    'const GOOGLE = "AIzaSyD-EXAMPLE-EXAMPLE-EXAMPLE-EXAMPLE";',
+    'const STRIPE = "sk_live_EXAMPLEEXAMPLEEXAMPLE1234";',
+    'async function load(){ return fetch("/api/me").then(r=>r.json()); }',
+    '//# sourceMappingURL=app.js.map',
+  ].join('\n'), { 'Content-Type': 'application/javascript' });
+});
+
+route('GET', '/assets/app.js.map', (req, res) => {
+  reply(res, 200, JSON.stringify({
+    version: 3,
+    file: 'app.js',
+    sources: ['../src/api.ts', '../src/auth.ts'],
+    sourcesContent: ['export const API_KEY = "AKIAIOSFODNN7EXAMPLE";', 'export function login(){ /* internal */ }'],
+    mappings: '',
+  }), { 'Content-Type': 'application/json' });
+});
+
+route('GET', '/login', (req, res) => {
+  reply(res, 200, page('login', '<form action="/login" method="post"><input type="hidden" name="csrf" value="lab-csrf"><input name="username"><input name="password" type="password"><button>Sign in</button></form>'));
+});
+
+route('POST', '/login', async (req, res) => {
+  const body = new URLSearchParams(await readBody(req));
+  if (body.get('username') === 'admin' && body.get('password') === 'password') {
+    return reply(res, 302, '', { Location: '/dashboard', 'Set-Cookie': 'lab_session=admin' });
+  }
+  reply(res, 200, page('login', '<p>Invalid username or password</p>'));
+});
+
+route('GET', '/dashboard', (req, res) => {
+  reply(res, 200, page('dashboard', '<h1>Welcome admin</h1><a href="/logout">Sign out</a><script src="/assets/app.js"></script>'));
+});
+
+route('GET', '/private', (req, res) => {
+  const fwd = String(req.headers['x-forwarded-for'] || '');
+  const orig = String(req.headers['x-original-url'] || '');
+  const rewrite = String(req.headers['x-rewrite-url'] || '');
+  if (fwd.startsWith('127.') || fwd.startsWith('::1') || orig.endsWith('/private') || rewrite.endsWith('/private')) {
+    return reply(res, 200, page('private', '<h1>private console</h1>'));
+  }
+  reply(res, 403, page('forbidden', '<h1>403 Forbidden</h1>'));
+});
+
+route('OPTIONS', '/methods', (req, res) => {
+  reply(res, 200, '', { Allow: 'GET, POST, PUT, DELETE, TRACE, OPTIONS' });
+});
+
+route('TRACE', '/methods', (req, res) => {
+  reply(res, 200, 'TRACE /methods HTTP/1.1\r\nX-Nexus-Probe: trace\r\n', { 'Content-Type': 'message/http' });
+});
+
+const redeemed = new Set();
+route('POST', '/redeem', async (req, res) => {
+  let body;
+  try { body = JSON.parse(await readBody(req)); } catch (_) { return reply(res, 400, 'json required'); }
+  const code = String(body.code || '');
+  /* The bug: check-then-act across an await. Every concurrent request reads
+     `already` before any of them records the code, so they all pass the
+     check and redeem the same one-use value. */
+  const already = redeemed.has(code);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  if (already) return reply(res, 409, JSON.stringify({ ok: false, error: 'already redeemed' }));
+  redeemed.add(code);
+  reply(res, 200, JSON.stringify({ ok: true, code }));
+});
+
 /* ---------------------------------------------------------------- server */
 
 const server = http.createServer((req, res) => {

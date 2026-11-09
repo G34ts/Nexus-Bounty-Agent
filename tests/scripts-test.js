@@ -1,0 +1,163 @@
+'use strict';
+
+/**
+ * NEXUS-BOUNTY :: script library test
+ * ---------------------------------------------------------------------------
+ * Boots the vulnerability lab, runs every template against the matching
+ * fixture, and fails if any template stops proving its class. This is the test
+ * that keeps the library from rotting into a museum of strings: a template
+ * that no longer fires on the lab is a template that should be fixed or
+ * removed before it is used on a real target.
+ *
+ * Also covers the scope guard and the script_runs persistence methods.
+ */
+
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
+const PORT = Number(process.env.SCRIPT_LAB_PORT || 8131);
+const BASE = `http://127.0.0.1:${PORT}`;
+const LAB = path.join(__dirname, 'lab-server.js');
+
+const results = [];
+let failures = 0;
+
+function ok(name, detail = '') {
+  results.push({ status: 'PASS', name, detail });
+  console.log(`  PASS  ${name}${detail ? `  (${detail})` : ''}`);
+}
+function fail(name, detail = '') {
+  failures += 1;
+  results.push({ status: 'FAIL', name, detail });
+  console.log(`  FAIL  ${name}${detail ? `  (${detail})` : ''}`);
+}
+function assert(name, cond, detail) {
+  cond ? ok(name, detail) : fail(name, detail);
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const CASES = [
+  ['security-headers', '/', {}],
+  ['exposed-files', '/', {}],
+  ['directory-listing', '/', {}],
+  ['source-map-exposure', '/dashboard', { path: '/dashboard' }],
+  ['api-key-leak', '/dashboard', { path: '/dashboard' }],
+  ['clickjacking', '/', {}],
+  ['403-bypass', '/private', { path: '/private' }],
+  ['http-method-tamper', '/methods', { path: '/methods' }],
+  ['cors-misconfig', '/cors/data', { path: '/cors/data' }],
+  ['open-redirect', '/redirect', {}],
+  ['host-header-injection', '/reset', {}],
+  ['cache-poisoning', '/cached', { path: '/cached' }],
+  ['xss-reflect', '/xss', {}],
+  ['crlf-injection', '/crlf', {}],
+  ['sqli-error', '/sqli', {}],
+  ['sqli-boolean', '/sqli', {}],
+  ['sqli-time', '/sqli', { delayMs: 1200 }],
+  ['lfi-traversal', '/lfi', {}],
+  ['cmd-injection', '/ping', {}],
+  ['ssti', '/ssti', {}],
+  ['ssrf-internal', '/ssrf', {}],
+  ['xxe', '/xxe', {}],
+  ['nosql-injection', '/nosql/login', {}],
+  ['graphql-introspection', '/graphql', {}],
+  ['jwt-none', '/jwt/token', {}],
+  ['deserialization-detect', '/deser', {}],
+  ['prototype-pollution', '/json/merge', {}],
+  ['idor-numeric', '/api/reports/', {}],
+  ['race-condition', '/redeem', {}],
+  ['default-creds', '/login', {}],
+];
+
+function startLab() {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [LAB, String(PORT)], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`lab did not start: ${output.slice(0, 500)}`));
+    }, 8000);
+    child.stdout.on('data', (chunk) => {
+      output += chunk.toString();
+      if (output.includes('lab listening')) {
+        clearTimeout(timer);
+        resolve(child);
+      }
+    });
+    child.stderr.on('data', (chunk) => { output += chunk.toString(); });
+    child.on('exit', (code) => {
+      if (code !== 0) reject(new Error(`lab exited ${code}: ${output.slice(0, 500)}`));
+    });
+  });
+}
+
+(async () => {
+  console.log('\nNEXUS script library test\n');
+
+  const registry = require('../lib/scripts/registry');
+  const templates = registry.list();
+  assert('registry loads every template', templates.length >= 25, `${templates.length} templates`);
+  assert('template ids are unique', new Set(templates.map((t) => t.id)).size === templates.length);
+  assert('every template has a runnable description', templates.every((t) => t.description.length > 40));
+  assert('categories are populated', registry.categories().length >= 5, `${registry.categories().length} categories`);
+  assert('intrusive templates are marked', templates.filter((t) => t.intrusive).length >= 4, `${templates.filter((t) => t.intrusive).length} intrusive`);
+
+  const guard = require('../lib/scripts/guard');
+  const outOfScope = await guard.checkTarget('https://example.com/');
+  assert('scope guard rejects example.com', !outOfScope.ok && outOfScope.code === 'OUT_OF_SCOPE', outOfScope.code);
+  const loopback = await guard.checkTarget('http://127.0.0.1:8131/');
+  assert('scope guard rejects loopback by default', !loopback.ok && /PRIVATE/.test(loopback.code), loopback.code);
+  const labAllowed = await guard.checkTarget('http://192.168.3.2/');
+  assert('scope guard allows the declared lab range', labAllowed.ok, labAllowed.code || 'ok');
+
+  let lab;
+  try {
+    lab = await startLab();
+    await sleep(250);
+
+    const engine = require('../lib/scripts/engine');
+    let passes = 0;
+    for (const [id, fixture, params] of CASES) {
+      const result = await engine.runScript(id, {
+        target: `${BASE}${fixture}`,
+        params,
+        maxRequests: 80,
+        runTimeoutMs: 25_000,
+      });
+      const good = result.ok && result.findings.length > 0;
+      if (good) passes += 1;
+      assert(`template ${id} proves its class`, good, `${result.findings.length} finding(s), ${result.requests} request(s)${result.error ? `, ${result.error}` : ''}`);
+    }
+    assert('all templates fired on the lab', passes === CASES.length, `${passes}/${CASES.length}`);
+  } finally {
+    if (lab) lab.kill();
+  }
+
+  /* Persistence: use a throwaway database file, set before database/db loads. */
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-scripts-'));
+  process.env.NEXUS_DB_PATH = path.join(tmp, 'scripts.db');
+  const store = require('../database/db');
+  const run = store.createScriptRun({ id: 'srun_test_1', scriptId: 'xss-reflect', target: 'https://target.example', params: { q: 'x' } });
+  assert('script run is created', Boolean(run) && run.status === 'running');
+  store.finishScriptRun('srun_test_1', {
+    status: 'completed',
+    result: { ok: true, findings: [{ severity: 'High', title: 'x' }] },
+    requests: 3,
+    findings: 1,
+  });
+  const finished = store.getScriptRun('srun_test_1');
+  assert('script run is finished', finished.status === 'completed' && finished.findings === 1);
+  assert('script result round-trips as JSON', finished.result?.findings?.[0]?.title === 'x');
+  assert('script run list contains the run', store.listScriptRuns(10).some((row) => row.id === 'srun_test_1'));
+  store.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+
+  console.log(`\n  ${results.filter((r) => r.status === 'PASS').length} passed, ${failures} failed\n`);
+  process.exitCode = failures ? 1 : 0;
+})().catch((err) => {
+  console.error(err.stack || err.message);
+  process.exitCode = 1;
+});

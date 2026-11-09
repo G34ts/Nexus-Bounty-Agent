@@ -45,9 +45,9 @@ NexusBountyAgent/
 ```bash
 npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
-npm run smoke        # 87 assertions against a throwaway DB
+npm run smoke        # 92 assertions against a throwaway DB
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # 404 assertions across 20 suites: endpoints, parsers, lab sinks, lifecycle, injector, smoke
+npm test             # 452 assertions across 21 suites: endpoints, parsers, lab sinks, lifecycle, injector, scripts, smoke
 npm run prove        # 232/232 payloads against the vulnerability lab
 npm run prove:json   # …and write tests/payload-proof.json
 ```
@@ -352,6 +352,10 @@ into connection failures against a single dead URL.
 | GET | `/api/families/preflight` | per-family readiness before a scan (`?tags=` or `?library=1`) |
 | GET | `/api/inject/families` | families the active probe can test |
 | POST | `/api/inject/run` | `{ scanId \| urls \| targets, families, maxRequests, persist }` → findings |
+| GET | `/api/scripts` | script templates, categories, active runs |
+| GET | `/api/scripts/:id` | one template's metadata |
+| POST | `/api/scripts/run` | `{ id, target, params, confirm, wait }` → run |
+| GET | `/api/scripts/runs` | recent script runs |
 | GET | `/api/payloads` | `?family=&context=&q=&tag=&limit=` — payload reference |
 | POST | `/api/payloads/synthesize` | `{ family, payload?, context?, encodings?, limit? }` → encoded variants |
 | GET | `/api/rules`, `/api/rules/:id` | rule packs + the manual checklist for each |
@@ -672,6 +676,77 @@ xss,sqli,ssrf,ssti,lfi,open-redirect,xxe,rce,crlf,nosqli,jwt,graphql,prototype-p
 
 `tests/inject-test.js` proves every family against the lab (23 assertions),
 including a benign endpoint and a 200-status WAF block page as negative controls.
+
+### Script library (run the playbook)
+
+The active probe injects one family into a discovered parameter. The script
+library goes further: 30 reviewed templates that prove a specific class with a
+reproducible request, a parameter form and a history row. They cover injection
+(XSS, SQLi error/boolean/time, LFI, CMDi, SSTI, CRLF, SSRF, XXE, NoSQL,
+deserialization, prototype pollution), browser/protocol bugs (CORS, open
+redirect, host header, cache poisoning, clickjacking), API bugs (GraphQL
+introspection, JWT `alg:none`), access control (IDOR, 403 bypass, default
+credentials) and logic (race conditions).
+
+Open **Scripts** in the sidebar, pick a template, set the target and parameters,
+and run it. Output streams into the panel; findings persist into the same
+lifecycle/diff/report path as a scan hit (`template_id: script:<id>`).
+
+```bash
+npm run script -- --list
+npm run script -- xss-reflect --target https://target.example/search
+npm run script -- sqli-error --target https://target.example/product \
+  --param id=1 --param path=/product
+npm run script -- race-condition --target https://target.example/redeem --confirm
+```
+
+API: `GET /api/scripts`, `GET /api/scripts/:id`, `POST /api/scripts/run`,
+`GET /api/scripts/runs`. A run returns `202 { runId }`; add `"wait": true` to
+block for the result. Intrusive templates require `"confirm": true`.
+
+Scope is enforced twice: the API uses the server's `vetTarget()`; the CLI uses
+`lib/scripts/guard.js` against `config/scope.json`. A private lab must be in
+`privateAllowlist` (the default file allows `192.168.3.0/24`, which covers the
+DVWA lab at `192.168.3.2`).
+
+For a DVWA run: set the target to `http://192.168.3.2/`, set the template path
+to the vulnerable page (e.g. `/vulnerabilities/xss_r/?name=test`), and use a
+Cookie header from a **Low** security session. A WAF block page is a 302/403 and
+produces no finding; that is the correct result, not a template failure.
+
+The full architecture, template contract, API/event reference, DVWA walkthrough
+and limitations are in [`docs/scripts.md`](docs/scripts.md). The writeup research
+that shaped the library (173 disclosed HackerOne reports, 21 classes, severity
+calibration and source links) is in
+[`docs/scripts-research.md`](docs/scripts-research.md).
+
+### Suites (whole-target runs)
+
+A template proves one class on one endpoint. A suite logs in once, keeps a
+cookie jar, maps the surface, selects classes from observed signals, walks a
+payload ladder that adapts to the edge filter, and writes one report with an
+explicit status per check.
+
+```bash
+npm run dvwa   -- --target http://192.168.3.2/ --confirm       # 21 checks, DVWA-shaped
+npm run evolve -- --target https://target.example/ --max 400   # 21 checks, target-agnostic
+```
+
+`dvwa` logs in, pins the security level and walks every module: upload→RCE
+(executes the uploaded marker rather than trusting the banner), CSRF (changes
+the password, verifies by logging in and restores it), auth bypass, exposed
+files, weak session IDs, open redirect, CSP allowlist bypass, brute force,
+default credentials. `evolve` knows nothing: fingerprint → crawl/parameter
+discovery → one combined canary per point → class selection → proof with a
+differential or echo check.
+
+Both separate **`blocked`** (the edge ate the payload, the app never saw it)
+from **`not-vulnerable`** (the app answered and the primitive did not land).
+That distinction is why the live DVWA run reports `sqli: blocked` behind its
+NGFW instead of a false clean, while still proving upload→RCE and CSRF.
+
+Reports land in `security-reports/<suite>-<host>-<stamp>.{json,md}`. Details,
+check tables and limits: [`docs/suites.md`](docs/suites.md).
 
 ### CVE freshness (KEV + NVD)
 

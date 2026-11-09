@@ -41,6 +41,8 @@ const { BurpMirror } = require('./lib/burp-mirror');
 const rag = require('./lib/rag');
 const cveFeed = require('./lib/cve');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META } = require('./lib/inject');
+const scriptRegistry = require('./lib/scripts/registry');
+const scriptEngine = require('./lib/scripts/engine');
 
 // Every audit write goes through the same masking engine as the terminal and
 // the findings table - rejected input is exactly where credentials show up.
@@ -3045,6 +3047,138 @@ async function runActiveProbeStage(scan, target, options) {
   });
 }
 
+/**
+ * Script template jobs. A run is a deliberate single action, so it gets its
+ * own id and history row rather than a fake scan. Events go over the same
+ * WebSocket channel under `script:<runId>`; the console subscribes to '*'.
+ */
+const activeScriptRuns = new Map();
+
+function newScriptRunId() {
+  return `srun_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+}
+
+async function executeScriptRun({ runId, template, target, params, options, targetRecord }) {
+  const emit = (event) => {
+    broadcast(`script:${runId}`, {
+      type: event.type === 'finding' ? 'script-finding' : 'script-log',
+      runId,
+      scriptId: template.id,
+      data: event.data,
+      ts: new Date().toISOString(),
+    });
+  };
+
+  let result;
+  try {
+    result = await scriptEngine.runScript(template.id, {
+      target,
+      params,
+      maxRequests: options.maxRequests,
+      timeoutMs: options.timeoutMs,
+      runTimeoutMs: options.runTimeoutMs,
+      cookie: options.cookie,
+      headers: options.headers,
+      userAgent: options.userAgent,
+      delayMs: options.delayMs,
+      onEvent: emit,
+    });
+  } catch (err) {
+    result = {
+      ok: false,
+      scriptId: template.id,
+      name: template.name,
+      target: String(target),
+      error: clean(err.message),
+      findings: [],
+      logs: [],
+      requests: 0,
+      durationMs: 0,
+    };
+  }
+
+  /* Persist findings through the same lifecycle path as a scan hit. The
+     template id prefix keeps them distinguishable from nuclei templates. */
+  let persisted = 0;
+  if (targetRecord && options.persist !== false) {
+    for (const hit of result.findings || []) {
+      try {
+        store.addFinding({
+          targetId: targetRecord.id,
+          severity: hit.severity,
+          title: hit.title,
+          endpoint: hit.endpoint,
+          rawProof: JSON.stringify({ source: 'script', scriptId: template.id, ...hit }),
+          templateId: `script:${template.id}`,
+          tags: template.category,
+          matcher: hit.param || hit.title,
+        });
+        persisted += 1;
+      } catch (err) {
+        store.audit('script.persist_error', { runId, error: clean(err.message) });
+      }
+    }
+  }
+
+  const stored = {
+    ...result,
+    persisted,
+    logs: Array.isArray(result.logs) ? result.logs.slice(-200) : [],
+  };
+  const status = result.ok ? 'completed' : 'failed';
+  store.finishScriptRun(runId, {
+    status,
+    result: stored,
+    error: result.ok ? null : result.error,
+    requests: result.requests || 0,
+    findings: result.findings?.length || 0,
+  });
+  store.audit('script.run', {
+    runId,
+    scriptId: template.id,
+    target: result.target,
+    status,
+    requests: result.requests || 0,
+    findings: result.findings?.length || 0,
+    persisted,
+  });
+  broadcast(`script:${runId}`, {
+    type: 'script-done',
+    runId,
+    scriptId: template.id,
+    data: { status, findings: result.findings?.length || 0, requests: result.requests || 0, persisted },
+    ts: new Date().toISOString(),
+  });
+  activeScriptRuns.delete(runId);
+  return store.getScriptRun(runId);
+}
+
+async function startScriptRun({ template, target, params, options, targetRecord }) {
+  const runId = newScriptRunId();
+  store.createScriptRun({
+    id: runId,
+    scriptId: template.id,
+    target,
+    targetId: targetRecord?.id || null,
+    params,
+  });
+  activeScriptRuns.set(runId, { runId, scriptId: template.id, startedAt: Date.now() });
+  executeScriptRun({ runId, template, target, params, options, targetRecord })
+    .catch((err) => {
+      try {
+        store.finishScriptRun(runId, {
+          status: 'failed',
+          result: null,
+          error: clean(err.message),
+          requests: 0,
+          findings: 0,
+        });
+      } catch (_) { /* db already closed */ }
+      activeScriptRuns.delete(runId);
+    });
+  return { runId, status: 'running' };
+}
+
 async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
   const running = [...activeScans.values()].filter((s) => s.status === 'running').length;
   if (running >= MAX_CONCURRENT_SCANS) {
@@ -4266,6 +4400,108 @@ app.post('/api/inject/run', asyncRoute(async (req, res) => {
   res.json({ ok: true, ...result, persisted });
 }));
 
+/* ------------------------------- scripts ------------------------------- */
+
+app.get('/api/scripts', (req, res) => {
+  res.json({
+    ok: true,
+    scripts: scriptRegistry.list(),
+    categories: scriptRegistry.categories(),
+    active: [...activeScriptRuns.values()],
+  });
+});
+
+/* Keep /runs before /:id: Express matches in order, and "runs" is a valid id
+   shape as far as the router is concerned. */
+app.get('/api/scripts/runs', (req, res) => {
+  const limit = queryLimit(req.query.limit, 50, 200);
+  res.json({ ok: true, runs: store.listScriptRuns(limit) });
+});
+
+app.get('/api/scripts/runs/:id', (req, res) => {
+  const run = store.getScriptRun(req.params.id);
+  if (!run) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
+  res.json({ ok: true, run });
+});
+
+app.get('/api/scripts/:id', (req, res) => {
+  const template = scriptRegistry.get(req.params.id);
+  if (!template) return res.status(404).json({ ok: false, error: 'UNKNOWN_SCRIPT' });
+  const { run, ...meta } = template;
+  res.json({ ok: true, script: meta });
+});
+
+app.post('/api/scripts/run', asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const template = scriptRegistry.get(body.id);
+  if (!template) return res.status(404).json({ ok: false, error: 'UNKNOWN_SCRIPT' });
+
+  /* Intrusive templates change state (cache, credentials, race, shell). The
+     operator has to say so explicitly; a checkbox in the UI maps to confirm. */
+  if (template.intrusive && body.confirm !== true) {
+    return res.status(400).json({
+      ok: false,
+      error: 'CONFIRM_REQUIRED',
+      detail: `${template.name} is intrusive. Send confirm:true after reading the template description.`,
+    });
+  }
+
+  let targetUrl;
+  try {
+    targetUrl = scriptEngine.normalizeTarget(body.target);
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: 'INVALID_TARGET', detail: err.message });
+  }
+
+  const vet = await vetTarget(targetUrl.hostname);
+  if (!vet.ok) {
+    return res.status(403).json({ ok: false, error: vet.code, detail: vet.reason });
+  }
+
+  let targetRecord = vet.target;
+  if (!targetRecord) {
+    try {
+      targetRecord = store.createTarget({ apexDomain: vet.domain });
+    } catch (_) {
+      targetRecord = store.getTargetByDomain(vet.domain);
+    }
+  }
+
+  const params = body.params && typeof body.params === 'object' ? body.params : {};
+  const options = {
+    maxRequests: Math.min(1000, Math.max(1, Number(body.maxRequests) || 120)),
+    timeoutMs: Math.min(60_000, Math.max(1000, Number(body.timeoutMs) || 12_000)),
+    runTimeoutMs: Math.min(300_000, Math.max(5000, Number(body.runTimeoutMs) || 120_000)),
+    cookie: typeof body.cookie === 'string' ? body.cookie.slice(0, 4096) : '',
+    headers: body.headers && typeof body.headers === 'object' ? body.headers : {},
+    userAgent: typeof body.userAgent === 'string' ? body.userAgent.slice(0, 300) : '',
+    delayMs: Math.min(5000, Math.max(0, Number(body.delayMs) || 0)),
+    persist: body.persist !== false,
+  };
+
+  const started = await startScriptRun({
+    template,
+    target: targetUrl.toString(),
+    params,
+    options,
+    targetRecord,
+  });
+
+  /* `wait:true` is for the CLI and tests. The console uses the WebSocket
+     events and the run history instead of holding a request open. */
+  if (body.wait === true) {
+    const deadline = Date.now() + options.runTimeoutMs + 5000;
+    while (Date.now() < deadline) {
+      const run = store.getScriptRun(started.runId);
+      if (run && run.status !== 'running') return res.json({ ok: true, run });
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return res.status(202).json({ ok: true, ...started, detail: 'still running' });
+  }
+
+  res.status(202).json({ ok: true, ...started });
+}));
+
 app.get('/api/hunt', (req, res) => {
   res.json({
     ok: true,
@@ -4967,6 +5203,10 @@ try {
 try {
   const reapedScans = store.reapScans();
   if (reapedScans) console.log(`[scans] closed ${reapedScans} interrupted scan(s)`);
+} catch (_) {}
+try {
+  const reapedScripts = store.reapScriptRuns();
+  if (reapedScripts) console.log(`[scripts] closed ${reapedScripts} interrupted run(s)`);
 } catch (_) {}
 
 server.listen(PORT, BIND, () => {

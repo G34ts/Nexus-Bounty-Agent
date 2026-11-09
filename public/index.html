@@ -48,6 +48,11 @@
         <span class="nav-label">Payloads</span>
         <span class="navcount" id="nav-payloads">0</span>
       </a>
+      <a href="#scripts" data-view="scripts" title="Scripts">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h10l6 6v10H4z"/><path d="M14 4v6h6M8 14l2 2-2 2M12 18h4"/></svg>
+        <span class="nav-label">Scripts</span>
+        <span class="navcount" id="nav-scripts">0</span>
+      </a>
       <a href="#agent" data-view="agent" title="Agent">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6"/></svg>
         <span class="nav-label">Agent</span>
@@ -823,6 +828,95 @@ username=§admin§&password=password</textarea>
                     </div>
                   </section>
                 </section>
+
+    <!-- ========================================================= scripts -->
+    <section class="view" id="view-scripts" hidden aria-label="Scripts">
+      <section class="intro">
+        <div>
+          <p class="eyebrow">Script library</p>
+          <h2 class="display">Run the <span>playbook.</span></h2>
+          <p class="lede">
+            Runnable templates for the classes a scanner cannot confirm on its own:
+            injection, CORS, host-header, cache poisoning, JWT, IDOR, race conditions
+            and weak credentials. Every run is scope-gated and leaves a history row.
+          </p>
+        </div>
+        <div class="chips">
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="chip-scripts">0</b> templates</span>
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="chip-script-runs">0</b> runs</span>
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="chip-script-findings">0</b> findings</span>
+        </div>
+      </section>
+
+      <div class="scripts-grid">
+        <section class="card scripts-library" aria-labelledby="scripts-title">
+          <div class="card-head">
+            <h2 id="scripts-title">Library</h2>
+            <span class="badge neutral" id="scripts-count">0</span>
+            <span class="spacer"></span>
+            <input class="input" id="script-search" type="search" placeholder="search name, tag, id" autocomplete="off" aria-label="Search scripts" />
+          </div>
+          <div class="script-cats" id="script-cats" role="tablist" aria-label="Script categories"></div>
+          <div class="card-body script-list" id="script-list">
+            <div class="empty"><strong>Loading templates…</strong></div>
+          </div>
+        </section>
+
+        <section class="card script-runner" aria-labelledby="script-run-title">
+          <div class="card-head">
+            <h2 id="script-run-title">Select a template</h2>
+            <span class="badge neutral" id="script-run-badge">idle</span>
+          </div>
+          <div class="card-body">
+            <p class="script-desc" id="script-desc">Pick a template from the library. The description says what it proves and what it does not.</p>
+
+            <div class="field field--tight">
+              <label for="script-target">Target URL</label>
+              <input class="input" id="script-target" type="text" placeholder="https://target.example/path" spellcheck="false" autocomplete="off" />
+              <p class="hint">Scope is checked server-side against config/scope.json. A private lab must be in privateAllowlist.</p>
+            </div>
+
+            <div class="script-params" id="script-params"></div>
+
+            <label class="checkline" id="script-confirm-wrap" hidden>
+              <input type="checkbox" id="script-confirm" />
+              <span>I understand this template is intrusive and may change state</span>
+            </label>
+
+            <div class="script-knobs">
+              <div class="field field--tight">
+                <label for="script-max">Request budget</label>
+                <input class="input" id="script-max" type="number" min="1" max="1000" value="120" />
+              </div>
+              <div class="field field--tight">
+                <label for="script-delay">Delay (ms)</label>
+                <input class="input" id="script-delay" type="number" min="0" max="5000" value="0" />
+              </div>
+            </div>
+
+            <div class="field field--tight">
+              <label for="script-cookie">Cookie (optional)</label>
+              <input class="input" id="script-cookie" type="text" placeholder="PHPSESSID=…" spellcheck="false" autocomplete="off" />
+            </div>
+
+            <button class="btn primary block" id="btn-script-run" type="button" disabled>Run template</button>
+            <pre class="script-out" id="script-out">No run yet.</pre>
+          </div>
+        </section>
+      </div>
+
+      <section class="card script-history-card" aria-labelledby="script-history-title">
+        <div class="card-head">
+          <h2 id="script-history-title">Recent runs</h2>
+          <span class="badge neutral" id="script-runs-count">0</span>
+          <span class="spacer"></span>
+          <button class="btn ghost sm" id="btn-script-refresh" type="button">Refresh</button>
+        </div>
+        <div class="script-history" id="script-history">
+          <div class="empty"><strong>No runs yet</strong><span>Run a template and the result lands here, with the findings persisted.</span></div>
+        </div>
+      </section>
+    </section>
 
     <!-- ========================================================= profile -->
     <section class="view" id="view-profile" hidden aria-label="Profile">
