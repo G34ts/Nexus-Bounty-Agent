@@ -8,6 +8,18 @@ existing contract.
 
 ### Added
 
+- **Family scripts: 19 payload families, one declared script each.** `lib/scripts/family-scripts.js` declares `id, name, severity, cwe, verify, selector, ladder, payloads` per family; `lib/inject.js` attaches the verifier at load and `runProbe` drives the declarations, so the scan, API, UI and CLI all report the same 19 rows and the payload list and the script are the same object. Every run returns `{ id, status, findings, requests, targets, bypass, note, endpoints }` per family. Statuses are `proven | blocked | no-signal | not-applicable | skipped | error`; a WAF block is `blocked`, never a negative, and a plain-payload block triggers one double-url retry whose result is recorded in `bypass` (an encoded pass that does not verify still leaves the family `blocked`). New: `docs/family-scripts.md`, `GET /api/families/scripts`, `POST /api/families/run`, `tests/family-scripts-test.js`.
+- **`ctx.burst()` — last-byte-sync concurrent send for the script engine.** `Promise.all(ctx.http(), …)` staggers on connect: measured 71 ms of arrival spread on loopback, wider than the TOCTOU window it was meant to race, so the race family looked clean while testing nothing. `burst()` opens a socket per request on raw `node:net`/`node:tls`, writes the whole request minus its final byte, then writes that byte on every socket in one synchronous pass (the Turbo-Intruder shape). Measured 1.74 ms of server-side spread over 20 peers; `ClientRequest` staggers at 46 ms. `opts.lastByteSync === false` falls back to a gated flush for peers that need a well-formed request.
+- **`targetsPerFamily` control in the probe UI.** The API already capped it server-side; the Payloads → Active probe card now exposes it (1–20) for cheaper runs on a long endpoint list.
+- **Probe note tooltip.** The status cell stays one line with an ellipsis, and the row carries a `title` with the full note, request/finding counts, CWE and severity.
+
+### Fixed
+
+- **`race-condition` template never fired.** The old shape fired 20 `ctx.http()` calls through `Promise.all`; the lab's check-then-act window is 40 ms but the requests arrived across 71 ms, so exactly one succeeded and the family reported a clean negative on a vulnerable endpoint. Rewritten on `ctx.burst()` plus a control request (a fresh value must succeed once), so a stub that answers 200 to everything is distinguished from a real race.
+
+
+### Added
+
 - **Suites: `dvwa` and `evolve`.** Two multi-check runners on top of the script
   engine (`lib/scripts/suites/`), each with one login, one cookie jar, one
   request budget and one report. `dvwa` (21 checks) walks a Damn Vulnerable Web

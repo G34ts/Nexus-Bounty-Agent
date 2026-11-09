@@ -823,13 +823,18 @@ username=§admin§&password=password</textarea>
                                             <input class="input" id="probe-families" type="text" value="all" spellcheck="false" autocomplete="off" />
                                           </div>
                                           <div class="field field--tight">
-                                                                  <label for="probe-cookie">Cookie (optional, for authenticated endpoints)</label>
-                                                                  <input class="input" id="probe-cookie" type="text" spellcheck="false" autocomplete="off"
-                                                                         placeholder="PHPSESSID=…; security=low" />
-                                                                </div>
-                                                                <div class="field field--tight">
-                                                                  <label for="probe-max">Request budget</label>
+                                            <label for="probe-cookie">Cookie (optional, for authenticated endpoints)</label>
+                                            <input class="input" id="probe-cookie" type="text" spellcheck="false" autocomplete="off"
+                                                   placeholder="PHPSESSID=…; security=low" />
+                                          </div>
+                                          <div class="field field--tight">
+                                            <label for="probe-max">Request budget</label>
                                             <input class="input" id="probe-max" type="number" min="20" max="1000" step="10" value="800" />
+                                          </div>
+                                          <div class="field field--tight">
+                                            <label for="probe-targets">Targets per family</label>
+                                            <input class="input" id="probe-targets" type="number" min="1" max="20" step="1" value="20" />
+                                            <span class="field-help">Cap the endpoints each family probes. Lower it on a scan with a long endpoint list.</span>
                                           </div>
                                           <button class="btn primary block" id="btn-probe" type="button">Run 19 family scripts</button>
                                           <div class="probe-scripts" id="probe-scripts" aria-live="polite"></div>

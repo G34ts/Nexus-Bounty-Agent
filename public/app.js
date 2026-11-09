@@ -2428,11 +2428,23 @@ const PAGES = {
       }
       const order = { proven: 0, blocked: 1, 'no-signal': 2, 'not-applicable': 3, skipped: 4, error: 5 };
       const sorted = [...rows].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
-      setChildren(out, ...sorted.map((row) => h('div', { class: `probe-script-row is-${row.status}` },
-        h('span', { class: 'probe-script-id', text: row.id }),
-        h('span', { class: 'probe-script-status', text: row.status }),
-        h('span', { class: 'probe-script-note', text: `${row.note || ''}${row.bypass ? ` · via ${row.bypass}` : ''}` })
-      )));
+      setChildren(out, ...sorted.map((row) => {
+        const note = `${row.note || ''}${row.bypass ? ` · via ${row.bypass}` : ''}`;
+        /* The cell is one line with an ellipsis; the full note (and the
+           request/finding counts behind it) lives in the tooltip. */
+        const detail = [
+          note,
+          row.requests !== undefined ? `${row.requests} request(s)` : '',
+          row.findings !== undefined ? `${row.findings} finding(s)` : '',
+          row.cwe ? row.cwe : '',
+          row.severity ? row.severity : '',
+        ].filter(Boolean).join(' · ');
+        return h('div', { class: `probe-script-row is-${row.status}`, title: detail },
+          h('span', { class: 'probe-script-id', text: row.id }),
+          h('span', { class: 'probe-script-status', text: row.status }),
+          h('span', { class: 'probe-script-note', text: note })
+        );
+      }));
     }
 
     async function runProbeFromUi() {
@@ -2445,6 +2457,7 @@ const PAGES = {
       }
       const families = ($('probe-families')?.value || 'all').trim() || 'all';
       const maxRequests = Math.min(1000, Math.max(20, Number($('probe-max')?.value) || 800));
+      const targetsPerFamily = Math.min(20, Math.max(1, Number($('probe-targets')?.value) || 20));
       button.disabled = true;
       button.textContent = 'Running 19 scripts…';
       if ($('probe-badge')) {
@@ -2452,7 +2465,7 @@ const PAGES = {
         $('probe-badge').className = 'badge neutral running';
       }
       try {
-        const payload = { families, maxRequests, rateLimit: 10, persist: true };
+        const payload = { families, maxRequests, targetsPerFamily, rateLimit: 10, persist: true };
                 const cookie = ($('probe-cookie')?.value || '').trim();
                 if (cookie) payload.headers = { Cookie: cookie };
                 /* A pasted URL wins over the scan dropdown: the operator typed it for

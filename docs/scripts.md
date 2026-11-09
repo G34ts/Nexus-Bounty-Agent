@@ -104,6 +104,7 @@ module.exports = {
 | `ctx.finding({...})` | record a structured finding |
 | `ctx.sleep(ms)` | await a delay (capped at 30 s) |
 | `ctx.marker(prefix)` | unique marker for reflection tests |
+| `ctx.burst(requests, opts)` | last-byte-sync concurrent send; same result shape as `ctx.http`. See [family-scripts.md](family-scripts.md#concurrency-the-race-family) |
 | `ctx.budget` | `{ used, max }` |
 
 ### `ctx.http` options

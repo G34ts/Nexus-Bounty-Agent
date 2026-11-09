@@ -715,7 +715,11 @@ Cookie header from a **Low** security session. A WAF block page is a 302/403 and
 produces no finding; that is the correct result, not a template failure.
 
 The full architecture, template contract, API/event reference, DVWA walkthrough
-and limitations are in [`docs/scripts.md`](docs/scripts.md). The writeup research
+and limitations are in [`docs/scripts.md`](docs/scripts.md). The family-script
+layer (19 families × one declared verifier, the `proven | blocked | no-signal |
+not-applicable | skipped | error` vocabulary, and the `ctx.burst()` last-byte-sync
+send that makes the race family meaningful) is in
+[`docs/family-scripts.md`](docs/family-scripts.md). The writeup research
 that shaped the library (173 disclosed HackerOne reports, 21 classes, severity
 calibration and source links) is in
 [`docs/scripts-research.md`](docs/scripts-research.md).
