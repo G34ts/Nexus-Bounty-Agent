@@ -36,7 +36,7 @@ NexusBountyAgent/
    ├─ diagnosis-test.js   operator-facing error explanations
    ├─ nuclei-endpoints-test.js  endpoint selection + -stats-json parsing
    ├─ target-parse-test.js      host / host:port / URL grammar
-   ├─ hunt-test.js        payload forge + rule pack bounds (15 assertions)
+   ├─ hunt-test.js        payload forge + rule pack bounds (18 assertions)
    └─ mocks/              dev-only fake CLIs for every pipeline stage
 ```
 
@@ -45,9 +45,9 @@ NexusBountyAgent/
 ```bash
 npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
-npm run smoke        # 71 assertions against a throwaway DB
+npm run smoke        # 87 assertions against a throwaway DB
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # 204 assertions: endpoints, parsers, lab sinks, hunt, smoke
+npm test             # 404 assertions across 20 suites: endpoints, parsers, lab sinks, lifecycle, injector, smoke
 npm run prove        # 232/232 payloads against the vulnerability lab
 npm run prove:json   # …and write tests/payload-proof.json
 ```
@@ -182,6 +182,7 @@ rejected with a reason.
 | `katanaDepth` | `2` | crawl depth, 1-3 |
 | `maxEndpoints` | `40` | URLs handed to nuclei |
 | `skipStages[]` | none | `subfinder`, `dnsx`, `katana`, `nuclei` (httpx is required) |
+| `activeProbe` | `false` | run the payload injector over the discovered endpoints after nuclei |
 | `timeoutMinutes` | `20` | wall-clock budget; partial results are kept when it expires |
 
 Presets in the UI (`quick` / `standard` / `deep`) only pre-fill those fields.
@@ -348,6 +349,9 @@ into connection failures against a single dead URL.
 | GET | `/api/findings/:id` | finding + parsed proof + remediation (summary, steps, references) |
 | GET | `/api/audit` | who did what, when |
 | GET | `/api/hunt` | payload/rule counts, families, packs |
+| GET | `/api/families/preflight` | per-family readiness before a scan (`?tags=` or `?library=1`) |
+| GET | `/api/inject/families` | families the active probe can test |
+| POST | `/api/inject/run` | `{ scanId \| urls \| targets, families, maxRequests, persist }` → findings |
 | GET | `/api/payloads` | `?family=&context=&q=&tag=&limit=` — payload reference |
 | POST | `/api/payloads/synthesize` | `{ family, payload?, context?, encodings?, limit? }` → encoded variants |
 | GET | `/api/rules`, `/api/rules/:id` | rule packs + the manual checklist for each |
@@ -406,6 +410,13 @@ never by a guess:
   nuclei template tags the run was started with map onto it) and green with a hit
   count when a finding lands in that family. `lib/families.js` holds the
   tag -> family map, so the strip and the agent page cannot disagree.
+* **Pre-scan check** — pressing *Start scan* first calls
+  `GET /api/families/preflight`: every chip pulses ember while the server
+  verifies the family's payload set and encoder, then settles **blue** when it is
+  loaded and ready, or dims **red** with the reason it was held back (most often
+  "no selected template tag maps to this family"). The terminal keeps one line
+  per family, so a family that is not going to run is named before the first
+  request. The check is fail-open: if it cannot answer, the scan still starts.
 * **Process bar** — the line under the strip. It shows the stage, the exact argv
   the runner spawned and the live nuclei counter (percent, requests, matched,
   errors), then the last family that produced a finding.
@@ -604,6 +615,64 @@ full form). Every addition is a shape a 2026 WAF does not reliably block.
   conservative — severity/tags union, budget max, rate min, and a stage is only
   skipped when every selected pack skips it.
 
+### Active probe (payload injector)
+
+Nuclei answers "does a known template match". It does not put a payload into
+`?q=` and read the response. `lib/inject.js` does: it takes the endpoints a scan
+already discovered, injects one family at a time, and grades the response with a
+detector specific to that family.
+
+What it detects, by evidence type:
+
+* **Reflection** — XSS (raw payload in an HTML response), SSTI (`{{1337*7}}` →
+  `9359`), LFI (`root:x:0:0`, `[extensions]`), command injection (`uid=`, host
+  output).
+* **Error / differential** — SQLi (DB error strings, true/false body delta),
+  NoSQLi (operator payload flips a 401 to a 200).
+* **Protocol** — open redirect (cross-origin `Location`), CRLF (injected
+  response header), CORS (origin reflected with credentials), host header
+  (reflected in the page), 403 bypass (proxy header or path normalisation).
+* **Body** — GraphQL introspection, prototype pollution, deserialization
+  (recognised stream), XXE (external entity resolved).
+* **Token / network** — JWT `alg:none`, SSRF (loopback/metadata reached), cloud
+  metadata (IMDS), JNDI (resolver reached; blind OOB needs a collaborator).
+
+CLI:
+
+```bash
+npm run inject -- --scan scan_abc123 --families all --max 800
+npm run inject -- --url "https://target.example/search?q=test" --families xss,sqli
+npm run inject -- --url "https://target.example/api/login" --method POST \
+  --content-type application/json --body '{"user":"a","pass":"b"}' --families nosqli
+```
+
+API: `POST /api/inject/run` with `{ scanId }` or `{ urls: [] }` / `{ targets: [] }`,
+plus `families`, `maxRequests`, `rateLimit`, `perFamily`, `persist`. A scan run
+reuses the session cookie the scan harvested and persists findings with
+`template_id: active-probe-<family>`. The console exposes the same call under
+**Payloads → Active probe**.
+
+Limits, stated so a zero is not misread: no headless browser (DOM XSS is not
+executed), no blind OOB without an external collaborator, no JS-challenge
+solving, and a hard request budget. A 200-status WAF block page is detected and
+reported as blocked, never as a finding. Scan-discovered endpoints are GET URLs
+from katana, so body families (NoSQLi, GraphQL, proto, deser, XXE) need explicit
+`targets` with a method and body. It is a triage engine, not a Burp replacement.
+
+Enable **Advanced options → Active probe** (or send `activeProbe: true` with the
+scan) to run it automatically after nuclei. It reuses the scan's endpoint
+artifact and session headers, logs a `probe` stage, and persists findings like
+any other hit.
+
+To arm all 19 families in a nuclei scan, use this include-tag string:
+
+```
+xss,sqli,ssrf,ssti,lfi,open-redirect,xxe,rce,crlf,nosqli,jwt,graphql,prototype-pollution,cloud,bypass,cors,host-header,deserialization,jndi
+```
+
+`tests/inject-test.js` proves every family against the lab (23 assertions),
+including a benign endpoint and a 200-status WAF block page as negative controls.
+
 ### CVE freshness (KEV + NVD)
 
 `config/cve-feed.json` is generated by `tools/build-cve-feed.py` from two
@@ -764,7 +833,7 @@ backfilled with a fingerprint from what is already stored — without that, the
 first rescan would label all history as brand new.
 
 Covered by `tests/lifecycle-test.js` (27 assertions: normalisation, identity,
-state machine, target scoping) and `tests/lifecycle-api-test.js` (37 assertions:
+state machine, target scoping) and `tests/lifecycle-api-test.js` (38 assertions:
 two real scans over HTTP, diff routes, and a guard that
 `/api/findings/:id/history` is not shadowed by `/api/findings/:id`). Both run as
 part of `npm test`.

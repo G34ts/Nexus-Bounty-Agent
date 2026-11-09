@@ -274,6 +274,15 @@
                   </fieldset>
 
                   <fieldset class="skipset">
+                    <legend>Active probe</legend>
+                    <label class="checkline" for="active-probe">
+                      <input type="checkbox" id="active-probe" />
+                      <span>Inject the forge payloads into discovered parameters after nuclei</span>
+                    </label>
+                    <p class="hint">Bounded by NEXUS_PROBE_MAX (default 300 requests). Reuses the authenticated session.</p>
+                  </fieldset>
+
+                  <fieldset class="skipset">
                     <legend>Challenge handling</legend>
                     <label class="checkline" for="browser-session">
                       <input type="checkbox" id="browser-session" />
@@ -782,11 +791,38 @@ username=§admin§&password=password</textarea>
               </div>
             </fieldset>
             <button class="btn primary block" id="btn-synth" type="button">Synthesise variants</button>
-            <div class="synth-out" id="synth-out"></div>
-          </div>
-        </section>
-      </div>
-    </section>
+                        <div class="synth-out" id="synth-out"></div>
+                      </div>
+                    </section>
+                  </div>
+
+                  <section class="card" aria-labelledby="probe-title">
+                    <div class="card-head">
+                      <h2 id="probe-title">Active probe</h2>
+                      <span class="badge neutral" id="probe-badge">idle</span>
+                      <span class="spacer"></span>
+                      <span class="hint">Injects the forge payloads into a scan's endpoints</span>
+                    </div>
+                    <div class="card-body probe-body">
+                      <div class="field field--tight">
+                        <label for="probe-scan">Completed scan</label>
+                        <select class="input" id="probe-scan"></select>
+                      </div>
+                      <div class="field field--tight">
+                        <label for="probe-families">Families (all or comma list)</label>
+                        <input class="input" id="probe-families" type="text" value="all" spellcheck="false" autocomplete="off" />
+                      </div>
+                      <div class="field field--tight">
+                        <label for="probe-max">Request budget</label>
+                        <input class="input" id="probe-max" type="number" min="20" max="1000" step="10" value="800" />
+                      </div>
+                      <button class="btn primary block" id="btn-probe" type="button">Probe endpoints</button>
+                      <div class="probe-out" id="probe-out">
+                        <div class="empty"><strong>No probe yet</strong><span>Pick a completed scan. Findings persist like any other.</span></div>
+                      </div>
+                    </div>
+                  </section>
+                </section>
 
     <!-- ========================================================= profile -->
     <section class="view" id="view-profile" hidden aria-label="Profile">

@@ -1528,6 +1528,30 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
 .fam-chip[data-state='armed'] .fc-count { color: #ffc48a; }
 .fam-chip[data-state='hit'] { border-color: rgba(53, 211, 154, 0.55); background: rgba(53, 211, 154, 0.1); color: var(--ok); }
 .fam-chip[data-state='hit'] .fc-count { color: var(--ok); font-weight: 700; }
+/* Pre-scan states: checking pulses ember, ready settles blue (payload set
+   loaded), blocked dims red (the scan's tags cannot reach this family). */
+@keyframes fam-scan {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 122, 0, 0); border-color: rgba(255, 122, 0, 0.35); }
+  50% { box-shadow: 0 0 14px 2px rgba(255, 122, 0, 0.32); border-color: rgba(255, 122, 0, 0.8); }
+}
+.fam-chip[data-state='checking'] {
+  animation: fam-scan 1.1s ease-in-out infinite;
+  background: rgba(255, 122, 0, 0.1);
+  color: #ffc48a;
+}
+.fam-chip[data-state='ready'] {
+  border-color: rgba(77, 163, 255, 0.65);
+  background: rgba(77, 163, 255, 0.14);
+  color: #bcd9ff;
+  box-shadow: 0 0 12px rgba(77, 163, 255, 0.3);
+}
+.fam-chip[data-state='ready'] .fc-count { color: #9cc9ff; font-weight: 700; }
+.fam-chip[data-state='blocked'] {
+  border-color: rgba(255, 107, 129, 0.3);
+  background: rgba(255, 107, 129, 0.06);
+  color: rgba(255, 159, 176, 0.8);
+  opacity: 0.72;
+}
 
 .process-bar {
   display: flex;
@@ -2303,6 +2327,44 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
 .synth-body { display: flex; flex-direction: column; gap: 12px; }
 .checkgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
 .synth-out { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; }
+
+/* Active probe: run the forge payloads against a scan's endpoints. */
+.probe-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 140px;
+  gap: 10px;
+  align-items: end;
+}
+.probe-body .btn { grid-column: 1 / -1; }
+.probe-out {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 380px;
+  overflow-y: auto;
+}
+.probe-hit {
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.probe-hit-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 11px; }
+.probe-hit-head b { color: var(--danger); text-transform: uppercase; letter-spacing: 0.06em; }
+.probe-hit-head span { color: var(--ink); font-weight: 600; }
+.probe-hit-head code { color: var(--ink-2); font-size: 10px; overflow-wrap: anywhere; }
+.probe-hit-meta { color: var(--ink-2); font-size: 11px; margin-top: 4px; }
+.probe-hit pre {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+  font-size: 10.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink-3);
+}
 .synth-row {
   display: grid;
   grid-template-columns: 62px minmax(0, 1fr);
@@ -2874,6 +2936,21 @@ body.modal-open { overflow: hidden; }
 .fam-row { display: flex; align-items: center; gap: 8px; }
 .fam-row .fam { flex: 1; }
 .fam-row[data-enabled='false'] .fam { opacity: 0.55; }
+.fam-row[data-state='checking'] .fam {
+  animation: fam-scan 1.1s ease-in-out infinite;
+  border-color: rgba(255, 122, 0, 0.5);
+  background: rgba(255, 122, 0, 0.08);
+}
+.fam-row[data-state='ready'] .fam {
+  border-color: rgba(77, 163, 255, 0.55);
+  background: rgba(77, 163, 255, 0.1);
+  color: #cfe5ff;
+}
+.fam-row[data-state='ready'] .fam .fam-count { color: #9cc9ff; font-weight: 700; }
+.fam-row[data-state='blocked'] .fam {
+  border-color: rgba(255, 107, 129, 0.25);
+  opacity: 0.5;
+}
 
 /* ==========================================================================
    Burp Proxy settings dialog

@@ -185,6 +185,7 @@ async function waitForScan(scanId) {
     check('report still answers', report.status === 200);
     check('report carries lifecycle counts', typeof report.body?.lifecycle === 'object' && report.body.lifecycle !== null, JSON.stringify(report.body?.lifecycle));
     check('report carries the diff', report.body?.diff?.ok === true && report.body.diff.scanId === scan2);
+    check('report log tail carries text, not [object Object]', Array.isArray(report.body?.logTail) && report.body.logTail.length > 0 && report.body.logTail.every((l) => !l.includes('[object Object]')), report.body?.logTail?.[0]);
     check('report keeps its original shape', Array.isArray(report.body?.findings) && typeof report.body?.total === 'number');
 
     /* ---- old routes unchanged ---- */

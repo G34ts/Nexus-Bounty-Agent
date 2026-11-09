@@ -4,6 +4,51 @@ All notable changes to NEXUS-BOUNTY. Versions follow SemVer; patch releases
 carry backwards-compatible feature additions or fixes that do not change an
 existing contract.
 
+## [Unreleased]
+
+### Added
+
+- **Pre-scan payload-family readiness.** `GET /api/families/preflight` checks
+  every family before a scan starts: the library must hold payloads, the
+  encoder must derive at least one variant, and (unless `library=1`) a selected
+  template tag must map onto the family. The console paints the family strip
+  from the answer — ember pulse while checking, blue when the payload set is
+  loaded and ready, dim red with the reason when held — and the terminal keeps
+  one line per family. A family that is not going to run is now named before
+  the first request instead of disappearing into a zero-finding run. Covered by
+  `tests/families-test.js` (6 assertions) and `smoke-test.js` (3 assertions).
+- **Active probe / payload injector.** `lib/inject.js` takes a scan's endpoint
+  list (or explicit URLs) and injects the forge payloads one family at a time,
+  grading each response with a family-specific detector: reflection (XSS, SSTI,
+  LFI, CMDi), error/differential (SQLi, NoSQLi), protocol (open redirect, CRLF,
+  CORS, host header, 403 bypass), body (GraphQL, prototype pollution, deser,
+  XXE), token (JWT alg:none) and network (SSRF, IMDS, JNDI). GET/POST only, hard
+  request budget, rate limit, and a WAF block page stops that family instead of
+  producing a finding. Exposed as `POST /api/inject/run`, `npm run inject`, and
+  the **Payloads → Active probe** card. `tests/inject-test.js` proves all 19
+  families against the lab plus benign and WAF negative controls (23 assertions).
+  A scan can run it automatically with the `activeProbe` option: after nuclei it
+  reuses the endpoint artifact and session headers, logs a `probe` stage, and
+  persists findings into the same lifecycle/diff path.
+
+### Fixed
+
+- **Orphaned scans are closed on boot.** A crash or restart mid-pipeline left
+  the scan row `running` forever: the scans view counted it as active and drew
+  a RUNNING row that no process backed, while `/api/scans` reported an empty
+  `active` list. Boot now reaps `running`/`queued` scans the same way it already
+  reaped orphaned agent runs, marking them `failed` with `killed_by: 'restart'`
+  and a `finished_at` stamp. Covered by `tests/reap-test.js` (7 assertions).
+- **A malformed `?limit=` no longer 500s.** `/api/scans`, `/api/findings` and
+  `/api/audit` passed `Number('abc')` (NaN) straight into SQLite, which throws
+  `datatype mismatch`; the client got a 500 for a bad query string. Limits now
+  parse through one helper that falls back and clamps, and a non-numeric
+  `targetId` is a JSON 400 (`INVALID_TARGET_ID`). Covered in `smoke-test.js`.
+- **Report log tail no longer reads `[object Object]`.** `logTail` stringified
+  the `{ text, hits }` object returned by `redact()` instead of its `.text`
+  field, so every appendix line lost its content. The tail now carries the
+  redacted text. Covered in `lifecycle-api-test.js`.
+
 ## [0.7.2] — WAF-honest scanning and Burp hand-off
 
 A scan against a Cloudflare-fronted host reported "0 findings, clean run" while

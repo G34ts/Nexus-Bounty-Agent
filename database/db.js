@@ -392,6 +392,10 @@ const q = {
   finishScan: db.prepare(
     `UPDATE scans SET status = ?, stage = ?, finished_at = CURRENT_TIMESTAMP, killed_by = ? WHERE id = ?`
   ),
+  reapScans: db.prepare(
+    `UPDATE scans SET status = 'failed', finished_at = CURRENT_TIMESTAMP, killed_by = 'restart'
+      WHERE status IN ('running', 'queued')`
+  ),
   getScan: db.prepare(`SELECT * FROM scans WHERE id = ?`),
   listScans: db.prepare(`SELECT s.*, t.apex_domain FROM scans s
        JOIN targets t ON t.id = s.target_id
@@ -655,6 +659,11 @@ const api = {
 
   finishScan(id, status, stage = 'done', killedBy = null) {
     q.finishScan.run(String(status), String(stage), killedBy, id);
+  },
+
+  /** Close scans left running by a crash or restart; nothing is in flight yet. */
+  reapScans() {
+    return q.reapScans.run().changes;
   },
 
   getScan(id) {

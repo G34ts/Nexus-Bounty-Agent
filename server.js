@@ -35,11 +35,12 @@ const reportExport = require('./lib/report-export');
 const { endpointHost } = require('./lib/endpoints');
 const lifecycleModule = require('./lib/lifecycle');
 
-const { familiesForTags } = require('./lib/families');
+const { familiesForTags, preflight: familyPreflight } = require('./lib/families');
 const burpBridge = require('./lib/burp');
 const { BurpMirror } = require('./lib/burp-mirror');
 const rag = require('./lib/rag');
 const cveFeed = require('./lib/cve');
+const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META } = require('./lib/inject');
 
 // Every audit write goes through the same masking engine as the terminal and
 // the findings table - rejected input is exactly where credentials show up.
@@ -252,6 +253,20 @@ function redact(input) {
 
 /** Convenience: redact and keep only the text. */
 const clean = (s) => redact(s).text;
+
+/**
+ * Parse a `?limit=` query value.
+ *
+ * Anything non-numeric becomes the fallback instead of reaching SQLite: binding
+ * NaN throws "datatype mismatch" and turns a malformed client request into a
+ * 500. Negative and oversized values clamp to [1, max] so a query can never
+ * ask for an unbounded result set by accident.
+ */
+function queryLimit(value, fallback, max = 1000) {
+  const n = Number.parseInt(String(value ?? ''), 10);
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.min(n, max);
+}
 
 /* ========================================================================== *
  * 3. Scope firewall
@@ -1820,6 +1835,7 @@ const DEFAULT_SCAN_OPTIONS = {
     maxEndpoints: 40,
     skipStages: [],
     timeoutMinutes: 20,
+    activeProbe: false,
   };
 
 /**
@@ -1945,6 +1961,10 @@ function normaliseScanOptions(raw) {
   /* Optional headless-browser pass: solves a JS challenge and reuses the cookies
      for httpx/katana/nuclei. Off by default; it costs a browser launch. */
   options.browserSession = body.browserSession === true;
+
+  /* Optional payload-injector pass after nuclei. Off by default: it turns a
+     passive recon run into an active one, and the operator should choose that. */
+  options.activeProbe = body.activeProbe === true;
 
   /* Login credentials. Held in memory for this scan only: they are handed to
      the browser, never written to the database or the log. */
@@ -2932,7 +2952,97 @@ function summariseOptions(options) {
     maxEndpoints: options.maxEndpoints,
     skipStages: options.skipStages,
     timeoutMinutes: options.timeoutMinutes,
+    activeProbe: options.activeProbe,
   };
+}
+
+/**
+ * Payload-injector pass, run after nuclei when the operator opted in.
+ *
+ * It reuses the endpoint artifact the crawl already produced and the session
+ * headers the scan already harvested. Findings are persisted with the scan, so
+ * they land in the same lifecycle/diff/report path as a nuclei hit. A probe
+ * failure is logged and swallowed: the scan's findings are already saved.
+ */
+async function runActiveProbeStage(scan, target, options) {
+  const say = (text, warn = false) => {
+    broadcast(scan.id, {
+      type: warn ? 'warn' : 'log',
+      scanId: scan.id,
+      stage: 'probe',
+      raw: false,
+      data: `[probe] ${text}`,
+      ts: new Date().toISOString(),
+    });
+    try {
+      store.addEvents(scan.id, 'probe', [{ stream: warn ? 'stderr' : 'operator', line: `[probe] ${text}` }]);
+    } catch (_) { /* history is best effort */ }
+  };
+
+  const file = path.join(LOG_DIR, `${scan.id}.endpoints.txt`);
+  if (!fs.existsSync(file)) {
+    say('no endpoint artifact, skipping', true);
+    return;
+  }
+  const urls = fs.readFileSync(file, 'utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const seen = new Set();
+  const targets = [];
+  for (const raw of urls) {
+    let url;
+    try { url = new URL(raw); } catch (_) { continue; }
+    const key = `${url.host}${url.pathname}|${[...url.searchParams.keys()].sort().join(',')}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push(url.toString());
+  }
+  if (!targets.length) {
+    say('endpoint artifact is empty, skipping', true);
+    return;
+  }
+
+  const headers = {};
+  for (const line of options.headers || []) {
+    const at = line.indexOf(':');
+    if (at > 0) headers[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+
+  let families = familiesForTags(options.includeTags);
+  if (!families.length) families = INJECT_FAMILIES.slice();
+  const budget = Math.min(1000, Math.max(20, Number(process.env.NEXUS_PROBE_MAX || 300)));
+  say(`active probe · ${targets.length} endpoint(s) · ${families.length} famil${families.length === 1 ? 'y' : 'ies'} · ${budget} request budget`);
+
+  const result = await runProbe({
+    targets: targets.map((url) => ({ url, headers })),
+    families,
+    maxRequests: budget,
+    rateLimit: Math.min(50, Math.max(1, Number(options.rateLimit) || 10)),
+    timeoutMs: 8000,
+    shouldStop: () => scan.killed || scan.timedOut,
+    log: (line) => say(line),
+  });
+
+  for (const hit of result.findings) {
+    store.addFinding({
+      targetId: target.id,
+      scanId: scan.id,
+      severity: hit.severity,
+      title: `${INJECT_META[hit.family].title} · ${hit.family}`,
+      endpoint: hit.endpoint,
+      rawProof: JSON.stringify({ source: 'active-probe', ...hit }),
+      templateId: `active-probe-${hit.family}`,
+      tags: hit.family,
+      matcher: `${hit.family}:${hit.param || ''}`,
+    });
+  }
+  say(`active probe done · ${result.findings.length} finding(s) · ${result.requests} request(s)`);
+  store.audit('scan.active_probe', {
+    scanId: scan.id,
+    target: target.apex_domain,
+    requests: result.requests,
+    findings: result.findings.length,
+    persisted: result.findings.length,
+    families: families.length,
+  });
 }
 
 async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
@@ -3014,6 +3124,26 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
       if (scan.killed) finalStatus = 'killed';
       else if (scan.timedOut) finalStatus = 'failed';
       else finalStatus = result || 'completed';
+
+      /* Optional payload-injector pass, after the passive pipeline has produced
+         its endpoint list. Failure is contained: the scan's own findings are
+         already persisted, and losing this pass is cheaper than losing the run. */
+      if (options.activeProbe && finalStatus === 'completed') {
+        try {
+          await runActiveProbeStage(scan, target, options);
+          if (scan.killed) finalStatus = 'killed';
+          else if (scan.timedOut) finalStatus = 'failed';
+        } catch (err) {
+          broadcast(scanId, {
+            type: 'warn',
+            scanId,
+            stage: 'probe',
+            data: `[probe] pass failed: ${clean(err.message)}`,
+            ts: new Date().toISOString(),
+          });
+          store.audit('scan.active_probe_error', { scanId, error: clean(err.message) });
+        }
+      }
     } catch (err) {
       finalStatus = 'failed';
       broadcast(scanId, {
@@ -3377,7 +3507,7 @@ app.post(
 app.get('/api/scans', (req, res) => {
   res.json({
     ok: true,
-    scans: store.listScans(Number(req.query.limit || 50)),
+    scans: store.listScans(queryLimit(req.query.limit, 50, 1000)),
     active: [...activeScans.values()].filter((s) => s.status === 'running').map((s) => ({
       scanId: s.id,
       target: s.apex,
@@ -3663,8 +3793,14 @@ app.get('/api/findings/:id', (req, res) => {
 });
 
 app.get('/api/findings', (req, res) => {
-  const targetId = req.query.targetId ? Number(req.query.targetId) : null;
-  const findings = targetId ? store.findingsForTarget(targetId) : store.listFindings(Number(req.query.limit || 200));
+  let targetId = null;
+  if (req.query.targetId !== undefined && req.query.targetId !== '') {
+    targetId = Number(req.query.targetId);
+    if (!Number.isInteger(targetId) || targetId < 1) {
+      return res.status(400).json({ ok: false, error: 'INVALID_TARGET_ID' });
+    }
+  }
+  const findings = targetId ? store.findingsForTarget(targetId) : store.listFindings(queryLimit(req.query.limit, 200, 5000));
   res.json({ ok: true, findings, counts: store.severityCounts() });
 });
 
@@ -3775,7 +3911,7 @@ app.post('/api/findings/:id/resolve', (req, res) => {
 });
 
 app.get('/api/audit', (req, res) => {
-  res.json({ ok: true, entries: store.listAudit(Number(req.query.limit || 100)) });
+  res.json({ ok: true, entries: store.listAudit(queryLimit(req.query.limit, 100, 1000)) });
 });
 
 /* ----------------------------- hunt library ----------------------------- *
@@ -3995,6 +4131,141 @@ app.get('/api/checklist/:id', (req, res) => {
   res.json({ ok: true, class: row, payloads });
 });
 
+/* Pre-scan family readiness: which payload families the selected template tags
+   can actually exercise, and whether each one loads. The console calls this
+   before a scan starts, so a family that never ran is visible in the terminal
+   instead of hiding inside a zero-finding run. `library=1` skips the tag gate
+   and answers the payload page's question: is this family loaded and encodable
+   at all. */
+app.get('/api/families/preflight', (req, res) => {
+  const libraryOnly = req.query.library === '1' || req.query.library === 'true';
+  const tags = libraryOnly
+    ? ''
+    : String(req.query.tags ?? '').trim() || DEFAULT_SCAN_OPTIONS.includeTags;
+  res.json({ ok: true, libraryOnly, ...familyPreflight(tags) });
+});
+
+/* Active probe: the payload injector. Nuclei matches known templates; this
+   route puts a payload into every parameter it can see and grades the response
+   with a detector specific to the family. Bounded and synchronous: the request
+   budget is capped so a console call cannot turn into an unbounded scan. */
+app.get('/api/inject/families', (req, res) => {
+  res.json({
+    ok: true,
+    families: INJECT_FAMILIES.map((id) => ({ id, ...INJECT_META[id] })),
+  });
+});
+
+app.post('/api/inject/run', asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const scanId = typeof body.scanId === 'string' && body.scanId ? body.scanId : null;
+  let scan = null;
+  let targetId = body.targetId ? Number(body.targetId) : null;
+  let urls = [];
+  let headers = {};
+
+  if (scanId) {
+    scan = store.getScan(scanId);
+    if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+    targetId = scan.target_id;
+    const target = store.getTarget(scan.target_id);
+    const file = path.join(LOG_DIR, `${scanId}.endpoints.txt`);
+    if (!fs.existsSync(file)) {
+      return res.status(404).json({ ok: false, error: 'NO_ENDPOINTS', detail: 'the scan has no endpoint artifact yet' });
+    }
+    urls = fs.readFileSync(file, 'utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    /* Reuse the authenticated session the scan already harvested. */
+    const entry = browserSession.get(target?.apex_domain || '');
+    if (entry) {
+      for (const line of browserSession.scannerHeaders(entry)) {
+        const at = line.indexOf(':');
+        if (at > 0) headers[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+      }
+    }
+  } else if (Array.isArray(body.urls)) {
+    urls = body.urls.map((u) => String(u));
+  } else if (!Array.isArray(body.targets)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_TARGETS', detail: 'send scanId, urls[] or targets[]' });
+  }
+
+  if (body.headers && typeof body.headers === 'object') {
+    for (const [name, value] of Object.entries(body.headers)) {
+      if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/.test(name)) continue;
+      if (/[\r\n]/.test(String(value))) continue;
+      headers[name] = String(value);
+    }
+  }
+
+  const requested = String(body.families ?? 'all').toLowerCase();
+  const familyList = requested === 'all'
+    ? INJECT_FAMILIES.slice()
+    : requested.split(',').map((s) => s.trim()).filter(Boolean);
+  const unknown = familyList.filter((family) => !INJECT_FAMILIES.includes(family));
+  if (unknown.length) {
+    return res.status(400).json({ ok: false, error: 'INVALID_FAMILIES', detail: unknown.join(', ') });
+  }
+
+  let targets;
+  if (Array.isArray(body.targets)) {
+    targets = body.targets;
+  } else {
+    const seen = new Set();
+    targets = [];
+    for (const raw of urls) {
+      let url;
+      try { url = new URL(raw); } catch (_) { continue; }
+      const key = `${url.host}${url.pathname}|${[...url.searchParams.keys()].sort().join(',')}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push({ url: url.toString(), headers });
+    }
+    targets.sort((a, b) => {
+      const count = (t) => { try { return [...new URL(t.url).searchParams.keys()].length; } catch (_) { return 0; } };
+      return count(b) - count(a);
+    });
+  }
+  if (!targets.length) {
+    return res.status(400).json({ ok: false, error: 'INVALID_TARGETS', detail: 'no usable endpoint' });
+  }
+
+  const result = await runProbe({
+    targets,
+    families: familyList,
+    maxRequests: Math.min(1000, Math.max(1, Number(body.maxRequests) || 800)),
+    rateLimit: Math.min(50, Math.max(0, Number(body.rateLimit ?? 10))),
+    perFamily: Math.min(10, Math.max(2, Number(body.perFamily) || 5)),
+    timeoutMs: Math.min(15000, Math.max(1000, Number(body.timeoutMs) || 8000)),
+    log: (line) => console.log(`[inject] ${line}`),
+  });
+
+  let persisted = 0;
+  if (targetId && body.persist !== false) {
+    for (const hit of result.findings) {
+      store.addFinding({
+        targetId,
+        scanId,
+        severity: hit.severity,
+        title: `${INJECT_META[hit.family].title} · ${hit.family}`,
+        endpoint: hit.endpoint,
+        rawProof: JSON.stringify({ source: 'active-probe', ...hit }),
+        templateId: `active-probe-${hit.family}`,
+        tags: hit.family,
+        matcher: `${hit.family}:${hit.param || ''}`,
+      });
+      persisted += 1;
+    }
+  }
+
+  store.audit('inject.run', {
+    scanId,
+    targetId,
+    requests: result.requests,
+    findings: result.findings.length,
+    persisted,
+  });
+  res.json({ ok: true, ...result, persisted });
+}));
+
 app.get('/api/hunt', (req, res) => {
   res.json({
     ok: true,
@@ -4175,7 +4446,7 @@ function buildScanReport(scanId) {
      else that leaves the process. */
   const logTail = events
     .slice(-60)
-    .map((e) => `[${e.stage}] ${String(redact(String(e.line || '')) ?? '').slice(0, 400)}`);
+    .map((e) => `[${e.stage}] ${redact(String(e.line || '')).text.slice(0, 400)}`);
 
   return {
     ok: true,
@@ -4458,7 +4729,7 @@ app.post('/api/agent/loop', async (req, res) => {
 });
 
 app.get('/api/agent/runs', (req, res) => {
-  res.json({ ok: true, runs: store.listAgentRuns(Number(req.query.limit || 20)) });
+  res.json({ ok: true, runs: store.listAgentRuns(queryLimit(req.query.limit, 20, 100)) });
 });
 
 app.get('/api/agent/runs/:id', (req, res) => {
@@ -4686,10 +4957,16 @@ if (!LOOPBACK_BINDS.has(BIND) && !API_TOKEN) {
 }
 
 /* A restart orphans in-flight loops: close them out instead of leaving a
-   permanently "running" row in the UI. */
+   permanently "running" row in the UI. Scans need the same treatment as agent
+   runs - a crash mid-pipeline otherwise leaves a phantom RUNNING row and an
+   "active" count that no process backs. */
 try {
   const reaped = store.reapAgentRuns();
   if (reaped) console.log(`[agent] closed ${reaped} interrupted run(s)`);
+} catch (_) {}
+try {
+  const reapedScans = store.reapScans();
+  if (reapedScans) console.log(`[scans] closed ${reapedScans} interrupted scan(s)`);
 } catch (_) {}
 
 server.listen(PORT, BIND, () => {

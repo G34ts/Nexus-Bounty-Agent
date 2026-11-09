@@ -50,6 +50,7 @@
     armedFamilies: [],
     familiesLoaded: false,
     familyHits: 0,
+    preflightLog: [],
   };
 
   for (const stage of STAGES) state.stages[stage.name] = { state: 'pending', count: 0 };
@@ -395,10 +396,11 @@
     return Object.values(state.families);
   }
 
-  function resetFamilies() {
+  function resetFamilies({ keepPreflight = false } = {}) {
     for (const family of familyList()) {
       family.hits = 0;
-      family.state = 'idle';
+      const verdict = family.state === 'ready' || family.state === 'blocked';
+      if (!keepPreflight || !verdict) family.state = 'idle';
     }
     state.familyHits = 0;
     setProcessHit('');
@@ -409,8 +411,15 @@
   function applyArmedFamilies() {
     const armed = new Set(state.armedFamilies || []);
     for (const family of familyList()) {
-      if (armed.has(family.id)) family.state = family.state === 'hit' ? 'hit' : 'armed';
-      else if (family.state === 'armed') family.state = 'idle';
+      if (armed.has(family.id)) {
+        /* Keep the preflight verdict: blue means the payload set loaded, and it
+           stays blue through the run until a hit turns the chip green. */
+        family.state = family.state === 'hit' ? 'hit'
+          : (family.state === 'ready' || family.state === 'blocked') ? family.state
+            : 'armed';
+      } else if (family.state === 'armed') {
+        family.state = 'idle';
+      }
     }
   }
 
@@ -418,6 +427,75 @@
     state.armedFamilies = Array.isArray(ids) ? ids.slice() : [];
     applyArmedFamilies();
     renderFamilies();
+  }
+
+  /**
+   * Pre-scan family check.
+   *
+   * Every chip pulses while the server verifies the family's payload set and
+   * encoder, then settles blue when ready or dims red with the reason it was
+   * held back. Runs before `/api/scan/start`, so a family that is not going to
+   * run is named in the terminal instead of disappearing into a zero-finding
+   * run. The request is fail-open: a preflight that cannot answer never blocks
+   * a scan the operator asked for.
+   */
+  async function preflightFamilies(tags) {
+    const list = familyList();
+    if (!list.length) return null;
+    state.preflightLog = [];
+    const say = (text, kind = 'sys') => {
+      state.preflightLog.push({ text, kind });
+      if (state.preflightLog.length > 40) state.preflightLog.shift();
+      writeLine(text, kind, 'nexus');
+    };
+    for (const family of list) family.state = 'checking';
+    renderFamilies();
+    say('[nexus] preflight · checking payload families…');
+
+    let body = null;
+    try {
+      const qs = new URLSearchParams({ tags: tags || '' });
+      const res = await fetch(`/api/families/preflight?${qs}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      body = await res.json();
+    } catch (err) {
+      for (const family of list) family.state = 'idle';
+      renderFamilies();
+      say(`[nexus] preflight unavailable · ${err.message} · carrying on`, 'warn');
+      return null;
+    }
+
+    const verdict = new Map((body.families || []).map((row) => [row.id, row]));
+    let ready = 0;
+    for (const family of list) {
+      const row = verdict.get(family.id);
+      if (!row) {
+        family.state = 'idle';
+        continue;
+      }
+      family.state = row.state === 'ready' ? 'ready' : 'blocked';
+      family.preflightReason = row.reason || '';
+      if (row.state === 'ready') ready += 1;
+      const chip = $('family-strip')?.querySelector(`[data-family="${family.id}"]`);
+      if (chip) {
+        chip.title = row.state === 'ready'
+          ? `${family.label} · ${row.count} payload(s), ${row.variants} variant(s) · ready`
+          : `${family.label} · held: ${row.reason}`;
+      }
+      renderFamilies();
+      say(
+        `[nexus] preflight · ${family.short} ${row.state === 'ready' ? 'ready' : `held (${row.reason})`}`,
+        row.state === 'ready' ? 'sys' : 'warn'
+      );
+      await new Promise((resolve) => setTimeout(resolve, 55));
+    }
+
+    const held = list.length - ready;
+    say(
+      `[nexus] preflight done · ${ready} ready · ${held} held back${body.armed?.length ? ` · tag-armed: ${body.armed.join(', ')}` : ' · no tag maps to an injection family'}`,
+      held ? 'warn' : 'sys'
+    );
+    return body;
   }
 
   function noteFamilyHit(ids) {
@@ -1489,7 +1567,7 @@
     if (page === 'burp') loadBurp().catch(() => {});
     if (page === 'report') renderReport();
     if (page === 'scans') renderScans(state.scans);
-    if (page === 'payloads') ensurePayloads().catch(() => toast('Payload library unavailable.', true));
+    if (page === 'payloads') { ensurePayloads().catch(() => toast('Payload library unavailable.', true)); loadProbeScans().catch(() => {}); }
     if (page === 'profile') loadProfile().catch(() => toast('Profile unavailable.', true));
     if (page === 'console') {
       replayLog();
@@ -1646,8 +1724,12 @@
     if (activity) activity.replaceChildren();
     const rawView = $('view-raw');
     if (rawView) rawView.replaceChildren();
+    /* The preflight ran before this scan existed on the server, so the
+       scan-start reset would otherwise wipe the only record of which families
+       were ready. Replay it into the new run's terminal. */
+    for (const line of state.preflightLog) writeLine(line.text, line.kind, 'nexus');
     resetStages();
-    resetFamilies();
+    resetFamilies({ keepPreflight: true });
     setProcess('scan', `target ${target || '—'} · warming up`);
     state.assets = [];
     updateCounters(state.progress);
@@ -1784,7 +1866,7 @@
 
   /* ----------------------------------------------------------- payload forge */
   const FAMILY_STORE = 'nexus.payload-families';
-  const forge = { loaded: false, families: [], rows: [], family: null, query: '', counts: null, enabled: new Set() };
+  const forge = { loaded: false, families: [], rows: [], family: null, query: '', counts: null, enabled: new Set(), readiness: new Map() };
 
   function loadEnabledFamilies(ids) {
     let saved = null;
@@ -1829,6 +1911,24 @@
         else forge.enabled.delete(fam.id);
         updateFamFooter();
         row.dataset.enabled = String(box.checked);
+        /* Activation feedback: the row pulses while the family's payload set is
+           reloaded from the library, then settles blue (ready) or dims red. */
+        const verdict = forge.readiness.get(fam.id);
+        if (!box.checked) {
+          row.dataset.state = 'idle';
+          row.title = fam.label;
+          return;
+        }
+        row.dataset.state = 'checking';
+        row.title = `${fam.label} · checking payload set…`;
+        setTimeout(() => {
+          row.dataset.state = verdict?.state || 'idle';
+          row.title = verdict?.state === 'ready'
+            ? `${fam.label} · ${verdict.count} payload(s), ${verdict.variants} variant(s) · ready`
+            : verdict?.state
+              ? `${fam.label} · held: ${verdict.reason}`
+              : fam.label;
+        }, 360);
       });
 
       const btn = h('button', {
@@ -1843,7 +1943,10 @@
       );
       btn.addEventListener('click', () => selectFamily(fam.id));
 
-      const row = h('div', { class: 'fam-row', dataset: { enabled: String(box.checked) } }, box, btn);
+      const row = h('div', { class: 'fam-row', dataset: { enabled: String(box.checked), state: box.checked ? (forge.readiness.get(fam.id)?.state || 'idle') : 'idle' } }, box, btn);
+      const verdict = forge.readiness.get(fam.id);
+      if (verdict?.state === 'ready') row.title = `${fam.label} · ${verdict.count} payload(s), ${verdict.variants} variant(s) · ready`;
+      else if (verdict?.state) row.title = `${fam.label} · held: ${verdict.reason}`;
       return row;
     });
     setChildren(host, ...items);
@@ -1949,19 +2052,118 @@
   }
 
   async function ensurePayloads() {
-    if (forge.loaded) return;
-    const data = await api('/api/hunt');
-    forge.loaded = true;
-    forge.families = data.families || [];
-    forge.counts = data.counts || null;
-    loadEnabledFamilies(forge.families.map((fam) => fam.id));
-    if ($('chip-payloads')) $('chip-payloads').textContent = String(data.counts?.payloads ?? 0);
-    if ($('chip-families')) $('chip-families').textContent = String(data.counts?.families ?? 0);
-    if ($('chip-rules')) $('chip-rules').textContent = String(data.counts?.rules ?? 0);
-    if ($('nav-payloads')) $('nav-payloads').textContent = String(data.counts?.payloads ?? 0);
-    renderFamilyList();
-    buildSynthFamilies();
-    await selectFamily(forge.families[0]?.id || 'xss');
+      if (forge.loaded) return;
+      const data = await api('/api/hunt');
+      forge.loaded = true;
+      forge.families = data.families || [];
+      forge.counts = data.counts || null;
+      loadEnabledFamilies(forge.families.map((fam) => fam.id));
+      if ($('chip-payloads')) $('chip-payloads').textContent = String(data.counts?.payloads ?? 0);
+      if ($('chip-families')) $('chip-families').textContent = String(data.counts?.families ?? 0);
+      if ($('chip-rules')) $('chip-rules').textContent = String(data.counts?.rules ?? 0);
+      if ($('nav-payloads')) $('nav-payloads').textContent = String(data.counts?.payloads ?? 0);
+      await loadForgeReadiness();
+      renderFamilyList();
+      buildSynthFamilies();
+      await selectFamily(forge.families[0]?.id || 'xss');
+    }
+
+    /** Library-only readiness for the payload page: every family's payload set and
+        encoder are checked before the rows paint, so an enabled family is blue
+        (loaded) rather than silently assumed. */
+    async function loadForgeReadiness() {
+      try {
+        const res = await fetch('/api/families/preflight?library=1');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = await res.json();
+        forge.readiness = new Map((body.families || []).map((row) => [row.id, row]));
+      } catch (_) {
+        forge.readiness = new Map();
+      }
+    }
+
+  /* ------------------------------------------------------------- active probe */
+  async function loadProbeScans() {
+    const select = $('probe-scan');
+    if (!select) return;
+    try {
+      const { scans } = await api('/api/scans?limit=50');
+      const usable = (scans || []).filter((scan) => scan.status === 'completed' || scan.status === 'killed');
+      if (!usable.length) {
+        setChildren(select, h('option', { value: '', text: 'no completed scan' }));
+        return;
+      }
+      setChildren(select, ...usable.map((scan) => h('option', {
+        value: scan.id,
+        text: `${scan.id} · ${scan.apex_domain || scan.target || 'target'} · ${scan.status}`,
+      })));
+    } catch (_) {
+      setChildren(select, h('option', { value: '', text: 'scan list unavailable' }));
+    }
+  }
+
+  function renderProbeFindings(result) {
+    const out = $('probe-out');
+    if (!out) return;
+    if (!result.findings?.length) {
+      setChildren(out, h('div', { class: 'empty' },
+        h('strong', { text: 'No findings' }),
+        h('span', { text: `${result.requests} request(s) across ${result.targets} endpoint(s).` })
+      ));
+      return;
+    }
+    setChildren(out, ...result.findings.map((hit) => h('div', { class: 'probe-hit' },
+      h('div', { class: 'probe-hit-head' },
+        h('b', { text: hit.severity }),
+        h('span', { text: hit.family }),
+        h('code', { text: hit.endpoint })
+      ),
+      h('div', { class: 'probe-hit-meta', text: `${hit.param || '(body)'} · ${hit.evidence?.matched || ''}` }),
+      h('pre', { text: hit.payload })
+    )));
+  }
+
+  async function runProbeFromUi() {
+    const button = $('btn-probe');
+    const scanId = $('probe-scan')?.value || '';
+    if (!scanId) {
+      toast('Pick a completed scan first.', true);
+      return;
+    }
+    const families = ($('probe-families')?.value || 'all').trim() || 'all';
+    const maxRequests = Math.min(1000, Math.max(20, Number($('probe-max')?.value) || 800));
+    button.disabled = true;
+    button.textContent = 'Probing…';
+    if ($('probe-badge')) {
+      $('probe-badge').textContent = 'running';
+      $('probe-badge').className = 'badge neutral running';
+    }
+    try {
+      const result = await api('/api/inject/run', {
+        method: 'POST',
+        body: JSON.stringify({ scanId, families, maxRequests, rateLimit: 10, persist: true }),
+      });
+      if ($('probe-badge')) {
+        $('probe-badge').textContent = `${result.findings.length} finding(s) · ${result.requests} req`;
+        $('probe-badge').className = 'badge' + (result.findings.length ? '' : ' neutral');
+      }
+      renderProbeFindings(result);
+      toast(`${result.findings.length} finding(s), ${result.persisted} persisted`);
+      loadFindings().catch(() => {});
+    } catch (err) {
+      if ($('probe-badge')) {
+        $('probe-badge').textContent = 'error';
+        $('probe-badge').className = 'badge neutral';
+      }
+      setChildren($('probe-out'), h('div', { class: 'empty' },
+        h('strong', { text: 'Probe failed' }),
+        h('span', { text: err.body?.detail || err.body?.error || err.message })
+      ));
+      toast(`${err.body?.error || 'error'}: ${err.message}`, true);
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Probe endpoints';
+    }
   }
 
   /* ---------------------------------------------------------------- profile */
@@ -2926,6 +3128,7 @@
       maxEndpoints: num('max-endpoints'),
       timeoutMinutes: num('timeout'),
       skipStages,
+      activeProbe: Boolean($('active-probe')?.checked),
       browserSession: Boolean($('browser-session')?.checked),
       credentials: (() => {
         const username = $('login-user')?.value.trim() || '';
@@ -2950,9 +3153,11 @@
 
   async function startScanFor(target) {
     try {
+      const options = collectOptions();
+      await preflightFamilies(options.includeTags);
       const result = await api('/api/scan/start', {
         method: 'POST',
-        body: JSON.stringify({ targetId: target.id, options: collectOptions() }),
+        body: JSON.stringify({ targetId: target.id, options }),
       });
       beginScan(result.scanId, result.target);
     } catch (err) {
@@ -3020,6 +3225,8 @@
 
       let options = mergeSeeds(collectOptions(), seeds);
       options = mergePorts(options, port);
+
+      await preflightFamilies(options.includeTags);
 
       const result = await api('/api/scan/start', {
         method: 'POST',
@@ -3129,6 +3336,8 @@
     renderPayloads();
     buildSynthFamilies();
   });
+
+  if ($('btn-probe')) $('btn-probe').addEventListener('click', runProbeFromUi);
 
   /* report modal */
   const modal = $('report-modal');

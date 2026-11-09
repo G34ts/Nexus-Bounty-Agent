@@ -205,6 +205,15 @@ function watchScan(timeoutMs = 45000) {
     assert('health advertises guardrails', Boolean(health.guardrails) && health.guardrails.shellExecution === false);
     assert('mock tools resolve via NEXUS_BIN_*', health.tools.every((t) => t.available), health.tools.map((t) => `${t.tool}=${t.available}`).join(' '));
 
+    /* Pre-scan family readiness: the console paints chips from this answer. */
+    const preflight = await req('/api/families/preflight?tags=xss,sqli');
+    const preflightReady = (preflight.body?.families || []).filter((f) => f.state === 'ready').map((f) => f.id).join(',');
+    assert('family preflight arms exactly the selected tags', preflight.status === 200 && preflightReady === 'xss,sqli', preflightReady);
+    const libraryPreflight = await req('/api/families/preflight?library=1');
+    assert('library preflight marks every family ready', libraryPreflight.status === 200 && libraryPreflight.body?.ready === 19, `${libraryPreflight.body?.ready}/19`);
+    const defaultPreflight = await req('/api/families/preflight');
+    assert('default preflight holds injection families', defaultPreflight.status === 200 && defaultPreflight.body?.ready === 0, `${defaultPreflight.body?.ready} ready`);
+
     const page = await fetch(BASE + '/');
     const html = await page.text();
     assert('static frontend served', page.status === 200 && html.includes('NEXUS'), `HTTP ${page.status}`);
@@ -570,6 +579,17 @@ function watchScan(timeoutMs = 45000) {
     const audit = await req('/api/audit?limit=50');
     const events = (audit.body?.entries || []).map((e) => e.event);
     assert('audit log captured lifecycle events', ['scan.start', 'scan.kill', 'target.rejected'].every((e) => events.includes(e)), [...new Set(events)].join(', ').slice(0, 120));
+
+    /* A malformed ?limit= used to reach SQLite as NaN and throw
+       "datatype mismatch", turning a bad client request into a 500. */
+    const badLimit = await req('/api/scans?limit=abc');
+    assert('malformed scans limit falls back instead of 500', badLimit.status === 200 && Array.isArray(badLimit.body?.scans), `HTTP ${badLimit.status}`);
+    const badFindingsLimit = await req('/api/findings?limit=abc');
+    assert('malformed findings limit falls back instead of 500', badFindingsLimit.status === 200 && Array.isArray(badFindingsLimit.body?.findings), `HTTP ${badFindingsLimit.status}`);
+    const badAuditLimit = await req('/api/audit?limit=abc');
+    assert('malformed audit limit falls back instead of 500', badAuditLimit.status === 200 && Array.isArray(badAuditLimit.body?.entries), `HTTP ${badAuditLimit.status}`);
+    const badTargetId = await req('/api/findings?targetId=abc');
+    assert('non-numeric targetId is a JSON 400', badTargetId.status === 400 && badTargetId.body?.error === 'INVALID_TARGET_ID', `HTTP ${badTargetId.status}`);
 
     const notFound = await req('/api/nope');
     assert('unknown API route returns JSON 404', notFound.status === 404 && notFound.body?.error === 'NOT_FOUND');
