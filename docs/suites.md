@@ -14,6 +14,12 @@ Both refuse to start unless `config/scope.json` allows the host. A private lab
 must be listed in `privateAllowlist` (the shipped file already allows
 `192.168.3.0/24`).
 
+`evolve` accepts `--user`/`--pass` (it finds the login form on `/login`,
+`/login.php`, `/signin`, `/auth/login` or the entry page and submits it) or
+`--cookie` for a pre-existing session. Without one of those, an app behind a
+login exposes only the login form and every class reports "no point selected" —
+which is not the same as clean.
+
 ---
 
 ## 1. `dvwa` — DVWA full-lab audit
