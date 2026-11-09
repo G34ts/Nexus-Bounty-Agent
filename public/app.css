@@ -3397,3 +3397,25 @@ body.modal-open { overflow: hidden; }
   .script-run-row { grid-template-columns: 120px 90px 1fr 70px 60px; }
   .script-run-row time { display: none; }
 }
+
+/* family scripts: one row per family, status first */
+.probe-scripts { display: flex; flex-direction: column; gap: 2px; margin: 10px 0 4px; }
+.probe-script-row {
+  display: grid;
+  grid-template-columns: 96px 92px 1fr;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.probe-script-id { font-family: var(--mono, ui-monospace, monospace); color: var(--ink, #e8e8ea); }
+.probe-script-status { text-transform: uppercase; letter-spacing: 0.06em; font-size: 10px; font-weight: 700; }
+.probe-script-note { color: var(--muted, #8b8b93); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.probe-script-row.is-proven .probe-script-status { color: #ff5c5c; }
+.probe-script-row.is-blocked .probe-script-status { color: #e0b341; }
+.probe-script-row.is-no-signal .probe-script-status { color: #6fbf73; }
+.probe-script-row.is-not-applicable .probe-script-status,
+.probe-script-row.is-skipped .probe-script-status { color: #6b6b73; }
+.probe-script-row.is-error .probe-script-status { color: #c86bff; }

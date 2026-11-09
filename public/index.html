@@ -809,24 +809,35 @@ username=§admin§&password=password</textarea>
                       <span class="hint">Injects the forge payloads into a scan's endpoints</span>
                     </div>
                     <div class="card-body probe-body">
-                      <div class="field field--tight">
-                        <label for="probe-scan">Completed scan</label>
-                        <select class="input" id="probe-scan"></select>
-                      </div>
-                      <div class="field field--tight">
-                        <label for="probe-families">Families (all or comma list)</label>
-                        <input class="input" id="probe-families" type="text" value="all" spellcheck="false" autocomplete="off" />
-                      </div>
-                      <div class="field field--tight">
-                        <label for="probe-max">Request budget</label>
-                        <input class="input" id="probe-max" type="number" min="20" max="1000" step="10" value="800" />
-                      </div>
-                      <button class="btn primary block" id="btn-probe" type="button">Probe endpoints</button>
-                      <div class="probe-out" id="probe-out">
-                        <div class="empty"><strong>No probe yet</strong><span>Pick a completed scan. Findings persist like any other.</span></div>
-                      </div>
-                    </div>
-                  </section>
+                                          <div class="field field--tight">
+                                            <label for="probe-scan">Completed scan</label>
+                                            <select class="input" id="probe-scan"></select>
+                                          </div>
+                                          <div class="field field--tight">
+                                            <label for="probe-target">…or a target URL (no scan needed)</label>
+                                            <input class="input" id="probe-target" type="text" spellcheck="false" autocomplete="off"
+                                                   placeholder="http://192.168.3.2/vulnerabilities/sqli/?id=1" />
+                                          </div>
+                                          <div class="field field--tight">
+                                            <label for="probe-families">Families (all or comma list)</label>
+                                            <input class="input" id="probe-families" type="text" value="all" spellcheck="false" autocomplete="off" />
+                                          </div>
+                                          <div class="field field--tight">
+                                                                  <label for="probe-cookie">Cookie (optional, for authenticated endpoints)</label>
+                                                                  <input class="input" id="probe-cookie" type="text" spellcheck="false" autocomplete="off"
+                                                                         placeholder="PHPSESSID=…; security=low" />
+                                                                </div>
+                                                                <div class="field field--tight">
+                                                                  <label for="probe-max">Request budget</label>
+                                            <input class="input" id="probe-max" type="number" min="20" max="1000" step="10" value="800" />
+                                          </div>
+                                          <button class="btn primary block" id="btn-probe" type="button">Run 19 family scripts</button>
+                                          <div class="probe-scripts" id="probe-scripts" aria-live="polite"></div>
+                                          <div class="probe-out" id="probe-out">
+                                            <div class="empty"><strong>No probe yet</strong><span>Pick a completed scan or paste a URL. Every family reports proven, blocked or no-signal.</span></div>
+                                          </div>
+                                        </div>
+                                      </section>
                 </section>
 
     <!-- ========================================================= scripts -->

@@ -2419,48 +2419,75 @@ const PAGES = {
     )));
   }
 
-  async function runProbeFromUi() {
-    const button = $('btn-probe');
-    const scanId = $('probe-scan')?.value || '';
-    if (!scanId) {
-      toast('Pick a completed scan first.', true);
-      return;
-    }
-    const families = ($('probe-families')?.value || 'all').trim() || 'all';
-    const maxRequests = Math.min(1000, Math.max(20, Number($('probe-max')?.value) || 800));
-    button.disabled = true;
-    button.textContent = 'Probing…';
-    if ($('probe-badge')) {
-      $('probe-badge').textContent = 'running';
-      $('probe-badge').className = 'badge neutral running';
-    }
-    try {
-      const result = await api('/api/inject/run', {
-        method: 'POST',
-        body: JSON.stringify({ scanId, families, maxRequests, rateLimit: 10, persist: true }),
-      });
-      if ($('probe-badge')) {
-        $('probe-badge').textContent = `${result.findings.length} finding(s) · ${result.requests} req`;
-        $('probe-badge').className = 'badge' + (result.findings.length ? '' : ' neutral');
+  function renderProbeScripts(rows) {
+      const out = $('probe-scripts');
+      if (!out) return;
+      if (!rows.length) {
+        setChildren(out);
+        return;
       }
-      renderProbeFindings(result);
-      toast(`${result.findings.length} finding(s), ${result.persisted} persisted`);
-      loadFindings().catch(() => {});
-    } catch (err) {
-      if ($('probe-badge')) {
-        $('probe-badge').textContent = 'error';
-        $('probe-badge').className = 'badge neutral';
-      }
-      setChildren($('probe-out'), h('div', { class: 'empty' },
-        h('strong', { text: 'Probe failed' }),
-        h('span', { text: err.body?.detail || err.body?.error || err.message })
-      ));
-      toast(`${err.body?.error || 'error'}: ${err.message}`, true);
-    } finally {
-      button.disabled = false;
-      button.textContent = 'Probe endpoints';
+      const order = { proven: 0, blocked: 1, 'no-signal': 2, 'not-applicable': 3, skipped: 4, error: 5 };
+      const sorted = [...rows].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
+      setChildren(out, ...sorted.map((row) => h('div', { class: `probe-script-row is-${row.status}` },
+        h('span', { class: 'probe-script-id', text: row.id }),
+        h('span', { class: 'probe-script-status', text: row.status }),
+        h('span', { class: 'probe-script-note', text: `${row.note || ''}${row.bypass ? ` · via ${row.bypass}` : ''}` })
+      )));
     }
-  }
+
+    async function runProbeFromUi() {
+      const button = $('btn-probe');
+      const scanId = $('probe-scan')?.value || '';
+      const targetUrl = ($('probe-target')?.value || '').trim();
+      if (!scanId && !targetUrl) {
+        toast('Pick a scan or paste a target URL first.', true);
+        return;
+      }
+      const families = ($('probe-families')?.value || 'all').trim() || 'all';
+      const maxRequests = Math.min(1000, Math.max(20, Number($('probe-max')?.value) || 800));
+      button.disabled = true;
+      button.textContent = 'Running 19 scripts…';
+      if ($('probe-badge')) {
+        $('probe-badge').textContent = 'running';
+        $('probe-badge').className = 'badge neutral running';
+      }
+      try {
+        const payload = { families, maxRequests, rateLimit: 10, persist: true };
+                const cookie = ($('probe-cookie')?.value || '').trim();
+                if (cookie) payload.headers = { Cookie: cookie };
+                /* A pasted URL wins over the scan dropdown: the operator typed it for
+                   this run, and silently probing a different scan's endpoints is how a
+                   "0 findings" result gets misread. */
+                if (targetUrl) payload.urls = [targetUrl];
+                else payload.scanId = scanId;
+        const result = await api('/api/families/run', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        const byStatus = result.counts?.byStatus || {};
+        if ($('probe-badge')) {
+          $('probe-badge').textContent = `${result.findings.length} finding(s) · ${result.requests} req`;
+          $('probe-badge').className = 'badge' + (result.findings.length ? '' : ' neutral');
+        }
+        renderProbeScripts(result.scripts || []);
+        renderProbeFindings(result);
+        toast(`${result.findings.length} finding(s) · ${byStatus.proven || 0} proven · ${byStatus.blocked || 0} blocked`);
+        loadFindings().catch(() => {});
+      } catch (err) {
+        if ($('probe-badge')) {
+          $('probe-badge').textContent = 'error';
+          $('probe-badge').className = 'badge neutral';
+        }
+        setChildren($('probe-out'), h('div', { class: 'empty' },
+          h('strong', { text: 'Probe failed' }),
+          h('span', { text: err.body?.detail || err.body?.error || err.message })
+        ));
+        toast(`${err.body?.error || 'error'}: ${err.message}`, true);
+      } finally {
+        button.disabled = false;
+        button.textContent = 'Run 19 family scripts';
+      }
+    }
 
   /* ---------------------------------------------------------------- profile */
   const profileState = { loaded: null, dirty: false };
@@ -2809,9 +2836,8 @@ const PAGES = {
     /* Exports are server-rendered from the same report model, so the deck can
        never disagree with what is on screen. */
     parts.push(h('div', { class: 'rm-actions' },
-      h('a', { class: 'btn primary sm', href: `/api/scans/${encodeURIComponent(scan.id)}/export.pdf`, text: 'Export PDF' }),
-      h('a', { class: 'btn ghost sm', href: `/api/scans/${encodeURIComponent(scan.id)}/export.pptx`, text: 'Export PPTX' })
-    ));
+          h('a', { class: 'btn primary sm', href: `/api/scans/${encodeURIComponent(scan.id)}/export.pdf`, text: 'Export PDF' })
+        ));
 
     /* Challenge banner: the single most useful line in the report when a CDN
        answered the scanner instead of the application. */

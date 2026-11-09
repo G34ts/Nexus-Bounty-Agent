@@ -40,7 +40,7 @@ const burpBridge = require('./lib/burp');
 const { BurpMirror } = require('./lib/burp-mirror');
 const rag = require('./lib/rag');
 const cveFeed = require('./lib/cve');
-const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META } = require('./lib/inject');
+const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const scriptRegistry = require('./lib/scripts/registry');
 const scriptEngine = require('./lib/scripts/engine');
 
@@ -3024,28 +3024,33 @@ async function runActiveProbeStage(scan, target, options) {
   });
 
   for (const hit of result.findings) {
-    store.addFinding({
-      targetId: target.id,
+      store.addFinding({
+        targetId: target.id,
+        scanId: scan.id,
+        severity: hit.severity,
+        title: `${INJECT_META[hit.family].title} · ${hit.family}`,
+        endpoint: hit.endpoint,
+        rawProof: JSON.stringify({ source: 'family-script', script: hit.script, ...hit }),
+        templateId: `family:${hit.family}`,
+        tags: hit.family,
+        matcher: `${hit.family}:${hit.param || ''}`,
+      });
+    }
+    for (const row of result.scripts || []) {
+      say(`script ${row.id} · ${row.status}${row.bypass ? ` · via ${row.bypass}` : ''}${row.note ? ` · ${row.note}` : ''}`, row.status === 'blocked');
+    }
+    const byStatus = result.counts?.byStatus || {};
+    say(`active probe done · ${result.findings.length} finding(s) · ${Object.entries(byStatus).map(([k, v]) => `${v} ${k}`).join(' · ') || 'no scripts'} · ${result.requests} request(s)`);
+    store.audit('scan.active_probe', {
       scanId: scan.id,
-      severity: hit.severity,
-      title: `${INJECT_META[hit.family].title} · ${hit.family}`,
-      endpoint: hit.endpoint,
-      rawProof: JSON.stringify({ source: 'active-probe', ...hit }),
-      templateId: `active-probe-${hit.family}`,
-      tags: hit.family,
-      matcher: `${hit.family}:${hit.param || ''}`,
+      target: target.apex_domain,
+      requests: result.requests,
+      findings: result.findings.length,
+      persisted: result.findings.length,
+      families: families.length,
+      byStatus,
     });
   }
-  say(`active probe done · ${result.findings.length} finding(s) · ${result.requests} request(s)`);
-  store.audit('scan.active_probe', {
-    scanId: scan.id,
-    target: target.apex_domain,
-    requests: result.requests,
-    findings: result.findings.length,
-    persisted: result.findings.length,
-    families: families.length,
-  });
-}
 
 /**
  * Script template jobs. A run is a deliberate single action, so it gets its
@@ -4287,10 +4292,18 @@ app.get('/api/inject/families', (req, res) => {
   res.json({
     ok: true,
     families: INJECT_FAMILIES.map((id) => ({ id, ...INJECT_META[id] })),
+    scripts: FAMILY_SCRIPTS.list(),
   });
 });
 
-app.post('/api/inject/run', asyncRoute(async (req, res) => {
+/* The 19 family scripts as first-class objects: identity, CWE, verifier
+   description, payload count and whether an encoded retry is available. The
+   console renders this list and the scan's probe stage writes its status. */
+app.get('/api/families/scripts', (req, res) => {
+  res.json({ ok: true, scripts: FAMILY_SCRIPTS.list() });
+});
+
+const familyRunHandler = asyncRoute(async (req, res) => {
   const body = req.body || {};
   const scanId = typeof body.scanId === 'string' && body.scanId ? body.scanId : null;
   let scan = null;
@@ -4368,7 +4381,9 @@ app.post('/api/inject/run', asyncRoute(async (req, res) => {
     maxRequests: Math.min(1000, Math.max(1, Number(body.maxRequests) || 800)),
     rateLimit: Math.min(50, Math.max(0, Number(body.rateLimit ?? 10))),
     perFamily: Math.min(10, Math.max(2, Number(body.perFamily) || 5)),
-    timeoutMs: Math.min(15000, Math.max(1000, Number(body.timeoutMs) || 8000)),
+        maxTargets: Math.min(40, Math.max(1, Number(body.maxTargets) || 20)),
+        targetsPerFamily: Math.min(20, Math.max(1, Number(body.targetsPerFamily) || 20)),
+        timeoutMs: Math.min(15000, Math.max(1000, Number(body.timeoutMs) || 8000)),
     log: (line) => console.log(`[inject] ${line}`),
   });
 
@@ -4391,14 +4406,21 @@ app.post('/api/inject/run', asyncRoute(async (req, res) => {
   }
 
   store.audit('inject.run', {
-    scanId,
-    targetId,
-    requests: result.requests,
-    findings: result.findings.length,
-    persisted,
+      scanId,
+      targetId,
+      requests: result.requests,
+      findings: result.findings.length,
+      persisted,
+      byStatus: result.counts?.byStatus || {},
+    });
+    res.json({ ok: true, ...result, persisted });
   });
-  res.json({ ok: true, ...result, persisted });
-}));
+
+  /* The same handler, two names: /api/inject/run is the historical path used by
+     the console's Active probe card; /api/families/run is the script-oriented
+     name used by the family script list. Both return the per-script status rows. */
+  app.post('/api/inject/run', familyRunHandler);
+  app.post('/api/families/run', familyRunHandler);
 
 /* ------------------------------- scripts ------------------------------- */
 
@@ -4736,13 +4758,9 @@ app.get('/api/scans/:id/export.pdf', asyncRoute(async (req, res) => {
   sendExport(res, buffer, req.params.id, 'pdf', 'application/pdf');
 }));
 
-app.get('/api/scans/:id/export.pptx', asyncRoute(async (req, res) => {
-  const data = buildScanReport(req.params.id);
-  if (!data) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
-  const buffer = await reportExport.pptx(data);
-  store.audit('report.export', { scanId: req.params.id, format: 'pptx', bytes: buffer.length });
-  sendExport(res, buffer, req.params.id, 'pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
-}));
+/* PPTX export removed: no bounty platform or client workflow consumes a slide
+   deck, the Markdown/PDF report already carries the same findings, and it was
+   the only consumer of the pptxgenjs dependency. */
 
 /**
  * Which rule packs actually hit in a scan.
