@@ -284,7 +284,11 @@
                       <input type="checkbox" id="active-probe" />
                       <span>Inject the forge payloads into discovered parameters after nuclei</span>
                     </label>
-                    <p class="hint">Bounded by NEXUS_PROBE_MAX (default 300 requests). Reuses the authenticated session.</p>
+                    <label class="checkline" for="script-stage">
+                      <input type="checkbox" id="script-stage" />
+                      <span>Run the 19 family scripts between katana and nuclei (pre-scan script stage)</span>
+                    </label>
+                    <p class="hint">Script stage is bounded by NEXUS_SCRIPT_MAX (default 200 requests) and skips the post-nuclei probe when it runs. The terminal announces the armed family set before subfinder starts.</p>
                   </fieldset>
 
                   <fieldset class="skipset">

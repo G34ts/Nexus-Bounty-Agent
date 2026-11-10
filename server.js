@@ -967,7 +967,7 @@ function broadcast(scanId, payload) {
  * first second of a scan, not just whatever nuclei happens to report, so the
  * runner announces pending/running/done/skipped/failed for every stage.
  */
-const STAGE_ORDER = ['subfinder', 'dnsx', 'httpx', 'katana', 'nuclei'];
+const STAGE_ORDER = ['subfinder', 'dnsx', 'httpx', 'katana', 'script', 'nuclei'];
 
 function stageState(scanId, stage, state, extra = {}) {
   broadcast(scanId, {
@@ -1839,6 +1839,8 @@ const DEFAULT_SCAN_OPTIONS = {
     skipStages: [],
     timeoutMinutes: 20,
     activeProbe: false,
+    scriptStage: false,
+    scriptBudget: 200,
   };
 
 /**
@@ -1954,6 +1956,10 @@ function normaliseScanOptions(raw) {
   if (timeoutMinutes === null) errors.push('timeoutMinutes: 2-60');
   else options.timeoutMinutes = timeoutMinutes;
 
+  const scriptBudget = bounded(body.scriptBudget, DEFAULT_SCAN_OPTIONS.scriptBudget, 20, 600);
+  if (scriptBudget === null) errors.push('scriptBudget: 20-600 requests');
+  else options.scriptBudget = scriptBudget;
+
   const allowedStages = ['subfinder', 'dnsx', 'katana', 'nuclei'];
   for (const value of Array.isArray(body.skipStages) ? body.skipStages : []) {
     const stage = String(value || '').toLowerCase();
@@ -1968,6 +1974,12 @@ function normaliseScanOptions(raw) {
   /* Optional payload-injector pass after nuclei. Off by default: it turns a
      passive recon run into an active one, and the operator should choose that. */
   options.activeProbe = body.activeProbe === true;
+
+  /* Optional family-script stage between katana and nuclei. It turns the
+     passive endpoint list into an active one before the template scan, so a
+     proven injection is persisted even if nuclei later times out or is
+     skipped. Off by default: it sends attack payloads. */
+  options.scriptStage = body.scriptStage === true;
 
   /* Login credentials. Held in memory for this scan only: they are handed to
      the browser, never written to the database or the log. */
@@ -2699,7 +2711,77 @@ async function runPipeline(scan, target) {
     /* a seed merge failure must not stop the scan */
   }
 
-  /* ---------------- 5. nuclei: template scanning ---------------- */
+  /* ---------------- 5. script: family probes ---------------- */
+  if (options.scriptStage) {
+    const scriptStartedAt = Date.now();
+    const scriptTargets = (fs.existsSync(endpointFile) ? readLines(endpointFile) : live.map((entry) => entry.url))
+      .map((value) => String(value || '').trim())
+      .filter(Boolean)
+      .slice(0, Math.max(10, options.maxEndpoints));
+    const scriptBudget = Math.min(600, Math.max(20, Number(options.scriptBudget) || 200));
+    stageState(scan.id, 'script', 'running', { startedAt: scriptStartedAt, unit: 'families' });
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'script',
+      raw: false,
+      data: `[script] start · ${scriptTargets.length} endpoint(s) · ${FAMILY_SCRIPTS.list().length} families · ${scriptBudget} request budget`,
+      ts: new Date().toISOString(),
+    });
+    try {
+      const scriptResult = await runProbeStage({
+        scan,
+        target,
+        options,
+        targets: scriptTargets,
+        families: INJECT_FAMILIES,
+        label: 'script',
+        stageName: 'script',
+        logDir: LOG_DIR,
+        store,
+        broadcast,
+        runProbe,
+        familiesForTags,
+        allFamilies: INJECT_FAMILIES,
+        meta: INJECT_META,
+        budget: scriptBudget,
+      });
+      scan.scriptStageRan = Boolean(scriptResult.ok);
+      stageState(scan.id, 'script', scriptResult.ok ? 'done' : 'skipped', {
+        count: scriptResult.findings || 0,
+        durationMs: Date.now() - scriptStartedAt,
+        reason: scriptResult.reason || null,
+      });
+    } catch (err) {
+      /* A broken script stage must not fail the scan: nuclei still has value
+         and the findings already persisted stay persisted. */
+      scan.scriptStageRan = false;
+      stageState(scan.id, 'script', 'failed', {
+        reason: clean(err.message),
+        durationMs: Date.now() - scriptStartedAt,
+      });
+      broadcast(scan.id, {
+        type: 'warn',
+        scanId: scan.id,
+        stage: 'script',
+        data: `[script] stage failed: ${clean(err.message)}`,
+        ts: new Date().toISOString(),
+      });
+      store.audit('scan.script_stage_error', { scanId: scan.id, error: clean(err.message) });
+    }
+  } else {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'script',
+      raw: false,
+      data: '[script] held · enable "Run family scripts" to probe parameters before nuclei',
+      ts: new Date().toISOString(),
+    });
+    stageState(scan.id, 'script', 'skipped', { reason: 'scriptStage off' });
+  }
+
+  /* ---------------- 6. nuclei: template scanning ---------------- */
   const nuclei = resolveTool('nuclei');
   if (skip.has('nuclei')) {
     broadcast(scan.id, {
@@ -2956,6 +3038,8 @@ function summariseOptions(options) {
     skipStages: options.skipStages,
     timeoutMinutes: options.timeoutMinutes,
     activeProbe: options.activeProbe,
+    scriptStage: options.scriptStage,
+    scriptBudget: options.scriptBudget,
   };
 }
 
@@ -3185,6 +3269,47 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
     data: `[nexus] options · severity ${options.severity} · ${options.rateLimit}/s · depth ${options.katanaDepth} · ${options.maxEndpoints} endpoints · ${options.timeoutMinutes}m budget${options.ports ? ` · ports ${options.ports}` : ''}${options.seedUrls.length ? ` · ${options.seedUrls.length} seed(s)` : ''}${options.headers.length ? ` · ${options.headers.length} header(s)` : ''}`,
     ts: new Date().toISOString(),
   });
+
+  /* Pre-scan script preflight. The operator sees the family set before the
+     first subfinder request, not after nuclei, and no packet is sent here.
+     The same declarations drive the katana→nuclei stage and the post-nuclei
+     active probe, so the terminal line cannot disagree with what runs. */
+  const scriptRows = FAMILY_SCRIPTS.list();
+  const scriptBudget = Number(options.scriptBudget) || 200;
+  broadcast(scanId, {
+    type: 'scripts',
+    scanId,
+    data: {
+      enabled: Boolean(options.scriptStage),
+      budget: scriptBudget,
+      scripts: scriptRows.map((row) => ({
+        id: row.id,
+        severity: row.severity,
+        payloads: row.payloads,
+        ladder: row.ladder,
+        templateId: row.templateId,
+      })),
+    },
+    ts: new Date().toISOString(),
+  });
+  broadcast(scanId, {
+    type: 'log',
+    scanId,
+    stage: 'script',
+    raw: false,
+    data: `[script] preflight · ${scriptRows.length} family scripts · ${scriptRows.reduce((n, row) => n + row.payloads, 0)} payload(s) · ${scriptBudget} request budget · ${options.scriptStage ? 'armed for katana→nuclei' : 'held (enable "Run family scripts")'}`,
+    ts: new Date().toISOString(),
+  });
+  broadcast(scanId, {
+    type: 'log',
+    scanId,
+    stage: 'script',
+    raw: false,
+    data: `[script] armed · ${scriptRows.map((row) => row.id).join(', ')}`,
+    ts: new Date().toISOString(),
+  });
+  if (options.scriptStage) stageState(scanId, 'script', 'pending', { count: 0 });
+  else stageState(scanId, 'script', 'skipped', { reason: 'scriptStage off' });
   store.audit('scan.start', { scanId, target: target.apex_domain, options: summariseOptions(options) });
 
   (async () => {
@@ -3196,9 +3321,10 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
       else finalStatus = result || 'completed';
 
       /* Optional payload-injector pass, after the passive pipeline has produced
-         its endpoint list. Failure is contained: the scan's own findings are
-         already persisted, and losing this pass is cheaper than losing the run. */
-      if (options.activeProbe && finalStatus === 'completed') {
+         its endpoint list. The pre-nuclei script stage already ran the same
+         family verifiers, so the post-pass is skipped when that happened:
+         re-probing would duplicate every finding and spend the budget twice. */
+      if (options.activeProbe && !scan.scriptStageRan && finalStatus === 'completed') {
         try {
           await runActiveProbeStage(scan, target, options);
           if (scan.killed) finalStatus = 'killed';

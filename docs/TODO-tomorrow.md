@@ -10,7 +10,7 @@ Josua endpoint after pulling `bdc28b9` and finishing the item that was lost.
 - `tests/scan-probe-test.js` is **rewritten** and in the suite (see below). The
   NUL corpse on the `sthjo` endpoint was never recoverable; that rewrite is a
   new file, not a restore.
-- `npm test` — **26 suites, 556 assertions, 0 failed, exit 0**.
+- `npm test` — **28 suites, 578 assertions, 0 failed, exit 0**.
 - No all-NUL file anywhere in the working tree (`find` + byte check); the only
   zero-byte files are runtime artifacts under `logs/` and the SQLite WAL.
 
@@ -54,6 +54,25 @@ Ten second-generation templates, all lab-verified, all in
 New engine primitive: `ctx.raw()` on `node:net`/`node:tls`, so conflicting
 `Content-Length`/`Transfer-Encoding` headers reach the wire. New runner:
 `npm run advanced`. Research trail: `docs/advanced-research.md`.
+
+## Item 3 — DONE: one script per family + pre-scan stage
+
+- `lib/scripts/family-templates.js` adapts all 19 declarations into registry
+  templates (`family-xss`, `family-open-redirect`, …), with method/body params
+  and the writeup named in the description. `npm run script -- family-xss
+  --target "...?q=1"` runs one family; intrusive families need `--confirm`.
+- Scans gain `options.scriptStage`: a `script` stage between katana and nuclei,
+  all 19 verifiers on the ranked `endpoints.txt`, budget 20–600 (default 200),
+  hits persisted as `family:<id>`. The console shows a sixth `script` chip.
+- The terminal announces the set before subfinder:
+  `[script] preflight · 19 family scripts · 232 payload(s) · 200 request budget`
+  and `[script] armed · xss, sqli, …`. Frame order is pinned by
+  `tests/script-stage-test.js`.
+- When the stage runs, the post-nuclei active probe is skipped (same verifiers,
+  no double spend).
+
+Tests added: `tests/family-templates-test.js` (10 assertions) and
+`tests/script-stage-test.js` (12 assertions).
 
 Tests added: `tests/smuggling-test.js` (7 assertions, raw wire + desync +
 fast-400 negative), `tests/scan-probe-test.js` (12 assertions).

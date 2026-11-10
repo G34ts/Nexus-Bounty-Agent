@@ -92,7 +92,9 @@ found.
 
 | Surface | Detail |
 |---|---|
-| Scan | `options.activeProbe` → `runActiveProbeStage()` → per-script log lines, `templateId: family:<id>` on persisted findings |
+| Scan (post-nuclei) | `options.activeProbe` → `runActiveProbeStage()` → per-script log lines, `templateId: family:<id>` on persisted findings |
+| Scan (pre-nuclei) | `options.scriptStage` → `runProbeStage()` between katana and nuclei, `[script]` log lines and a `script` stage-state; when it runs it replaces the post-nuclei probe |
+| Script library | 19 `family-<id>` templates (one per declaration), runnable from the CLI, API and UI |
 | API | `GET /api/families/scripts`, `POST /api/families/run` (same handler as `/api/inject/run`); `GET /api/inject/families` returns `scripts` too |
 | UI | Payloads → **Active probe**: target URL or scan, optional Cookie, request budget, targets-per-family, "Run 19 family scripts", 19 status rows rendered live |
 | CLI | `npm run inject -- --target …` uses the same script layer |
@@ -100,6 +102,61 @@ found.
 `POST /api/families/run` accepts `targetsPerFamily` (1–20) to cap how many
 endpoints each family probes. The UI exposes it as a number field; the API clamps
 it server-side, so a hand-rolled request cannot widen it.
+
+## One registry template per family
+
+`lib/scripts/family-templates.js` adapts every declaration into a normal script
+template, so a family is not only a row in a batch run:
+
+```
+family-xss             family-sqli             family-open-redirect
+family-ssrf            family-ssti             family-lfi
+family-xxe             family-cmdi             family-crlf
+family-nosqli          family-jwt              family-graphql
+family-proto           family-cloud-meta       family-bypass-403
+family-cors            family-host-header      family-deser
+family-jndi
+```
+
+Run one family:
+
+```bash
+npm run script -- --list | grep family-
+npm run script -- family-xss --target "https://target.example/search?q=1"
+npm run script -- family-graphql --target "https://target.example/graphql" \
+  --param method=POST --param body='{"query":"{__typename}"}' --confirm
+```
+
+Each template carries `method`, `body`, `contentType`, `perFamily` and
+`maxRequests` params and its description names the writeup the class was
+calibrated against. The adapter calls the same `runProbe({families:[id]})` used
+by the batch probe, so there is still exactly one payload list and one verifier
+per family. State-changing families (`sqli`, `ssrf`, `ssti`, `lfi`, `xxe`,
+`cmdi`, `nosqli`, `proto`, `cloud_meta`, `deser`, `jndi`) are marked intrusive
+and need `--confirm`.
+
+## Pre-scan script stage
+
+`options.scriptStage: true` adds a `script` stage between katana and nuclei. It
+uses the ranked `endpoints.txt` the crawl already produced, runs all 19 family
+verifiers with one request budget (`scriptBudget`, default 200, 20–600), and
+persists hits with `templateId: family:<id>`. A failure is contained: the scan
+continues to nuclei and the findings already saved stay saved.
+
+The operator sees it before the first packet:
+
+```
+[script] preflight · 19 family scripts · 232 payload(s) · 200 request budget · armed for katana→nuclei
+[script] armed · xss, sqli, ssrf, ssti, lfi, open_redirect, xxe, cmdi, ...
+[script] start · 40 endpoint(s) · 19 families · 200 request budget
+[script] xss · proven · ...
+[script] active probe done · 3 finding(s) · ...
+```
+
+The preflight is emitted before subfinder starts, and the `script` chip is a
+sixth stage in the console. When `scriptStage` is off the chip is `skipped` and
+`options.activeProbe` still runs after nuclei as before; when it is on, the
+post-nuclei pass is skipped so the same verifiers do not run twice.
 
 ## Concurrency: the race family
 

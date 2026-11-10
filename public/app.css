@@ -1463,7 +1463,7 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
 /* ------------------------------------------------------------ stage strip */
 .stage-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
   padding: 8px 16px 9px;
   border-bottom: 1px solid rgba(244, 247, 255, 0.08);
@@ -2059,7 +2059,7 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
   .kv { grid-template-columns: 1fr; gap: 2px 0; }
   .kv dd { margin-bottom: 8px; }
   .stage-row { grid-template-columns: 78px minmax(0, 1fr) 96px; gap: 10px; padding: 10px 14px; }
-  .stage-strip { gap: 5px; padding: 8px 12px; }
+  .stage-strip { gap: 5px; padding: 8px 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .report-grid, .agent-grid { gap: 14px; }
 }
 /* Motion is decoration; the status is already in text and colour. */

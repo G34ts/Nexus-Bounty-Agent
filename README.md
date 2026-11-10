@@ -48,7 +48,7 @@ npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
 npm run smoke        # 92 assertions against a throwaway DB
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # 556 assertions across 26 suites: endpoints, parsers, lab sinks, lifecycle, injector, scripts, burst, smuggling, scan probe, smoke
+npm test             # 578 assertions across 28 suites: endpoints, parsers, lab sinks, lifecycle, injector, scripts, family probes, burst, smuggling, scan probe, script stage, smoke
 npm run prove        # 232/232 payloads against the vulnerability lab
 npm run prove:json   # …and write tests/payload-proof.json
 npm run advanced -- --list   # the ten second-generation templates
@@ -71,6 +71,26 @@ npm run advanced -- --target https://target.example --only jwt-kid,cache-decepti
 `ctx.raw()` (hand-built request on a raw socket) powers `request-smuggling`;
 `ctx.burst()` still powers the race template. Research trail, severity ladder
 and false-positive guards: `docs/advanced-research.md`.
+
+### Family scripts, inside and outside a scan
+
+Every one of the 19 payload families has a runnable script template
+(`family-xss`, `family-open-redirect`, …) built from the same declaration the
+active probe uses:
+
+```bash
+npm run script -- --list | grep family-
+npm run script -- family-xss --target "https://target.example/search?q=1"
+npm run script -- family-graphql --target "https://target.example/graphql" \
+  --param method=POST --param body='{"query":"{__typename}"}' --confirm
+```
+
+A scan can run the same set as a first-class stage between katana and nuclei
+(Advanced → *Run the 19 family scripts*). The terminal announces
+`[script] preflight` and `[script] armed · …` before subfinder starts, the
+`script` chip is the sixth stage, and hits persist as `family:<id>`. With the
+stage on, the post-nuclei active probe is skipped so the verifiers do not run
+twice. Details: `docs/family-scripts.md`.
 
 ### Payload proof (does the library actually work?)
 

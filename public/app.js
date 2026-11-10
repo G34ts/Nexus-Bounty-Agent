@@ -8,6 +8,7 @@
     { name: 'dnsx', role: 'resolution', unit: 'hosts' },
     { name: 'httpx', role: 'http probe', unit: 'live URLs' },
     { name: 'katana', role: 'crawl', unit: 'paths' },
+    { name: 'script', role: 'family scripts', unit: 'families' },
     { name: 'nuclei', role: 'templates', unit: 'requests' },
   ];
 
@@ -3464,6 +3465,7 @@ const PAGES = {
       timeoutMinutes: num('timeout'),
       skipStages,
       activeProbe: Boolean($('active-probe')?.checked),
+      scriptStage: Boolean($('script-stage')?.checked),
       browserSession: Boolean($('browser-session')?.checked),
       credentials: (() => {
         const username = $('login-user')?.value.trim() || '';

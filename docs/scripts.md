@@ -313,6 +313,21 @@ API assertions: library exposure, detail metadata, scope rejection,
 
 ---
 
+## Family probes (one template per payload family)
+
+`lib/scripts/family-templates.js` exposes the 19 active-probe declarations as
+normal registry templates: `family-xss`, `family-sqli`, `family-ssrf`,
+`family-ssti`, `family-lfi`, `family-open-redirect`, `family-xxe`,
+`family-cmdi`, `family-crlf`, `family-nosqli`, `family-jwt`, `family-graphql`,
+`family-proto`, `family-cloud-meta`, `family-bypass-403`, `family-cors`,
+`family-host-header`, `family-deser`, `family-jndi`.
+
+Each takes `method`, `body`, `contentType`, `perFamily` and `maxRequests`, calls
+the same `runProbe({families:[id]})` the batch probe uses, and names its source
+writeup in the description. Run one with
+`npm run script -- family-xss --target "https://host/search?q=1"`; state-changing
+families are intrusive and need `--confirm`.
+
 ## Advanced set (second generation)
 
 The 30 templates above are class probes that work on a known-vulnerable app. The
