@@ -64,7 +64,11 @@ for (const dir of [PUBLIC_DIR, LOG_DIR, DB_DIR]) fs.mkdirSync(dir, { recursive: 
 const PORT = Number(process.env.PORT || process.env.NEXUS_PORT || 3000);
 const BIND = process.env.NEXUS_BIND || '127.0.0.1';
 const MAX_CONCURRENT_SCANS = Number(process.env.NEXUS_MAX_SCANS || 2);
-const MAX_STAGE_LINES = Number(process.env.NEXUS_MAX_LINES || 20000);
+/* Live-log cap per stage. This truncates the console tail and the events table,
+   NOT the stage artifact: katana writes every URL to <scan>.katana.out and the
+   endpoint funnel reads that file, so a crawl is complete even when the log
+   stops at 20k lines. Raise NEXUS_MAX_LINES for a longer tail. */
+const MAX_STAGE_LINES = Math.max(1000, Number(process.env.NEXUS_MAX_LINES || 20000));
 const SCAN_TIMEOUT_MS = Number(process.env.NEXUS_SCAN_TIMEOUT_MS || 15 * 60 * 1000);
 /* Safe-by-default nuclei posture: no DoS/intrusive templates, and no OAST
    callbacks to ProjectDiscovery's interactsh (that would leak target names). */
@@ -1186,7 +1190,7 @@ function runStage(scan, stage, cmd, args, options = {}) {
       if (lineCount >= MAX_STAGE_LINES) {
         if (lineCount === MAX_STAGE_LINES) {
           lineCount += 1;
-          const notice = `[nexus] output limit reached (${MAX_STAGE_LINES} lines) - truncating`;
+          const notice = `[nexus] live log capped at ${MAX_STAGE_LINES} lines - the stage artifact on disk is complete (NEXUS_MAX_LINES raises the cap)`;
           broadcast(scan.id, { type: 'log', scanId: scan.id, stage, data: notice, ts: new Date().toISOString() });
         }
         return;

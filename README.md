@@ -225,7 +225,7 @@ rejected with a reason.
 | `skipStages[]` | none | `subfinder`, `dnsx`, `katana`, `nuclei` (httpx is required) |
 | `activeProbe` | `false` | run the payload injector over the discovered endpoints after nuclei |
 | `scriptStage` | `false` | run the 19 family scripts between katana and nuclei |
-| `scriptBudget` | `600` | request cap for the script stage, 20-2000; each family gets its own weighted quota |
+| `scriptBudget` | `600` | request cap for the script stage, 20-2000. The budget buys breadth: each family declares its cost per parameter, the planner shrinks targets-per-family until the plan fits, and the stage logs the plan plus the budget needed for full breadth |
 | `proxy` | `NEXUS_PROXY` or none | `http://`, `https://` or `socks5://host:port` egress for every tool |
 | `timeoutMinutes` | `20` | wall-clock budget; partial results are kept when it expires |
 

@@ -1,3 +1,69 @@
+## 2026-11-10 — second pass (after the 16:22 scan)
+
+A real 60-minute scan on the proxied target produced three complaints: katana
+"truncating" at 20,000 lines, five families `skipped · request budget
+exhausted`, and nuclei 0 matches over 2,022 templates × 36 endpoints. Two of
+the three were real defects; the third was a coverage number, not a broken
+scanner.
+
+### Fixed — script budget is now cost-based
+
+`jwt`, `graphql`, `proto`, `bypass_403`, `deser` starved while `cors` and
+`host_header` finished with requests to spare. Cause: the split used a relative
+*weight* (value of a family) instead of a *cost* (requests a family needs), so
+jwt got 21 requests for six targets at ~5 each. Now:
+
+- every family declares `cost` = payloads per parameter
+  (`lib/scripts/family-scripts.js` COST);
+- `runProbe` ranks targets once, estimates `cost × points × targets` using the
+  same `pointsFor()` the probes use, and shrinks targets-per-family until the
+  plan fits inside 90% of the budget;
+- quota = `need + 2`; a budget below one target per family falls back to equal
+  shares; nothing is ever "skipped for the budget";
+- the stage logs `budget plan · 600 request(s) · 36 baseline · 3/6 target(s) per
+  family · ~405 request(s) planned` and, when breadth is cut, the exact
+  `scriptBudget` needed for full breadth.
+
+`tests/budget-plan-test.js` — 14 assertions across 600/120/60-request plans.
+
+### Fixed — the katana 20,000-line notice
+
+The cap is on the live log and the events table; `<scan>.katana.out` keeps every
+URL and the funnel reads that file, so the 2.16M-URL crawl was never truncated.
+The message now says the artifact is complete and names `NEXUS_MAX_LINES`.
+
+### Answered — nuclei 0 matches
+
+161,594 requests / 2,022 templates / 36 endpoints ≈ 2.2 requests per pair, no
+rejections, no challenge page: the templates really did run. With a 60-minute
+budget the fitter can only reach ~36 endpoints at that template count, so
+"0 findings" is a statement about 36 URLs, not about the target. Widening
+severity or tags makes the endpoint count smaller, not the coverage larger.
+
+Recommended split (documented in the answer, not in code):
+
+- nuclei: `severity=critical,high`, tags `cve,exposure,misconfig,default-login,
+  takeover,panel,api,graphql,jwt,oauth` (drop `xss,sqli,lfi,...` — those are the
+  script stage's job and nuclei needs `-dast` + a parameter to fuzz them);
+- `maxEndpoints=150`, `timeoutMinutes=90`, `rateLimit=150` for the mapping run;
+- `scriptBudget=900` (the planner prints the number it needs).
+
+### Still open (next pass)
+
+1. **New templates from writeups.** Candidates picked but not written:
+   `jwt-alg-confusion` (RS256→HS256 with the JWKS key as secret),
+   `oauth-state-missing` (login CSRF on the authorize endpoint),
+   `csrf-token-absent` (state-changing POST without a token + SameSite),
+   `secret-in-js` (AKIA/Stripe/Google keys in bundles), `graphql-suggestions`
+   (schema leak when introspection is off). Each needs a lab fixture before it
+   ships — the rule stays "no template without a verifier that fails on a safe
+   app".
+2. **Scan-level roles.** `lib/probe-stage.js` still runs family probes with one
+   identity. The engine already accepts `options.roles`; the stage needs to pass
+   it through, and the scan options need a `roles` field.
+3. Multi-round `burst()` for rate-limited targets.
+4. Probe note cell click-to-expand (`public/app.js: renderProbeScripts`).
+
 # Where we stopped — 2026-11-10
 
 The BSOD note was written on 2026-11-09. This is the recovery state on the
