@@ -70,6 +70,15 @@ const CASES = [
   ['idor-numeric', '/api/reports/', {}],
   ['race-condition', '/redeem', {}],
   ['default-creds', '/login', {}],
+  ['cache-deception', '/account', {}],
+  ['oauth-redirect', '/oauth/authorize', {}],
+  ['mass-assignment', '/api/profile', {}],
+  ['jwt-kid', '/jwt/token-kid', {}],
+  ['graphql-bola', '/graphql/bola', {}],
+  ['upload-stored-xss', '/upload', {}],
+  ['reset-poisoning', '/forgot', {}],
+  ['nextjs-middleware-bypass', '/admin/dashboard', {}],
+  ['price-manipulation', '/api/cart', {}],
 ];
 
 function startLab() {

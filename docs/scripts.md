@@ -313,6 +313,34 @@ API assertions: library exposure, detail metadata, scope rejection,
 
 ---
 
+## Advanced set (second generation)
+
+The 30 templates above are class probes that work on a known-vulnerable app. The
+advanced set targets the boundaries that are specific to a real deployment:
+
+| Template | The boundary it attacks |
+|---|---|
+| `oauth-redirect` | redirect_uri allow-list parser (userinfo/suffix/scheme-relative) |
+| `cache-deception` | cache vs origin path classification (`.css` on a private route) |
+| `mass-assignment` | request-body → model binding (role/isAdmin) |
+| `jwt-kid` | token header → key-file path (traversal to an empty key) |
+| `graphql-bola` | resolver ownership check (aliases read several ids) |
+| `upload-stored-xss` | upload → response Content-Type (SVG served active) |
+| `reset-poisoning` | Host header → absolute reset link |
+| `nextjs-middleware-bypass` | middleware vs route handler (CVE-2025-29927) |
+| `price-manipulation` | client quantity → server total |
+| `request-smuggling` | front-end vs back-end framing (CL.TE / TE.CL) |
+
+`ctx.raw()` is the new primitive behind the last one: it writes a hand-built
+request on a raw socket, so duplicate `Content-Length` and `Transfer-Encoding`
+headers survive to the wire. `ctx.burst()` remains the race primitive. Design,
+severity ladder and sources: `docs/advanced-research.md`.
+
+```bash
+npm run advanced -- --list
+npm run advanced -- --target https://target.example --confirm
+```
+
 ## Limits and roadmap
 
 - **No browser execution.** DOM XSS and client-side prototype pollution need a

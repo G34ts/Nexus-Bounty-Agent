@@ -17,6 +17,7 @@
  */
 
 const http = require('node:http');
+const crypto = require('node:crypto');
 const { exec } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { URL } = require('node:url');
@@ -40,6 +41,15 @@ db.function('sleep', (ms) => {
 });
 
 const stored = new Map();
+/* Advanced-fixture state: profiles, a static-file cache, uploads and carts. */
+const profiles = new Map([
+  ['Bearer alice-lab', { id: 1, name: 'Alice', email: 'alice@lab', role: 'user' }],
+  ['Bearer bob-lab', { id: 2, name: 'Bob', email: 'bob@lab', role: 'user' }],
+  ['Bearer carol-lab', { id: 3, name: 'Carol', email: 'carol@lab', role: 'user' }],
+]);
+const deceptionCache = new Map();
+const uploadStore = new Map();
+const carts = new Map();
 let staffToken = 'sess-' + Math.random().toString(36).slice(2);
 
 /* Every canned response the lab can serve without touching the network. */
@@ -1168,6 +1178,156 @@ route('POST', '/redeem', async (req, res) => {
   reply(res, 200, JSON.stringify({ ok: true, code }));
 });
 
+/* ---- 23. Advanced bug-bounty fixtures ---------------------------------- */
+
+/* Mass assignment: the handler merges the whole JSON body onto the profile. */
+route('PATCH', '/api/profile', async (req, res) => {
+  const profile = profiles.get(String(req.headers.authorization || ''));
+  if (!profile) return reply(res, 401, JSON.stringify({ ok: false, error: 'auth required' }), { 'Content-Type': 'application/json' });
+  let body;
+  try { body = JSON.parse(await readBody(req)); } catch (_) { return reply(res, 400, 'json required'); }
+  /* The bug: no allow-list. `role`, `isAdmin` and any future field bind. */
+  Object.assign(profile, body && typeof body === 'object' ? body : {});
+  reply(res, 200, JSON.stringify({ ok: true, profile }), { 'Content-Type': 'application/json' });
+});
+
+route('GET', '/api/profile', (req, res) => {
+  const profile = profiles.get(String(req.headers.authorization || ''));
+  if (!profile) return reply(res, 401, JSON.stringify({ ok: false, error: 'auth required' }), { 'Content-Type': 'application/json' });
+  reply(res, 200, JSON.stringify({ ok: true, profile }), { 'Content-Type': 'application/json' });
+});
+
+/* Cache deception: a private page served under a static-looking extension is
+   cached by path, and the cached copy is handed to the next requester. */
+function serveAccountStatic(req, res, pathName) {
+  const cached = deceptionCache.get(pathName);
+  if (cached) return reply(res, 200, cached, { 'X-Cache': 'HIT', 'Cache-Control': 'public, max-age=60' });
+  const cookie = String(req.headers.cookie || '');
+  if (!/session=alice/.test(cookie)) return reply(res, 401, page('login', '<h1>Sign in</h1>'));
+  const body = page('account', '<h1>Private account</h1><p>alice@lab · card ending 4242</p>');
+  deceptionCache.set(pathName, body);
+  reply(res, 200, body, { 'X-Cache': 'MISS', 'Cache-Control': 'public, max-age=60' });
+}
+
+route('GET', '/account', (req, res) => {
+  const cookie = String(req.headers.cookie || '');
+  if (!/session=alice/.test(cookie)) return reply(res, 401, page('login', '<h1>Sign in</h1>'));
+  reply(res, 200, page('account', '<h1>Private account</h1><p>alice@lab · card ending 4242</p>'));
+});
+
+/* OAuth redirect_uri: a prefix check, not an origin check. */
+route('GET', '/oauth/authorize', (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const redirect = String(u.searchParams.get('redirect_uri') || '');
+  const state = String(u.searchParams.get('state') || 'lab-state');
+  if (!redirect.startsWith('https://app.lab')) {
+    return reply(res, 400, JSON.stringify({ error: 'invalid_request', error_description: 'redirect_uri mismatch' }), { 'Content-Type': 'application/json' });
+  }
+  /* The bug: https://app.lab@evil.example passes startsWith. */
+  const location = `${redirect}${redirect.includes('?') ? '&' : '?'}code=lab-auth-code&state=${encodeURIComponent(state)}`;
+  reply(res, 302, '', { Location: location });
+});
+
+/* GraphQL BOLA: aliases let one request read several users, and the resolver
+   never checks that the token owns the requested id. */
+route('POST', '/graphql/bola', async (req, res) => {
+  let body;
+  try { body = JSON.parse(await readBody(req)); } catch (_) { return reply(res, 400, '{"errors":[{"message":"json"}]}', { 'Content-Type': 'application/json' }); }
+  const users = {
+    1: { id: 1, email: 'alice@lab', role: 'user' },
+    2: { id: 2, email: 'bob@lab', role: 'user' },
+    3: { id: 3, email: 'carol@lab', role: 'admin' },
+  };
+  const data = {};
+  const re = /(\w+)\s*:\s*user\s*\(\s*id\s*:\s*(\d+)\s*\)\s*\{([^}]*)\}/g;
+  let m;
+  while ((m = re.exec(String(body.query || '')))) {
+    const [, alias, id, fields] = m;
+    const user = users[id];
+    if (!user) { data[alias] = null; continue; }
+    const picked = {};
+    for (const field of fields.match(/\w+/g) || []) if (field in user) picked[field] = user[field];
+    data[alias] = picked;
+  }
+  reply(res, 200, JSON.stringify({ data }), { 'Content-Type': 'application/json' });
+});
+
+/* JWT kid injection: the kid is joined to a key directory without a resolve
+   check, so ../../../../dev/null selects an empty HMAC key. */
+route('GET', '/jwt/token-kid', (req, res) => {
+  const header = { alg: 'HS256', typ: 'JWT', kid: 'keys/key1.pem' };
+  const payload = { sub: 'alice', role: 'user', iat: Math.floor(Date.now() / 1000) };
+  const h = Buffer.from(JSON.stringify(header)).toString('base64url');
+  const p = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', 'lab-secret').update(`${h}.${p}`).digest('base64url');
+  reply(res, 200, JSON.stringify({ token: `${h}.${p}.${sig}` }), { 'Content-Type': 'application/json' });
+});
+
+route('GET', '/jwt/admin-kid', (req, res) => {
+  const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const [h, p, sig] = token.split('.');
+  if (!h || !p || !sig) return reply(res, 401, JSON.stringify({ ok: false, error: 'token required' }), { 'Content-Type': 'application/json' });
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
+  } catch (_) { return reply(res, 401, '{"ok":false,"error":"malformed"}', { 'Content-Type': 'application/json' }); }
+  let key = 'lab-secret';
+  /* The bug: a traversal in kid picks a different file. The fixture treats a
+     traversal as /dev/null, which is an empty key. */
+  if (String(header.kid || '').includes('..')) key = '';
+  const expected = crypto.createHmac('sha256', key).update(`${h}.${p}`).digest('base64url');
+  if (expected !== sig) return reply(res, 401, JSON.stringify({ ok: false, error: 'bad signature' }), { 'Content-Type': 'application/json' });
+  if (payload.role !== 'admin') return reply(res, 403, JSON.stringify({ ok: false, error: 'not admin' }), { 'Content-Type': 'application/json' });
+  reply(res, 200, JSON.stringify({ ok: true, admin: true, role: payload.role, flag: 'flag{kid-traversal}' }), { 'Content-Type': 'application/json' });
+});
+
+/* Upload: accepts an SVG with script and serves it back as active content. */
+route('POST', '/upload', async (req, res) => {
+  const raw = await readBody(req);
+  const name = (/filename="([^"]+)"/.exec(raw) || [])[1] || 'upload.bin';
+  const start = raw.indexOf('\r\n\r\n');
+  const end = raw.lastIndexOf('\r\n--');
+  const content = start >= 0 ? raw.slice(start + 4, end > start ? end : raw.length) : raw;
+  uploadStore.set(name, { body: content, type: /\.svg$/i.test(name) ? 'image/svg+xml' : /\.html?$/i.test(name) ? 'text/html' : 'application/octet-stream' });
+  reply(res, 200, JSON.stringify({ ok: true, url: `/uploads/${name}` }), { 'Content-Type': 'application/json' });
+});
+
+/* Password-reset poisoning: the reset link is built from the request Host. */
+route('POST', '/forgot', async (req, res) => {
+  const body = await readBody(req);
+  let email = '';
+  try { email = JSON.parse(body).email || ''; } catch (_) { email = new URLSearchParams(body).get('email') || ''; }
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'app.lab');
+  reply(res, 200, page('forgot', `<h1>Check your email</h1><p>Reset link: https://${host}/reset?token=lab-reset-token&email=${encodeURIComponent(email)}</p>`));
+});
+
+/* Next.js middleware bypass (CVE-2025-29927): the internal header skips the
+   middleware that is supposed to gate /admin. */
+route('GET', '/admin/dashboard', (req, res) => {
+  const sub = String(req.headers['x-middleware-subrequest'] || '');
+  if (sub.includes('middleware')) {
+    return reply(res, 200, page('admin', '<h1>Admin dashboard</h1><p>flag{next-middleware-bypass}</p>'));
+  }
+  reply(res, 403, page('denied', '<h1>403 Forbidden</h1>'));
+});
+
+/* Business logic: a negative quantity is accepted and the total goes negative. */
+route('POST', '/api/cart', async (req, res) => {
+  let body;
+  try { body = JSON.parse(await readBody(req)); } catch (_) { return reply(res, 400, 'json required'); }
+  const qty = Number(body.qty);
+  const total = Number.isFinite(qty) ? qty * 100 : 0;
+  carts.set('lab', { sku: String(body.sku || 'lab-1'), qty, total });
+  reply(res, 200, JSON.stringify({ ok: true, cart: carts.get('lab') }), { 'Content-Type': 'application/json' });
+});
+
+route('GET', '/api/cart', (req, res) => {
+  const cart = carts.get('lab') || { sku: 'lab-1', qty: 0, total: 0 };
+  reply(res, 200, JSON.stringify({ ok: true, cart }), { 'Content-Type': 'application/json' });
+});
+
 /* ---------------------------------------------------------------- server */
 
 const server = http.createServer((req, res) => {
@@ -1196,6 +1356,18 @@ function handle(req, res) {
 
   const exact = ROUTES.get(`${req.method} ${path}`);
   if (exact) return exact(req, res);
+
+  /* Static-extension private path: the cache-deception fixture. */
+  if (req.method === 'GET' && path.startsWith('/account/') && /\.(css|js|png|jpg|svg)$/i.test(path)) {
+    return serveAccountStatic(req, res, path);
+  }
+
+  /* Uploaded content is served back with the type implied by its extension. */
+  const upload = path.match(/^\/uploads\/([^/]+)$/);
+  if (req.method === 'GET' && upload) {
+    const item = uploadStore.get(decodeURIComponent(upload[1]));
+    if (item) return reply(res, 200, item.body, { 'Content-Type': item.type });
+  }
 
   /* Simple /:id style matching for the one parameterised API route. */
   const m = path.match(/^\/api\/reports\/([^/]+)$/);

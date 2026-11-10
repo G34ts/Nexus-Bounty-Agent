@@ -16,6 +16,7 @@ NexusBountyAgent/
 │  ├─ hunt.js             payload forge (19 families) + rule packs (12 intents)
 │  ├─ waf.js              F5/Imperva coverage model: 16 evidence-backed gaps
 │  ├─ lifecycle.js        finding fingerprint, dedupe and retest diff
+│  ├─ probe-stage.js      scan active-probe stage (store/broadcaster injected)
 │  └─ endpoints.js        scanner endpoint -> hostname (network templates)
 ├─ tools/
 │  └─ build-waf-profile.py   exports -> config/waf-profile.json
@@ -47,10 +48,29 @@ npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
 npm run smoke        # 92 assertions against a throwaway DB
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # 452 assertions across 21 suites: endpoints, parsers, lab sinks, lifecycle, injector, scripts, smoke
+npm test             # 556 assertions across 26 suites: endpoints, parsers, lab sinks, lifecycle, injector, scripts, burst, smuggling, scan probe, smoke
 npm run prove        # 232/232 payloads against the vulnerability lab
 npm run prove:json   # …and write tests/payload-proof.json
+npm run advanced -- --list   # the ten second-generation templates
 ```
+
+### Advanced bug-bounty set
+
+The first 30 templates prove a class against a known-vulnerable app. The second
+set attacks the boundaries a real deployment adds: an OAuth `redirect_uri`
+allow-list, a shared cache, a model binder, a JWT key lookup, a GraphQL resolver,
+an upload response type, a reset link, next.js middleware, a cart total, and the
+front-end/back-end framing pair.
+
+```bash
+npm run advanced -- --list
+npm run advanced -- --target https://target.example --confirm
+npm run advanced -- --target https://target.example --only jwt-kid,cache-deception
+```
+
+`ctx.raw()` (hand-built request on a raw socket) powers `request-smuggling`;
+`ctx.burst()` still powers the race template. Research trail, severity ladder
+and false-positive guards: `docs/advanced-research.md`.
 
 ### Payload proof (does the library actually work?)
 

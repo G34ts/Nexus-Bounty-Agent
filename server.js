@@ -41,6 +41,7 @@ const { BurpMirror } = require('./lib/burp-mirror');
 const rag = require('./lib/rag');
 const cveFeed = require('./lib/cve');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
+const { runProbeStage } = require('./lib/probe-stage');
 const scriptRegistry = require('./lib/scripts/registry');
 const scriptEngine = require('./lib/scripts/engine');
 
@@ -2967,90 +2968,20 @@ function summariseOptions(options) {
  * failure is logged and swallowed: the scan's findings are already saved.
  */
 async function runActiveProbeStage(scan, target, options) {
-  const say = (text, warn = false) => {
-    broadcast(scan.id, {
-      type: warn ? 'warn' : 'log',
-      scanId: scan.id,
-      stage: 'probe',
-      raw: false,
-      data: `[probe] ${text}`,
-      ts: new Date().toISOString(),
-    });
-    try {
-      store.addEvents(scan.id, 'probe', [{ stream: warn ? 'stderr' : 'operator', line: `[probe] ${text}` }]);
-    } catch (_) { /* history is best effort */ }
-  };
-
-  const file = path.join(LOG_DIR, `${scan.id}.endpoints.txt`);
-  if (!fs.existsSync(file)) {
-    say('no endpoint artifact, skipping', true);
-    return;
-  }
-  const urls = fs.readFileSync(file, 'utf8').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const seen = new Set();
-  const targets = [];
-  for (const raw of urls) {
-    let url;
-    try { url = new URL(raw); } catch (_) { continue; }
-    const key = `${url.host}${url.pathname}|${[...url.searchParams.keys()].sort().join(',')}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    targets.push(url.toString());
-  }
-  if (!targets.length) {
-    say('endpoint artifact is empty, skipping', true);
-    return;
-  }
-
-  const headers = {};
-  for (const line of options.headers || []) {
-    const at = line.indexOf(':');
-    if (at > 0) headers[line.slice(0, at).trim()] = line.slice(at + 1).trim();
-  }
-
-  let families = familiesForTags(options.includeTags);
-  if (!families.length) families = INJECT_FAMILIES.slice();
-  const budget = Math.min(1000, Math.max(20, Number(process.env.NEXUS_PROBE_MAX || 300)));
-  say(`active probe · ${targets.length} endpoint(s) · ${families.length} famil${families.length === 1 ? 'y' : 'ies'} · ${budget} request budget`);
-
-  const result = await runProbe({
-    targets: targets.map((url) => ({ url, headers })),
-    families,
-    maxRequests: budget,
-    rateLimit: Math.min(50, Math.max(1, Number(options.rateLimit) || 10)),
-    timeoutMs: 8000,
-    shouldStop: () => scan.killed || scan.timedOut,
-    log: (line) => say(line),
+  return runProbeStage({
+    scan,
+    target,
+    options,
+    logDir: LOG_DIR,
+    store,
+    broadcast,
+    runProbe,
+    familiesForTags,
+    allFamilies: INJECT_FAMILIES,
+    meta: INJECT_META,
+    budget: Math.min(1000, Math.max(20, Number(process.env.NEXUS_PROBE_MAX || 300))),
   });
-
-  for (const hit of result.findings) {
-      store.addFinding({
-        targetId: target.id,
-        scanId: scan.id,
-        severity: hit.severity,
-        title: `${INJECT_META[hit.family].title} · ${hit.family}`,
-        endpoint: hit.endpoint,
-        rawProof: JSON.stringify({ source: 'family-script', script: hit.script, ...hit }),
-        templateId: `family:${hit.family}`,
-        tags: hit.family,
-        matcher: `${hit.family}:${hit.param || ''}`,
-      });
-    }
-    for (const row of result.scripts || []) {
-      say(`script ${row.id} · ${row.status}${row.bypass ? ` · via ${row.bypass}` : ''}${row.note ? ` · ${row.note}` : ''}`, row.status === 'blocked');
-    }
-    const byStatus = result.counts?.byStatus || {};
-    say(`active probe done · ${result.findings.length} finding(s) · ${Object.entries(byStatus).map(([k, v]) => `${v} ${k}`).join(' · ') || 'no scripts'} · ${result.requests} request(s)`);
-    store.audit('scan.active_probe', {
-      scanId: scan.id,
-      target: target.apex_domain,
-      requests: result.requests,
-      findings: result.findings.length,
-      persisted: result.findings.length,
-      families: families.length,
-      byStatus,
-    });
-  }
+}
 
 /**
  * Script template jobs. A run is a deliberate single action, so it gets its

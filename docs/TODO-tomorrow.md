@@ -1,54 +1,81 @@
-# Where we stopped — 2026-11-09 ~00:05
+# Where we stopped — 2026-11-10
 
-Session killed by a BSOD. State below is measured on disk, not remembered.
+The BSOD note was written on 2026-11-09. This is the recovery state on the
+Josua endpoint after pulling `bdc28b9` and finishing the item that was lost.
 
-## Repo state (verified after recovery)
+## Repo state (measured, not remembered)
 
-- `HEAD` = `origin/main` = `d02782e` — "fix(race): last-byte-sync burst; race family
-  was silently blind". Working tree clean, nothing to commit, nothing to push.
-  The BSOD cut the session *after* that push landed, not before it.
-- `npm test` — all 25 suites green, 0 failed, exit 0 (re-run after recovery).
-- `git diff HEAD` empty: every tracked file is byte-identical to the pushed commit.
+- Pulled `753134d..bdc28b9` (`--ff-only`): the resume note, the burst fix and
+  the family-scripts docs were already on `origin/main`.
+- `tests/scan-probe-test.js` is **rewritten** and in the suite (see below). The
+  NUL corpse on the `sthjo` endpoint was never recoverable; that rewrite is a
+  new file, not a restore.
+- `npm test` — **26 suites, 556 assertions, 0 failed, exit 0**.
+- No all-NUL file anywhere in the working tree (`find` + byte check); the only
+  zero-byte files are runtime artifacts under `logs/` and the SQLite WAL.
 
-## The collision the BSOD left
+## Item 1 — DONE: scan active-probe test
 
-`tests/scan-probe-test.js` — 11 968 bytes, **every byte NUL** (`\x00` × 11968,
-zero non-NUL). Classic write-then-crash: NTFS committed the size, never the
-content. Untracked, so nothing on the remote referenced it.
+`options.activeProbe` was wired but untested. The stage now lives in
+`lib/probe-stage.js` with `store`, `broadcast`, `logDir` and `runProbe` injected,
+and `server.js` calls it through a thin wrapper. `tests/scan-probe-test.js`
+proves:
 
-Not recoverable — checked: no stash, no VSCode local-history hit, no `.swp`/`.bak`,
-no unreachable git object, no fragment anywhere on disk. A grep of the whole
-tree found **zero** references to `scan-probe` / `scanProbe` / `probeScan`, so
-no other file imports it either.
+- the endpoint artifact is parsed, junk is rejected and duplicate parameter sets
+  are collapsed;
+- a proven family persists a finding with `templateId: family:<id>` and the
+  scan id attached;
+- a WAF block yields `status: blocked`, zero findings and does **not** throw or
+  fail the stage;
+- a missing artifact is a skip (`reason: no-endpoints`), not a crash.
 
-Moved to `C:\Users\sthjo\AppData\Local\hermes\cache\scratch\nexus-bsod\`
-so it cannot get committed by a `git add -A` while still keeping the corpse
-around in case you want to diff it against a rewrite.
+This is stronger than driving the whole HTTP scan: it tests the integration
+boundary without a 40-second pipeline and without needing a mock that lies about
+an out-of-apex lab host.
 
-## Left to do (unchanged from docs/HANDOFF.md)
+## Item 2 — DONE: the advanced set
 
-1. **Rewrite `tests/scan-probe-test.js`** — this was in progress when the crash
-   hit. `options.activeProbe` is wired (`server.js:1840/1969/2957/3270`,
-   `public/app.js:3466`) but **no test file exercises it**: grep for
-   `activeProbe|api/inject/run|families/run` across `tests/` returns nothing.
-   That's the gap the lost file was filling. Target shape: drive a scan with
-   `activeProbe: true` against `tests/lab-server.js`, assert per-family rows are
-   persisted as findings (`templateId: family:<id>`) and the stage does not fail
-   the scan when a family returns `blocked`.
-2. Optional — probe note cell: click-to-expand row instead of `title` tooltip
+Ten second-generation templates, all lab-verified, all in
+`tests/scripts-test.js` (39/39 templates fired):
+
+| Template | Severity | Proof |
+|---|---|---|
+| `oauth-redirect` | High | 3xx to attacker host carrying `code` |
+| `cache-deception` | High | private marker without a cookie + HIT |
+| `mass-assignment` | High | role persisted and read back |
+| `jwt-kid` | Critical | admin endpoint accepts an empty-key HMAC |
+| `graphql-bola` | High | aliases return other users' objects |
+| `upload-stored-xss` | High | fetched upload is `image/svg+xml` with the marker |
+| `reset-poisoning` | High | reset link built from `X-Forwarded-Host` |
+| `nextjs-middleware-bypass` | Critical | 403 → 200 with the loop header |
+| `price-manipulation` | High | negative quantity → total −500 |
+| `request-smuggling` | Critical (likely) | probe hangs past a fast baseline |
+
+New engine primitive: `ctx.raw()` on `node:net`/`node:tls`, so conflicting
+`Content-Length`/`Transfer-Encoding` headers reach the wire. New runner:
+`npm run advanced`. Research trail: `docs/advanced-research.md`.
+
+Tests added: `tests/smuggling-test.js` (7 assertions, raw wire + desync +
+fast-400 negative), `tests/scan-probe-test.js` (12 assertions).
+
+## Still optional (not blockers)
+
+1. Probe note cell: click-to-expand instead of the `title` tooltip
    (`public/app.js: renderProbeScripts`).
-3. Optional — per-family target override (`targetsPerFamily`, e.g. `xss=3,sqli=10`).
-4. Optional — multi-round `burst()` (n × concurrency, same value) for targets
-   that rate-limit a single wide burst.
-
-## Before the next push
-
-- `npm test` green (it is, as of this note).
-- Do **not** `git add -A` until item 1 is written — with the corpse moved out
-  it's safe either way, but confirm `git status` shows only what you intend.
+2. Multi-round `burst()` (n × concurrency, same value) for targets that
+   rate-limit a single wide burst.
+3. Smuggling confirmation: a follow-up request that returns the smuggled prefix.
+   Deliberately manual — it can poison other users on a shared front-end.
+4. A two-account session vault would turn `idor-numeric` and `graphql-bola` into
+   true cross-account tests instead of one-token guesses.
 
 ## Next session first command
 
 ```
-cd "C:\Users\sthjo\Documents\Nexus-Bounty-Agent" && git log --oneline -3 && npm test | tail -5
+cd "C:\Users\Josua\Desktop\NexusBountyAgent" && git log --oneline -3 && npm test | tail -5
 ```
+
+## Note for the other endpoint
+
+`sthjo`'s `docs/TODO-tomorrow.md` says "rewrite scan-probe-test.js". That is now
+done on this endpoint and pushed; pull `origin/main` before writing it again.
