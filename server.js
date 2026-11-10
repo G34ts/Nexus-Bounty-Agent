@@ -1422,8 +1422,10 @@ function endpointScore(url) {
      control, admin surfaces. Matched per segment so `proxy.lua` is not "proxy". */
   const hotSegment = /^(?:api|rest|graphql|gql|v\d+|admin|administrator|login|signin|signup|register|auth|oauth|sso|token|upload|uploads|file|files|download|export|import|redirect|proxy|fetch|debug|config|settings|backup|db|sql|swagger|openapi|actuator|console|dashboard|panel|account|user|users|profile|search|query|report|phpmyadmin|wp-admin|wp-json|cgi-bin|shell|exec|cmd|\.git|\.svn|\.env|\.hg|\.aws|\.ssh)$/i;
   const boring = /^(?:\.well-known|robots\.txt|sitemap[^/]*|favicon\.ico|ads\.txt)$/i;
-  /* Cache-busting and sort parameters prove nothing about input handling. */
-  const cacheBuster = /^(?:v|ver|version|_|t|ts|cb|cache|rev|build|nocache|timestamp)$/i;
+  /* Cache-busting, analytics and image-sizing parameters prove nothing about
+     input handling. On the real crawl, `?_gl=1` and `?w=200` scored the same
+     +120 as `?id=1`, so half the parameterised slots went to analytics URLs. */
+  const cacheBuster = /^(?:v|ver|version|_|t|ts|cb|cache|rev|build|nocache|timestamp|_gl|_ga|_gcl_au|gclid|fbclid|msclkid|utm_.*|ia_markup|ia_.*|w|h|width|height|dpr|quality|format|fit|crop|auto|amp|ref|referrer)$/i;
 
   const path = parsed.pathname || '/';
   const segments = path.split('/').filter(Boolean);
@@ -1444,6 +1446,10 @@ function endpointScore(url) {
   else if (parsed.search.length > 1) score += 5;
 
   if (segments.some((segment) => hotSegment.test(segment))) score += 90;
+  /* Media/CDN hosts are full of query strings that look parameterised but only
+     resize an image. They stay available, just behind application endpoints. */
+  if (/^(?:image|images|img|static|assets?|cdn|media)\./i.test(parsed.hostname)
+    || /^\/(?:mes-image|images?|static|assets?|media)\//i.test(path)) score -= 70;
   score += Math.min(segments.length, 4) * 15;
   if (path === '/') score -= 10;
   if (boring.test(segments[segments.length - 1] || '')) score -= 30;
@@ -1471,158 +1477,198 @@ function endpointScore(url) {
  * homepage per uncovered host, then next-best paths, then the rest. A per-host
  * cap stops one noisy host from taking the whole list.
  */
+/**
+ * Normalise one URL before it can enter the endpoint pool.
+ *
+ * Katana emitted 2,159,770 URLs on a real apex. Most were the same path with a
+ * different id, a fragment, a trailing slash, or a static asset. Normalising
+ * here (lowercase host, no fragment, sorted query, no default port) is what
+ * makes the template-level dedupe below possible.
+ */
+function normaliseEndpoint(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url || '').trim());
+  } catch (_) {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  parsed.hash = '';
+  parsed.hostname = parsed.hostname.toLowerCase();
+  if ((parsed.protocol === 'http:' && parsed.port === '80')
+    || (parsed.protocol === 'https:' && parsed.port === '443')) parsed.port = '';
+  parsed.pathname = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
+  parsed.searchParams.sort();
+  return parsed.toString().replace(/\/$/, '');
+}
+
+/**
+ * Collapse value-shaped path segments so `/api/order/1001` and
+ * `/api/order/1002` are one attack surface, not two thousand. The parameter
+ * names stay in the key because `?q=` and `?page=` are different injection
+ * points even when the path is identical.
+ */
+function endpointTemplate(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (_) {
+    return '';
+  }
+  const segments = parsed.pathname.split('/').filter(Boolean).map((segment) => {
+    const value = segment.toLowerCase();
+    if (/^\d+$/.test(value)) return ':id';
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) return ':uuid';
+    if (/^[0-9a-f]{16,}$/.test(value)) return ':hex';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return ':date';
+    const trailing = value.match(/^(.{2,}?)(\d{1,8})$/);
+    if (trailing) return `${trailing[1]}:n`;
+    return value;
+  });
+  const keys = [...parsed.searchParams.keys()].sort().join(',');
+  return `${parsed.host}|/${segments.join('/')}|${keys}`;
+}
+
+/** A URL a template can actually exercise, not a stylesheet or a font. */
+function isStaticEndpoint(url) {
+  return endpointScore(url) <= -80;
+}
+
+/**
+ * Choose what nuclei actually scans.
+ *
+ * The previous selector filled 150 slots from a 2.15M-URL crawl and produced
+ * 72 homepages, 78 paths and 29 query URLs. Half the budget was spent on `/`,
+ * which no injection template can exercise. Selection now runs in three
+ * sections with hard quotas:
+ *
+ *   1. parameterised paths (the only URLs an injection template can feed)
+ *   2. non-root paths (panels, APIs, uploads, source control)
+ *   3. one root per host (header/CORS/exposure templates)
+ *
+ * Template-level dedupe collapses value-shaped segments, so a host with 6,003
+ * crawled URLs does not get 6,003 slots and a crawl with 2.15M URLs does not
+ * make the selection quadratic. If a section is short, its slots flow to the
+ * next section; roots never take more than 15% while real paths exist.
+ */
 function rankNucleiEndpoints(live, crawled, max) {
   const limit = Math.max(0, Number(max) || 0);
   if (!limit) return [];
   const noise = /(_Incapsula_Resource|\/cdn-cgi\/|challenge-platform|__cf_chl_)/i;
-  const hostOf = (url) => {
-    try {
-      return new URL(url).hostname.toLowerCase();
-    } catch (_) {
-      return '';
+  const pool = new Map();
+
+  const add = (raw) => {
+    const url = normaliseEndpoint(raw);
+    if (!url || noise.test(url)) return;
+    const parsed = new URL(url);
+    const root = parsed.pathname === '/';
+    const score = endpointScore(url);
+    const queryKeys = [...parsed.searchParams.keys()].filter(Boolean);
+    const entry = { url, host: parsed.hostname.toLowerCase(), root, score, query: queryKeys.length };
+    const key = endpointTemplate(url);
+    const previous = pool.get(key);
+    if (!previous
+      || entry.score > previous.score
+      || (entry.score === previous.score && entry.query > previous.query)) {
+      pool.set(key, entry);
     }
   };
-  const cleanUrl = (url) => String(url || '').trim().replace(/\/+$/, '');
 
-  const groups = new Map();
-  const order = [];
-  const seen = new Set();
-  const groupFor = (host) => {
-    if (!groups.has(host)) {
-      groups.set(host, { root: '', paths: [] });
-      order.push(host);
-    }
-    return groups.get(host);
-  };
+  for (const url of live || []) add(url);
+  for (const url of crawled || []) add(url);
 
-  for (const url of live || []) {
-    const value = cleanUrl(url);
-    const host = hostOf(value);
-    if (!host || seen.has(value)) continue;
-    seen.add(value);
-    const group = groupFor(host);
-    if (!group.root) group.root = value;
-  }
+  const all = [...pool.values()].sort((a, b) => b.score - a.score);
+  /* Assets are dropped entirely when anything real exists. If the crawl only
+     produced assets (the scanme.nmap.org case), keep them as a last resort so
+     the operator still sees what was found. */
+  const viable = all.filter((entry) => entry.score > -80);
+  const candidates = viable.length ? viable : all;
+  const param = candidates.filter((entry) => !entry.root && entry.query > 0);
+  const paths = candidates.filter((entry) => !entry.root && entry.query === 0);
+  const roots = candidates.filter((entry) => entry.root);
 
-  for (const url of crawled || []) {
-    const value = cleanUrl(url);
-    const host = hostOf(value);
-    if (!host || !value || seen.has(value) || noise.test(value)) continue;
-    seen.add(value);
-    groupFor(host).paths.push(value);
-  }
-
-  /* Score every candidate once - roots included. The root used to be appended
-     after the paths in a later round, which was tolerable when the list was
-     never trimmed; once the budget fitter started slicing, slot #1 could be a
-     homepage while a parameterised URL sat further down. Putting the root in
-     the same pool makes the two compete on one scale: `/` scores -10 and any
-     real path scores at least +15, so the ordering is honest. */
-  const scored = [];
-  for (const host of order) {
-    const group = groups.get(host);
-    if (group.root) {
-      scored.push({ url: group.root, host, score: endpointScore(group.root), root: true });
-    }
-    for (const path of group.paths) {
-      scored.push({ url: path, host, score: endpointScore(path), root: false });
-    }
-  }
-  scored.sort((a, b) => b.score - a.score);
-
-  /* Static assets are dropped from the pool, not merely outranked. On a real
-     scan (one host, four crawled URLs, all .js/.css) every candidate scored
-     -80, round 1 filled the list with assets, and the budget fitter then
-     sliced to fit=1 - which selected `shared/js/nst.js` and sent nuclei at a
-     JavaScript file. A template cannot do anything with a stylesheet, so an
-     asset must never take a slot while a real page exists. Assets survive only
-     when the crawl produced nothing else. */
-  const viable = scored.filter((entry) => entry.score > -80);
-  const pool = viable.length ? viable : scored;
-
-  /* Cap per host, derived from how many hosts actually have paths - not from
-     how many hosts answered. On the real scan that is 252 path hosts, so a
-     busy host gets ~3 slots instead of 50. */
-  const pathHosts = new Set(pool.filter((entry) => !entry.root).map((entry) => entry.host)).size || 1;
-  const hostCap = Math.max(3, Math.ceil((limit * 0.5) / pathHosts));
-
+  const hostCount = new Set(candidates.map((entry) => entry.host)).size || 1;
+  const hostCap = Math.max(2, Math.min(Math.ceil(limit * 0.25), Math.ceil(limit / hostCount)));
   const out = [];
   const taken = new Set();
   const perHost = new Map();
-  const push = (url, host, cap) => {
-    if (!url || out.length >= limit || taken.has(url)) return false;
-    const used = perHost.get(host) || 0;
+  const rootHosts = new Set();
+
+  const push = (entry, cap) => {
+    if (!entry || out.length >= limit || taken.has(entry.url)) return false;
+    const used = perHost.get(entry.host) || 0;
     if (cap && used >= cap) return false;
-    taken.add(url);
-    perHost.set(host, used + 1);
-    out.push(url);
+    if (entry.root && rootHosts.has(entry.host)) return false;
+    taken.add(entry.url);
+    perHost.set(entry.host, used + 1);
+    if (entry.root) rootHosts.add(entry.host);
+    out.push(entry.url);
     return true;
   };
 
-  /* Round 1a - the pool, best first, under the strict per-host cap. This pass
-     exists for diversity, not for volume: it guarantees that the 70% path
-     share is spread over as many hosts as possible instead of being taken by
-     whichever host happens to hold the highest-scoring URL.
-     The old single pass stopped as soon as `out.length` hit the share without
-     noticing that cap refusals left the list short - on the real crawl only 14
-     of 354 hosts had any paths at all, so a cap of 18 gave the entire path pool
-     a ceiling of 252 while the share wanted 336, and rounds 2-4 padded the
-     difference with 363 homepages. Two passes fix that: strict first, then
-     relaxed for whatever the strict pass could not fill. */
-  const pathTarget = Math.ceil(limit * 0.7);
-  for (const entry of pool) {
-    if (out.length >= pathTarget) break;
-    push(entry.url, entry.host, hostCap);
+  /* Section 1: parameterised paths. 60% of the budget is reserved for them,
+     but unused slots flow to paths automatically because section 2 targets
+     `out.length + quota`, not an absolute index. */
+  const paramQuota = Math.min(limit, Math.ceil(limit * 0.60));
+  for (const entry of param) {
+    if (out.length >= paramQuota) break;
+    push(entry, hostCap);
   }
-
-  /* Round 1b - the pool again, cap relaxed, only if the share is still short.
-     A host with 6,003 crawled URLs is the attack surface; leaving 5,980 of them
-     on the floor so that a host with a single `/` gets an equal slot is the
-     wrong trade. The relaxed cap still bounds the noisiest host to a fifth of
-     the list. */
-  if (out.length < pathTarget) {
-    const relaxed = Math.max(hostCap, Math.ceil(limit * 0.2));
-    for (const entry of pool) {
-      if (out.length >= pathTarget) break;
-      push(entry.url, entry.host, relaxed);
+  /* If one host owns every parameterised URL, the strict cap starves the
+     section; relax it to half the budget before moving on. */
+  if (out.length < paramQuota) {
+    const relaxed = Math.max(hostCap, Math.ceil(limit * 0.5));
+    for (const entry of param) {
+      if (out.length >= paramQuota) break;
+      push(entry, relaxed);
     }
   }
 
-  /* Round 2 - one root for every host round 1 did not speak for, so a host
-     with no crawlable paths still gets probed. */
-  for (const host of order) {
-    if (out.length >= limit) break;
-    if (perHost.has(host)) continue;
-    push(groups.get(host).root, host, hostCap);
+  /* Section 2: non-root paths. */
+  const pathQuota = Math.min(limit, Math.ceil(limit * 0.25));
+  const pathTarget = Math.min(limit, out.length + pathQuota);
+  for (const entry of paths) {
+    if (out.length >= pathTarget) break;
+    push(entry, hostCap);
+  }
+  if (out.length < pathTarget) {
+    const relaxed = Math.max(hostCap, Math.ceil(limit * 0.35));
+    for (const entry of paths) {
+      if (out.length >= pathTarget) break;
+      push(entry, relaxed);
+    }
   }
 
-  /* Round 3 - budget left over goes back to the pool, with the cap relaxed for
-     hosts that have far more real paths than the fair share. A host with 6,003
-     crawled URLs is the attack surface; leaving 5,980 of them on the floor to
-     give a host with a single `/` its slot is the wrong trade. */
-  for (const entry of pool) {
-    if (out.length >= limit) break;
-    push(entry.url, entry.host, Math.max(hostCap, Math.ceil(limit * 0.15)));
+  /* Section 3: one root per host, hard-capped at 15%. */
+  const rootQuota = Math.min(limit, Math.ceil(limit * 0.15));
+  const rootTarget = Math.min(limit, out.length + rootQuota);
+  for (const entry of roots) {
+    if (out.length >= rootTarget) break;
+    push(entry, hostCap);
   }
 
-  /* Round 4 - roots of hosts that already contributed, if slots remain. */
-  for (const host of order) {
-    if (out.length >= limit) break;
-    push(groups.get(host).root, host, hostCap * 2);
+  /* Fill whatever is left from the full pool, cap relaxed for the one host
+     that actually holds the crawl. */
+  if (out.length < limit) {
+    const relaxed = Math.max(hostCap, Math.ceil(limit * 0.5));
+    for (const entry of candidates) {
+      if (out.length >= limit) break;
+      push(entry, relaxed);
+    }
+  }
+  if (out.length < limit) {
+    for (const entry of candidates) {
+      if (out.length >= limit) break;
+      push(entry, limit);
+    }
   }
 
   return out;
 }
 
-/**
- * Counters for the selection log. Written for the operator who needs to know
- * whether nuclei was handed attack surface or homepages: on the bug this
- * replaced, "40 endpoints" meant 40 homepages and every number here would have
- * said so.
- */
-function endpointSelectionStats(urls) {
+function endpointSelectionStats(urls, rawUrls) {
   const asset = /\.(?:css|js|mjs|json|png|jpe?g|gif|svg|ico|woff2?|ttf|map|txt|xml|pdf|zip|lua|h|c|go|rs|py|sh)$/i;
-  const stats = { total: 0, query: 0, path: 0, root: 0, assets: 0, hosts: 0 };
+  const stats = { total: 0, query: 0, path: 0, root: 0, assets: 0, hosts: 0, templates: 0 };
   const hosts = new Set();
   for (const url of urls || []) {
     stats.total += 1;
@@ -1640,6 +1686,14 @@ function endpointSelectionStats(urls) {
     if (asset.test(parsed.pathname || '')) stats.assets += 1;
   }
   stats.hosts = hosts.size;
+  if (Array.isArray(rawUrls)) {
+    const templates = new Set();
+    for (const url of rawUrls) {
+      const clean = normaliseEndpoint(url);
+      if (clean) templates.add(endpointTemplate(clean));
+    }
+    stats.templates = templates.size;
+  }
   return stats;
 }
 
@@ -1835,13 +1889,41 @@ const DEFAULT_SCAN_OPTIONS = {
     excludeTags: NUCLEI_EXCLUDE_TAGS,
     rateLimit: 150,
     katanaDepth: 2,
+    katanaMaxPages: Number(process.env.NEXUS_KATANA_MAX_PAGES || 3000),
     maxEndpoints: 40,
     skipStages: [],
     timeoutMinutes: 20,
     activeProbe: false,
     scriptStage: false,
-    scriptBudget: 200,
+    scriptBudget: 600,
+    proxy: process.env.NEXUS_PROXY || '',
   };
+
+/** One validation point for the egress proxy, shared by API and CLI. */
+function normaliseProxy(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  if (/\s/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(url.protocol)) return null;
+    if (!url.hostname || !url.port) return null;
+    if (url.pathname && url.pathname !== '/') return null;
+    return url.toString();
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Never print proxy credentials; the host:port is enough to identify it. */
+function proxyLabel(value) {
+  try {
+    const url = new URL(value);
+    return `${url.protocol}//${url.hostname}${url.port ? `:${url.port}` : ''}`;
+  } catch (_) {
+    return 'proxy';
+  }
+}
 
 /**
  * Validate the advanced block. Anything the operator supplies here ends up in
@@ -1955,6 +2037,10 @@ function normaliseScanOptions(raw) {
   if (katanaDepth === null) errors.push('katanaDepth: 1-3');
   else options.katanaDepth = katanaDepth;
 
+  const katanaMaxPages = bounded(body.katanaMaxPages, DEFAULT_SCAN_OPTIONS.katanaMaxPages, 100, 20000);
+  if (katanaMaxPages === null) errors.push('katanaMaxPages: 100-20000');
+  else options.katanaMaxPages = katanaMaxPages;
+
   const maxEndpoints = bounded(body.maxEndpoints, DEFAULT_SCAN_OPTIONS.maxEndpoints, 10, 2000);
   if (maxEndpoints === null) errors.push('maxEndpoints: 10-2000');
   else options.maxEndpoints = maxEndpoints;
@@ -1963,9 +2049,13 @@ function normaliseScanOptions(raw) {
   if (timeoutMinutes === null) errors.push('timeoutMinutes: 2-60');
   else options.timeoutMinutes = timeoutMinutes;
 
-  const scriptBudget = bounded(body.scriptBudget, DEFAULT_SCAN_OPTIONS.scriptBudget, 20, 600);
-  if (scriptBudget === null) errors.push('scriptBudget: 20-600 requests');
+  const scriptBudget = bounded(body.scriptBudget, DEFAULT_SCAN_OPTIONS.scriptBudget, 20, 2000);
+  if (scriptBudget === null) errors.push('scriptBudget: 20-2000 requests');
   else options.scriptBudget = scriptBudget;
+
+  const proxy = normaliseProxy(body.proxy ?? DEFAULT_SCAN_OPTIONS.proxy);
+  if (proxy === null) errors.push('proxy: http(s):// or socks5://host:port');
+  else options.proxy = proxy;
 
   const allowedStages = ['subfinder', 'dnsx', 'katana', 'nuclei'];
   for (const value of Array.isArray(body.skipStages) ? body.skipStages : []) {
@@ -2158,6 +2248,38 @@ function detectChallenge(rec) {
  * the previous stage's output, reports progress while it runs, and explains
  * itself when it finishes with nothing.
  */
+/**
+ * Prove the egress proxy works before the first target packet.
+ *
+ * A proxy option that silently fails open is worse than no proxy: the operator
+ * believes the scan is masked while every request leaves from the host IP. One
+ * request to an IP echo service through the same dispatcher catches a dead
+ * proxy, a wrong port, or a CONNECT-denying network before subfinder starts.
+ */
+async function checkEgress(proxy) {
+  if (!proxy) return { ok: true, ip: null };
+  if (/^socks/i.test(proxy)) return { ok: true, ip: null, skipped: 'socks' };
+  if (process.env.NEXUS_PROXY_CHECK === '0') return { ok: true, ip: null, skipped: 'disabled' };
+  const { fetch, ProxyAgent } = require('undici');
+  const dispatcher = new ProxyAgent(proxy);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch('https://api.ipify.org?format=json', { dispatcher, signal: controller.signal });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const text = await res.text();
+    let ip = '';
+    try { ip = String(JSON.parse(text).ip || ''); } catch (_) { ip = text.trim(); }
+    if (!ip) return { ok: false, error: 'empty egress response' };
+    return { ok: true, ip };
+  } catch (err) {
+    return { ok: false, error: err.name === 'AbortError' ? 'timeout' : err.message };
+  } finally {
+    clearTimeout(timer);
+    try { await dispatcher.close(); } catch (_) {}
+  }
+}
+
 async function runPipeline(scan, target) {
   const apex = target.apex_domain;
   const wildcard = Boolean(target.wildcard_scope);
@@ -2234,6 +2356,30 @@ async function runPipeline(scan, target) {
     };
   };
 
+  /* Every HTTP-speaking tool gets the same exit. subfinder's -proxy only
+     documents HTTP, so a SOCKS URL is not passed there (it queries passive
+     sources, not the target); dnsx/httpx/katana/nuclei accept both. */
+  const proxyArgsFor = (tool) => {
+    if (!options.proxy) return [];
+    if (/^socks/i.test(options.proxy) && tool === 'subfinder') return [];
+    return ['-proxy', options.proxy];
+  };
+
+  if (options.proxy) {
+    const egress = await checkEgress(options.proxy);
+    if (!egress.ok) {
+      const message = `proxy egress check failed: ${egress.error} (${proxyLabel(options.proxy)})`;
+      broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'nexus', data: `[nexus] ${message}` });
+      try { store.addEvents(scan.id, 'nexus', [{ stream: 'stderr', line: `[nexus] ${message}` }]); } catch (_) {}
+      throw new Error(message);
+    }
+    const line = egress.ip
+      ? `[nexus] egress · ${egress.ip} via ${proxyLabel(options.proxy)}`
+      : `[nexus] egress · ${proxyLabel(options.proxy)} (check ${egress.skipped || 'skipped'})`;
+    broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'nexus', raw: false, data: line, ts: new Date().toISOString() });
+    try { store.addEvents(scan.id, 'nexus', [{ stream: 'operator', line }]); } catch (_) {}
+  }
+
   /* Counting matching templates costs 5-20 s because nuclei loads its index
      first. Kick it off now so it finishes while subfinder/dnsx/httpx/katana
      work, instead of delaying the nuclei stage (a 30 s inline timeout is what
@@ -2291,7 +2437,7 @@ async function runPipeline(scan, target) {
       scan,
       'subfinder',
       subfinder.cmd,
-      [...subfinder.baseArgs, '-d', apex, '-silent', '-all', '-o', out],
+      [...subfinder.baseArgs, '-d', apex, '-silent', '-all', ...proxyArgsFor('subfinder'), '-o', out],
       { ...stageArgs('subfinder'), progressFile: out, unit: 'subdomain(s)' }
     );
     reportDiagnosis(scan, 'subfinder', result, stageCtx('subfinder', result));
@@ -2342,7 +2488,7 @@ async function runPipeline(scan, target) {
       scan,
       'dnsx',
       dnsx.cmd,
-      [...dnsx.baseArgs, '-l', subsFile, '-silent', '-json', '-a', '-o', out],
+      [...dnsx.baseArgs, '-l', subsFile, '-silent', '-json', '-a', ...proxyArgsFor('dnsx'), '-o', out],
       { ...stageArgs('dnsx'), progressFile: out, unit: 'resolving host(s)' }
     );
     reportDiagnosis(scan, 'dnsx', result, stageCtx('dnsx', result));
@@ -2462,6 +2608,7 @@ async function runPipeline(scan, target) {
       '-title',
       '-tech-detect',
       '-timeout', '10',
+      ...proxyArgsFor('httpx'),
       ...(options.ports ? ['-ports', options.ports] : []),
       ...options.headers.flatMap((header) => ['-H', header]),
       '-o', httpxOut,
@@ -2567,6 +2714,16 @@ async function runPipeline(scan, target) {
               '-silent',
               '-d', String(options.katanaDepth),
               '-jc',
+              /* 2.15M URLs from one apex is a crawl that costs more to select
+                 from than to run. -fsu collapses value-shaped siblings
+                 (/order/1, /order/2, ...) at the source; -mdp caps one host's
+                 page budget; -fr drops assets that no template can exercise. */
+              '-fsu',
+              '-fst', '8',
+              '-mdp', String(options.katanaMaxPages),
+              '-mrs', '2097152',
+              '-fr', '[.](?:css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|avif|woff2?|ttf|otf|eot|mp4|webm|mp3|wav)(?:$|[?])',
+              ...proxyArgsFor('katana'),
               '-rl', String(options.rateLimit),
               '-ct', '3m',
               '-timeout', '10',
@@ -2604,7 +2761,7 @@ async function runPipeline(scan, target) {
        target count, so "40 endpoints" read the same whether nuclei got 40
        parameter-bearing paths or 40 homepages. These counters make the
        difference visible in the console and in the scan history. */
-    const picked = endpointSelectionStats(combined);
+    const picked = endpointSelectionStats(combined, endpoints);
     /* broadcast() only reaches sockets that are open right now. Persisting the
        line is what makes it survive a reload, reach the scan summary and show up
        in `GET /api/scans/:id` - the console panel re-reads history, not just the
@@ -2612,7 +2769,7 @@ async function runPipeline(scan, target) {
     const selectionLine =
       `[nexus] endpoint selection · ${picked.total} selected from ${endpoints.length} crawled URL(s) ` +
       `· ${picked.path} path(s) · ${picked.query} with query · ${picked.root} root(s) ` +
-      `· ${picked.assets} asset(s) · ${picked.hosts} host(s)`;
+      `· ${picked.assets} asset(s) · ${picked.hosts} host(s) · ${picked.templates} template(s)`;
     broadcast(scan.id, {
       type: 'log',
       scanId: scan.id,
@@ -2636,6 +2793,16 @@ async function runPipeline(scan, target) {
         stage: 'katana',
         data: warnLine,
       });
+      try {
+        store.addEvents(scan.id, 'katana', [{ stream: 'stderr', line: `[nexus] ${warnLine}` }]);
+      } catch (_) {
+        /* history is best-effort */
+      }
+    } else if (picked.query === 0 && picked.total > 0) {
+      const warnLine =
+        'no selected endpoint has a parameter - injection families have no input; ' +
+        'add a seed URL with a query string or crawl deeper';
+      broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'katana', data: warnLine });
       try {
         store.addEvents(scan.id, 'katana', [{ stream: 'stderr', line: `[nexus] ${warnLine}` }]);
       } catch (_) {
@@ -2725,7 +2892,7 @@ async function runPipeline(scan, target) {
       .map((value) => String(value || '').trim())
       .filter(Boolean)
       .slice(0, Math.max(10, options.maxEndpoints));
-    const scriptBudget = Math.min(600, Math.max(20, Number(options.scriptBudget) || 200));
+    const scriptBudget = Math.min(2000, Math.max(20, Number(options.scriptBudget) || 600));
     stageState(scan.id, 'script', 'running', { startedAt: scriptStartedAt, unit: 'families' });
     broadcast(scan.id, {
       type: 'log',
@@ -2876,6 +3043,7 @@ async function runPipeline(scan, target) {
       '-timeout', '10',
       '-retries', '1',
       '-rate-limit', String(options.rateLimit),
+      ...proxyArgsFor('nuclei'),
       ...(options.excludeTags ? ['-etags', options.excludeTags] : []),
       ...(options.includeTags ? ['-tags', options.includeTags] : []),
       ...(NUCLEI_INTERACTSH ? [] : ['-ni']),
@@ -3041,12 +3209,14 @@ function summariseOptions(options) {
     excludeTags: options.excludeTags || null,
     rateLimit: options.rateLimit,
     katanaDepth: options.katanaDepth,
+    katanaMaxPages: options.katanaMaxPages,
     maxEndpoints: options.maxEndpoints,
     skipStages: options.skipStages,
     timeoutMinutes: options.timeoutMinutes,
     activeProbe: options.activeProbe,
     scriptStage: options.scriptStage,
     scriptBudget: options.scriptBudget,
+    proxy: options.proxy ? proxyLabel(options.proxy) : null,
   };
 }
 
@@ -3273,7 +3443,7 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
     scanId,
     stage: 'nexus',
     raw: false,
-    data: `[nexus] options · severity ${options.severity} · ${options.rateLimit}/s · depth ${options.katanaDepth} · ${options.maxEndpoints} endpoints · ${options.timeoutMinutes}m budget${options.ports ? ` · ports ${options.ports}` : ''}${options.seedUrls.length ? ` · ${options.seedUrls.length} seed(s)` : ''}${options.headers.length ? ` · ${options.headers.length} header(s)` : ''}`,
+    data: `[nexus] options · severity ${options.severity} · ${options.rateLimit}/s · depth ${options.katanaDepth} · ${options.katanaMaxPages} pages/host · ${options.maxEndpoints} endpoints · ${options.timeoutMinutes}m budget${options.ports ? ` · ports ${options.ports}` : ''}${options.seedUrls.length ? ` · ${options.seedUrls.length} seed(s)` : ''}${options.headers.length ? ` · ${options.headers.length} header(s)` : ''}${options.proxy ? ` · egress ${proxyLabel(options.proxy)}` : ''}`,
     ts: new Date().toISOString(),
   });
 
@@ -3282,7 +3452,7 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
      The same declarations drive the katana→nuclei stage and the post-nuclei
      active probe, so the terminal line cannot disagree with what runs. */
   const scriptRows = FAMILY_SCRIPTS.list();
-  const scriptBudget = Number(options.scriptBudget) || 200;
+  const scriptBudget = Number(options.scriptBudget) || 600;
   broadcast(scanId, {
     type: 'scripts',
     scanId,
@@ -4737,19 +4907,13 @@ function buildScanReport(scanId) {
   const scan = store.getScan(scanId);
   if (!scan) return null;
 
-  const events = store.getEvents(scan.id, 8000);
-  const stageMap = new Map();
-  for (const event of events) {
-    const entry = stageMap.get(event.stage) || {
-      stage: event.stage,
-      lines: 0,
-      first: event.created_at,
-      last: event.created_at,
-    };
-    entry.lines += 1;
-    entry.last = event.created_at;
-    stageMap.set(event.stage, entry);
-  }
+  /* Stage shape and tail come from SQL, not from the first 8k event rows: a
+     large crawl produces more katana lines than that before nuclei starts, so
+     the old report timeline stopped at katana and looked like the scan never
+     reached script/nuclei. */
+  const stages = store.stageSummary(scan.id);
+  const tail = store.tailEvents(scan.id, 60);
+  const diagnoses = store.diagnosesForScan(scan.id);
 
   const findings = store.findingsForScan(scan.id);
   const counts = store.severityCountsForScan(scan.id);
@@ -4766,8 +4930,7 @@ function buildScanReport(scanId) {
 
   /* Last lines of the run, for the report appendix. Redacted like everything
      else that leaves the process. */
-  const logTail = events
-    .slice(-60)
+  const logTail = tail
     .map((e) => `[${e.stage}] ${redact(String(e.line || '')).text.slice(0, 400)}`);
 
   return {
@@ -4785,16 +4948,14 @@ function buildScanReport(scanId) {
     lifecycle: store.lifecycleCounts(scan.target_id, scan.id),
     diff: scanDiffFor(scan),
     findings,
-    stages: [...stageMap.values()],
+    stages,
     challenge: live?.challenge || null,
     blockedHosts: blockedFile ? blockedFile.split('\n').filter(Boolean) : [],
-    diagnoses: events
-      .filter((e) => e.stream === 'operator' && /\[nexus\] (diagnosis|challenge) · /.test(e.line))
-      .map((e) => ({
-        stage: e.stage,
-        text: e.line.replace(/^\[nexus\] (diagnosis|challenge) · /, ''),
-        at: e.created_at,
-      })),
+    diagnoses: diagnoses.map((e) => ({
+      stage: e.stage,
+      text: String(e.line || '').replace(/^\[nexus\] (diagnosis|challenge) · /, ''),
+      at: e.created_at,
+    })),
     durationMs: Math.max(0, finishedAt - startedAt),
   };
 }

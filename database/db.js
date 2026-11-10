@@ -430,6 +430,27 @@ const q = {
   eventsByScan: db.prepare(
     `SELECT stage, stream, line, created_at FROM scan_events WHERE scan_id = ? ORDER BY id LIMIT ?`
   ),
+  /* The report needs the shape of the whole run, not the first N lines. The old
+       getEvents(…, 8000) read the earliest 8000 rows; on a 2.1M-URL crawl that is
+       only subfinder/dnsx/httpx plus the start of katana, so the timeline ended
+       before script and nuclei even though both had run. Aggregating in SQLite
+       makes the timeline independent of the event cap. */
+    stageSummary: db.prepare(
+      `SELECT stage, COUNT(*) AS lines, MIN(created_at) AS first, MAX(created_at) AS last
+         FROM scan_events WHERE scan_id = ? GROUP BY stage ORDER BY MIN(id)`
+    ),
+    tailEvents: db.prepare(
+      `SELECT stage, stream, line, created_at FROM (
+         SELECT id, stage, stream, line, created_at FROM scan_events
+          WHERE scan_id = ? ORDER BY id DESC LIMIT ?
+       ) ORDER BY id`
+    ),
+    operatorDiagnoses: db.prepare(
+      `SELECT stage, line, created_at FROM scan_events
+        WHERE scan_id = ? AND stream = 'operator'
+        AND (line LIKE '[nexus] diagnosis%' OR line LIKE '[nexus] challenge%')
+        ORDER BY id`
+    ),
 
   insertAudit: db.prepare(`INSERT INTO audit_log (event, detail) VALUES (?, ?)`),
   listAudit: db.prepare(`SELECT * FROM audit_log ORDER BY id DESC LIMIT ?`),
@@ -725,6 +746,21 @@ const api = {
 
   getEvents(scanId, limit = 2000) {
     return q.eventsByScan.all(scanId, Number(limit));
+  },
+
+  /** Whole-run stage shape; safe for scans with millions of artifact lines. */
+  stageSummary(scanId) {
+    return q.stageSummary.all(String(scanId));
+  },
+
+  /** Last N events, in chronological order (the report appendix). */
+  tailEvents(scanId, limit = 60) {
+    return q.tailEvents.all(String(scanId), Number(limit));
+  },
+
+  /** Operator diagnosis lines across the whole run, not just the first page. */
+  diagnosesForScan(scanId) {
+    return q.operatorDiagnoses.all(String(scanId));
   },
 
   audit(event, detail) {

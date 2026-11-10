@@ -220,12 +220,45 @@ rejected with a reason.
 | `includeTags` / `excludeTags` | none / `intrusive,dos` | `nuclei -tags` / `-etags` |
 | `rateLimit` | `150` | requests/second for katana + nuclei |
 | `katanaDepth` | `2` | crawl depth, 1-3 |
-| `maxEndpoints` | `40` | URLs handed to nuclei |
+| `katanaMaxPages` | `3000` | `katana -mdp`: pages crawled per host; stops one host from producing millions of URLs |
+| `maxEndpoints` | `40` | URLs handed to nuclei; selection reserves 60% for parameterised paths, 25% for other paths, 15% for one root per host |
 | `skipStages[]` | none | `subfinder`, `dnsx`, `katana`, `nuclei` (httpx is required) |
 | `activeProbe` | `false` | run the payload injector over the discovered endpoints after nuclei |
+| `scriptStage` | `false` | run the 19 family scripts between katana and nuclei |
+| `scriptBudget` | `600` | request cap for the script stage, 20-2000; each family gets its own weighted quota |
+| `proxy` | `NEXUS_PROXY` or none | `http://`, `https://` or `socks5://host:port` egress for every tool |
 | `timeoutMinutes` | `20` | wall-clock budget; partial results are kept when it expires |
 
 Presets in the UI (`quick` / `standard` / `deep`) only pre-fill those fields.
+
+### The endpoint funnel
+
+A 2.15M-URL crawl does not mean 2.15M attack surfaces. Katana's output is
+normalised, scoped, template-collapsed and scored before nuclei sees it:
+`/order/1001` and `/order/1002` become one template, analytics and image-sizing
+parameters (`_gl`, `w`, `ia_markup`) no longer outrank `?id=`, and roots cannot
+consume more than 15% while real paths exist. The console logs the funnel:
+
+```
+[nexus] endpoint selection · 150 selected from 2159770 crawled URL(s)
+  · 128 path(s) · 91 with query · 22 root(s) · 0 asset(s) · 44 host(s)
+  · 31207 template(s)
+```
+
+### Egress proxy / VPN
+
+Put the scan behind an HTTP(S) or SOCKS5 proxy with `proxy` (UI: **Egress proxy
+/ VPN exit**) or `NEXUS_PROXY`. All five tools receive `-proxy`; the Node probe
+uses an undici dispatcher for HTTP(S). Before the first target packet the server
+checks the exit IP through the proxy and refuses to start if the check fails, so
+a dead proxy cannot silently fall back to the host address. SOCKS5 covers the
+CLI tools; the Node probe is skipped rather than run direct.
+
+```bash
+NEXUS_PROXY=http://127.0.0.1:8080 npm start
+# or a WireGuard/OpenVPN tunnel is already up: no option needed, but set
+# NEXUS_PROXY only when you actually route through a local proxy.
+```
 
 Every stage reports `[nexus] <stage> working · Ns elapsed · N result(s) so far`
 while it runs. Nuclei is the exception that matters: it runs with `-stats-json`,

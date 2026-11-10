@@ -138,6 +138,18 @@ server.stderr.on('data', (d) => { serverLog += d; });
   });
   assert('markup in includeTags is still rejected', badTags.status === 400 && badTags.body?.error === 'INVALID_OPTIONS', `${badTags.status}`);
 
+  const badProxy = await req('/api/scan/start', {
+    method: 'POST',
+    body: { targetId: 999999, options: { proxy: 'ftp://127.0.0.1:21' } },
+  });
+  assert('non-http proxy scheme is rejected', badProxy.status === 400 && badProxy.body?.error === 'INVALID_OPTIONS', `${badProxy.status}`);
+
+  const socksProxy = await req('/api/scan/start', {
+    method: 'POST',
+    body: { targetId: 999999, options: { proxy: 'socks5://127.0.0.1:9050' } },
+  });
+  assert('socks5 proxy URL is accepted', socksProxy.status === 404, `${socksProxy.status} ${socksProxy.body?.error || ''}`);
+
   const { ws, frames, ready } = collectFrames();
   await ready;
 

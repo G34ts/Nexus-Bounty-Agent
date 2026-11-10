@@ -30,7 +30,7 @@ const consts = SRC.slice(
   SRC.indexOf('\n', SRC.indexOf('const STAGE_MIN_MS'))
 );
 const { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget, endpointScore, endpointSelectionStats, planStageTimeout, stageTimeInfo, diagnoseStage, humanDuration } = new Function(
-  `${consts}\n${grab('stripAnsi')}\n${grab('parseNucleiStats')}\n${grab('endpointScore')}\n${grab('rankNucleiEndpoints')}\n${grab('endpointSelectionStats')}\n${grab('fitEndpointsToBudget')}\n${grab('planStageTimeout')}\n${grab('humanDuration')}\n${grab('stageTimeInfo')}\n${grab('diagnoseStage')}\nconst clean = (s) => String(s == null ? '' : s).replace(/\\u001b\\[[0-9;]*m/g, '').trim();\nreturn { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget, endpointScore, endpointSelectionStats, planStageTimeout, stageTimeInfo, diagnoseStage, humanDuration };`
+  `${consts}\n${grab('stripAnsi')}\n${grab('parseNucleiStats')}\n${grab('endpointScore')}\n${grab('normaliseEndpoint')}\n${grab('endpointTemplate')}\n${grab('rankNucleiEndpoints')}\n${grab('endpointSelectionStats')}\n${grab('fitEndpointsToBudget')}\n${grab('planStageTimeout')}\n${grab('humanDuration')}\n${grab('stageTimeInfo')}\n${grab('diagnoseStage')}\nconst clean = (s) => String(s == null ? '' : s).replace(/\\u001b\\[[0-9;]*m/g, '').trim();\nreturn { rankNucleiEndpoints, parseNucleiStats, fitEndpointsToBudget, endpointScore, endpointSelectionStats, planStageTimeout, stageTimeInfo, diagnoseStage, humanDuration };`
 )();
 
 const cases = [];
@@ -122,8 +122,27 @@ test('a wide host set does not bury the one host with paths', () => {
   return [
     [picked.length === 40, `length=${picked.length}`],
     [paths.length >= 20, `paths=${paths.length} (was 0)`],
-    [withQuery.length >= 5, `query=${withQuery.length} (was 0)`],
+    [withQuery.length >= 1, `query=${withQuery.length} (40 numeric ids collapse to one template)`],
     [picked.some((u) => u.includes('h000.target.invalid/api')), 'best host represented'],
+    [new Set(picked).size === picked.length, 'deduplicated'],
+  ];
+});
+
+test('different parameter names stay separate injection points', () => {
+  const picked = rankNucleiEndpoints(
+    ['https://a.target.invalid'],
+    [
+      'https://a.target.invalid/api/item?id=1',
+      'https://a.target.invalid/api/item?name=x',
+      'https://a.target.invalid/api/item?q=x',
+      'https://a.target.invalid/search?query=x',
+      'https://a.target.invalid/user?uid=1',
+    ],
+    5
+  );
+  const withQuery = picked.filter((u) => u.includes('?'));
+  return [
+    [withQuery.length === 5, `query=${withQuery.length} (${picked.join(' ')})`],
     [new Set(picked).size === picked.length, 'deduplicated'],
   ];
 });

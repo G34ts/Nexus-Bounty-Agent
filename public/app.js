@@ -2767,6 +2767,8 @@ const PAGES = {
       $('timeout').value = options.timeoutMinutes;
       $('depth').value = options.katanaDepth;
       $('rate').value = options.rateLimit;
+      if ($('katana-pages')) $('katana-pages').value = options.katanaMaxPages || 3000;
+      if ($('script-budget')) $('script-budget').value = options.scriptBudget || 600;
       document.querySelectorAll('[data-skip]').forEach((box) => {
         box.checked = options.skipStages.includes(box.dataset.skip);
       });
@@ -3460,8 +3462,11 @@ const PAGES = {
       includeTags: $('include-tags').value.trim(),
       excludeTags: $('exclude-tags').value.trim(),
       rateLimit: num('rate'),
-      katanaDepth: num('depth'),
+            katanaDepth: num('depth'),
+      katanaMaxPages: num('katana-pages'),
       maxEndpoints: num('max-endpoints'),
+      scriptBudget: num('script-budget'),
+      proxy: $('proxy')?.value.trim() || undefined,
       timeoutMinutes: num('timeout'),
       skipStages,
       activeProbe: Boolean($('active-probe')?.checked),

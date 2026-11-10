@@ -212,6 +212,13 @@
                     </div>
                   </div>
 
+                  <div class="field field--tight">
+                    <label for="proxy">Egress proxy / VPN exit (optional)</label>
+                    <input class="input" id="proxy" type="text" autocomplete="off" spellcheck="false"
+                           placeholder="http://127.0.0.1:8080 or socks5://127.0.0.1:9050" />
+                    <p class="hint">Passed to all five tools. HTTP(S) also covers the Node probe and is verified with an egress-IP check before the scan starts. SOCKS5 covers the CLI tools; the Node probe is skipped rather than run direct, so the host IP never reaches the target.</p>
+                  </div>
+
                   <div class="grid-2">
                     <div class="field field--tight">
                       <label for="severity">nuclei severity</label>
@@ -231,6 +238,17 @@
                     <div class="field field--tight">
                       <label for="max-endpoints">Max endpoints</label>
                       <input class="input" id="max-endpoints" type="number" min="10" max="2000" step="10" value="40" />
+                    </div>
+                  </div>
+
+                  <div class="grid-2">
+                    <div class="field field--tight">
+                      <label for="katana-pages">Max pages / domain</label>
+                      <input class="input" id="katana-pages" type="number" min="100" max="20000" step="100" value="3000" />
+                    </div>
+                    <div class="field field--tight">
+                      <label for="script-budget">Script budget (requests)</label>
+                      <input class="input" id="script-budget" type="number" min="20" max="2000" step="20" value="600" />
                     </div>
                   </div>
 
@@ -288,7 +306,7 @@
                       <input type="checkbox" id="script-stage" />
                       <span>Run the 19 family scripts between katana and nuclei (pre-scan script stage)</span>
                     </label>
-                    <p class="hint">Script stage is bounded by NEXUS_SCRIPT_MAX (default 200 requests) and skips the post-nuclei probe when it runs. The terminal announces the armed family set before subfinder starts.</p>
+                    <p class="hint">Script stage is bounded by the script budget (default 600 requests, max 2000) and skips the post-nuclei probe when it runs. Each family gets its own quota, best-fitting endpoints first, so a noisy family cannot starve the rest.</p>
                   </fieldset>
 
                   <fieldset class="skipset">
