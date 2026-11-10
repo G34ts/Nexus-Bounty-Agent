@@ -19,6 +19,7 @@ existing contract.
 
 ### Fixed
 
+- **`includeTags` rejected the full 80-tag vocabulary with a misleading error.** The validator capped the string at 200 characters but reported "letters, digits, commas and dashes only", so the 655-char union looked like a syntax error. The cap is now 8000 characters (the charset still rejects whitespace/markup, and the message distinguishes charset from length), `lib/hunt.js` merges pack tags under the same ceiling, and `tests/script-stage-test.js` asserts the 655-char union is accepted while `xss,<script>` is not.
 - **`race-condition` template never fired.** The old shape fired 20 `ctx.http()` calls through `Promise.all`; the lab's check-then-act window is 40 ms but the requests arrived across 71 ms, so exactly one succeeded and the family reported a clean negative on a vulnerable endpoint. Rewritten on `ctx.burst()` plus a control request (a fresh value must succeed once), so a stub that answers 200 to everything is distinguished from a real race.
 
 

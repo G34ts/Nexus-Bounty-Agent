@@ -186,8 +186,8 @@ test('merging packs unions detections and keeps the budget inside bounds', () =>
   assert.strictEqual(merged.options.severity, 'high,critical,medium');
   assert.ok(merged.options.includeTags.includes('takeover'));
   assert.ok(merged.options.includeTags.includes('swagger'));
-  assert.ok(merged.options.includeTags.length <= 200, 'tag string must fit the validator');
-  assert.ok(merged.options.excludeTags.length <= 200);
+  assert.ok(merged.options.includeTags.length <= 8000, 'tag string must fit the validator');
+  assert.ok(merged.options.excludeTags.length <= 8000);
   assert.strictEqual(merged.options.maxEndpoints, 120);
   assert.strictEqual(merged.options.timeoutMinutes, 35);
   assert.strictEqual(merged.options.katanaDepth, 3);
@@ -204,7 +204,7 @@ test('merging every pack stays valid and never skips a stage', () => {
   assert.ok(merged.options.timeoutMinutes <= 60);
   assert.ok(merged.options.katanaDepth <= 3);
   assert.ok(merged.options.rateLimit >= 1);
-  assert.ok(merged.options.includeTags.length <= 200);
+  assert.ok(merged.options.includeTags.length <= 8000);
   assert.deepStrictEqual(merged.options.skipStages, []);
   assert.strictEqual(merged.manual.length, hunt.counts().rules, 'every manual rule appears once');
 });

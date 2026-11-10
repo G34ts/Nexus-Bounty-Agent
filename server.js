@@ -1927,9 +1927,16 @@ function normaliseScanOptions(raw) {
   }
 
   const tagRe = /^[a-z0-9_,-]*$/i;
+  /* A tag selection is a comma list, not a sentence: allow the full library
+     vocabulary (the 80-tag union is ~655 chars) without letting the request
+     carry arbitrary text. 200 was the old cap and it rejected the union with a
+     message about the character set, which sent the operator chasing a typo
+     that was not there. */
+  const MAX_TAG_STRING = 8000;
   for (const key of ['includeTags', 'excludeTags']) {
     const value = String(body[key] ?? DEFAULT_SCAN_OPTIONS[key] ?? '').trim();
-    if (!tagRe.test(value) || value.length > 200) errors.push(`${key}: letters, digits, commas and dashes only`);
+    if (!tagRe.test(value)) errors.push(`${key}: only letters, digits, commas, dashes and underscores`);
+    else if (value.length > MAX_TAG_STRING) errors.push(`${key}: max ${MAX_TAG_STRING} characters`);
     else options[key] = value;
   }
 

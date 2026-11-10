@@ -10,7 +10,7 @@ Josua endpoint after pulling `bdc28b9` and finishing the item that was lost.
 - `tests/scan-probe-test.js` is **rewritten** and in the suite (see below). The
   NUL corpse on the `sthjo` endpoint was never recoverable; that rewrite is a
   new file, not a restore.
-- `npm test` — **28 suites, 578 assertions, 0 failed, exit 0**.
+- `npm test` — **28 suites, 580 assertions, 0 failed, exit 0**.
 - No all-NUL file anywhere in the working tree (`find` + byte check); the only
   zero-byte files are runtime artifacts under `logs/` and the SQLite WAL.
 

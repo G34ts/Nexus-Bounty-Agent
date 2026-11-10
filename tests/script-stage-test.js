@@ -28,6 +28,10 @@ const PORT = Number(process.env.SCRIPT_STAGE_PORT || 3297);
 const BASE = `http://127.0.0.1:${PORT}`;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-script-stage-'));
 
+/* The full 80-tag union from the payload/family/pack vocabulary; 655 chars.
+   It used to fail the 200-char cap with a charset message. */
+const FULL_TAGS = '403,api,auth-bypass,aws,azure,backup,baseline,blind,blind-sqli,bypass,cloud,cmdi,cms,command-injection,config,cors,crlf,cross-site-scripting,cve,debug,default-login,deserialization,deserialize,dns,dom,dom-xss,drupal,exposure,file-inclusion,gadget,gcp,graphql,header-injection,host-header,injection,java,java-deserialization,jenkins,jndi,joomla,js,jwt,lfi,log4j,log4j2,log4shell,misconfig,mongodb,mutation,nosqli,oast,open-redirect,panel,path-traversal,polyglot,prototype-pollution,rce,redirect,rfi,s3,spring,sql,sql-injection,sqli,sqli-blind,ssrf,ssti,struts,swagger,takeover,tech,template,template-injection,vhost,viewstate,weblogic,wordpress,xml,xss,xxe';
+
 const results = [];
 let failures = 0;
 function ok(name, detail = '') {
@@ -121,6 +125,18 @@ server.stderr.on('data', (d) => { serverLog += d; });
     body: { targetId, options: { scriptStage: true, scriptBudget: 5 } },
   });
   assert('scriptBudget below 20 is rejected', invalid.status === 400 && invalid.body?.error === 'INVALID_OPTIONS', `${invalid.status} ${JSON.stringify(invalid.body?.errors)}`);
+
+  const longTags = await req('/api/scan/start', {
+    method: 'POST',
+    body: { targetId: 999999, options: { includeTags: FULL_TAGS } },
+  });
+  assert('the full 80-tag union passes option validation', longTags.status === 404, `${longTags.status} ${longTags.body?.error || ''} (${FULL_TAGS.length} chars)`);
+
+  const badTags = await req('/api/scan/start', {
+    method: 'POST',
+    body: { targetId: 999999, options: { includeTags: 'xss,<script>' } },
+  });
+  assert('markup in includeTags is still rejected', badTags.status === 400 && badTags.body?.error === 'INVALID_OPTIONS', `${badTags.status}`);
 
   const { ws, frames, ready } = collectFrames();
   await ready;
