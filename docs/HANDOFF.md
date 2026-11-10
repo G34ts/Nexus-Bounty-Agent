@@ -1,144 +1,68 @@
-# Handoff — family scripts (19 payload families × one verifier each)
+# Handoff — writeup KB + third-generation templates (2026-11-10, session 2)
 
-Written at the point the session paused. Everything below is the state on disk,
-not a plan.
+State on disk and pushed. `origin/main` = `d8a030b`.
 
-## What this change does
-
-Before: the payload forge (`lib/hunt.js`) had 19 families, and the active probe
-(`lib/inject.js`) had 19 inline probe functions. The two were joined by
-`familyPayloads(family)`, so the scan could inject payloads but could not name
-what ran, could not show a per-family status, and could not tell "the edge ate
-the payload" from "the app answered and did not flinch".
-
-After: `lib/scripts/family-scripts.js` declares one **script per family**:
+## Verified before push
 
 ```
-id, name, severity, cwe, verify, selector (score), ladder, payloads (from hunt)
+npm test   → 33 suites / 674 assertions / 0 failures
+scripts-test → 45/45 templates prove on the lab, 4/4 clean-negative controls quiet
+writeups-test → 28 assertions
+smoke-test → 98 assertions (incl. 5 new writeup-API assertions)
 ```
 
-`lib/inject.js` attaches the verifier to each declaration at load
-(`attachProbes(PROBES)`), and `runProbe` now drives the scripts instead of the
-old map. Every run returns 19 rows:
+The suite that was at 20 passed / 1 failed at the end of the last session is
+green: the failure was the blanket `length > 3` id check, which rejected the
+legitimate slug `403-bypass`. Ids are now validated against the registry's own
+rule (`/^[a-z0-9][a-z0-9-]{1,40}$/`) plus a "not a bare number" guard.
 
-```
-{ id, name, severity, cwe, status, findings, requests, targets, bypass, note, endpoints }
-```
+## What landed
 
-Statuses: `proven | blocked | no-signal | not-applicable | skipped | error`.
-`blocked` means the edge answered and the payload never reached the app; it is
-never counted as a negative. When the plain payloads are blocked, the script
-retries one encoded rung (`double-url`) and records `bypass`; an encoded pass
-that never verifies still leaves the family `blocked`.
+**Writeup KB** — `lib/writeups.js`, 40 cases (28 → 40), 111 rungs, 48 chains,
+plus `FALSE_POSITIVES` (24 classes). CLI `npm run writeups -- …`
+(list/search/show/bypass/brief/stats/fp), API `/api/writeups`,
+`/api/writeups/:id?observed=`, `/api/writeups/fp`, `/api/writeups/fp/:id`.
+Docs: `docs/writeups.md`.
 
-## Where it is wired
+**Six templates** — `jwt-alg-confusion`, `oauth-state-missing`,
+`graphql-suggestions`, `secret-in-js`, `email-html-injection`,
+`csrf-token-absent`. Each has a lab fixture and a hardened sibling.
 
-| surface | detail |
-| --- | --- |
-| Scan | `options.activeProbe` → `runActiveProbeStage()` → per-script log lines, `templateId: family:<id>` on persisted findings |
-| API | `GET /api/families/scripts`, `POST /api/families/run` (same handler as `/api/inject/run`), `GET /api/inject/families` now returns `scripts` too |
-| UI | Payloads → **Active probe** card: target URL or scan, optional Cookie, request budget, targets-per-family, "Run 19 family scripts", 19 status rows rendered live |
-| CLI | `npm run inject -- --target …` (existing) now uses the script layer |
+## Three defects found while proving the new templates
 
-## Verified this pass
+1. `graphql-suggestions` probed introspection with `__typename`. That is a legal
+   field on every type, so a *locked* schema answered it and the template
+   concluded introspection was open. Only `__schema`/`__type` are introspection.
+2. GraphQL error bodies double-escape quotes (`\"user\"`), so the suggestion
+   parser recovered `user\` and every verification failed for the wrong reason.
+   The parser now normalises `\"` first.
+3. `csrf-token-absent` restored state without the CSRF token, so on a guarded
+   endpoint the restore 403'd and left the probe value in the profile — exactly
+   the side effect an intrusive template must not have.
+4. (API, found by curl) `/api/writeups/fp` was shadowed by `/api/writeups/:id`.
+   Express matches in registration order; the fp routes now register first and
+   a smoke assertion pins it.
 
-- `npm test` → **23 suites, 463 assertions, 0 failed**, exit 0.
-- `node tests/scripts-test.js` → **43/43, 30/30 templates prove their class**.
-- `node tests/family-scripts-test.js` → 19 declarations, selector scoring,
-  19/19 proven end-to-end, WAF block page yields `blocked` + 0 findings.
-- Live server (`PORT=3131 node server.js`) → `/api/families/scripts` returns 19;
-  `/` serves the targets-per-family field; `/app.js` carries the handler change.
-- Live UI (browser, lab on :8251): 19 rows rendered, `xss proven` on
-  `http://127.0.0.1:8251/xss?q=1` (33 requests, 1 finding), note tooltip reads
-  `raw payload reflected unescaped · 1 request(s) · 1 finding(s) · CWE-79 · High`,
-  0 console errors.
-- Prior live DVWA run (API, security=low, 217 requests) is unchanged in shape:
-  `proven`: open_redirect, host_header; `blocked`: xss, sqli, ssti, lfi, xxe,
-  crlf, nosqli, deser, jndi; `no-signal`: cmdi, cors; `not-applicable`: ssrf,
-  jwt, graphql, proto, cloud_meta, bypass_403.
-  Report: `security-reports/family-scripts-dvwa-20260911-092616.json`.
+## Next session — suggested order
 
-## Fixed this pass: the race family never fired
+1. **Scan-level roles** (`docs/TODO-tomorrow.md` §2). `lib/probe-stage.js` still
+   runs family probes with one identity even though the engine accepts
+   `options.roles`. That is the highest-value open item: it is why access-control
+   families under-report during a scan.
+2. **Templates that need a new primitive, not a new file:**
+   `websocket-hijack` (no WS client in `ctx`), `session-fixation` (no pre-auth
+   session mint), `subdomain-takeover` (DNS + provider fingerprint — belongs in
+   recon, not the request engine), `dependency-confusion` (registry resolution,
+   no HTTP target). Do not write these as request templates; they will be
+   wrong in a way that looks right.
+3. **Writeup KB growth**: frames broken by framework (Spring, Rails, Next,
+   Laravel) rather than more classes. The class list is past the point of
+   diminishing returns; the per-framework bypass tables are not.
 
-`tests/scripts-test.js` was 41/2 — `race-condition` reported **0 findings on a
-vulnerable endpoint**. Root cause was not the verifier:
+## Ground truth to reuse
 
-- the old template fired 20 `ctx.http()` calls through `Promise.all`;
-- instrumenting the lab showed the 20 requests **arriving across 71 ms** while
-  the lab's check-then-act window is 40 ms;
-- the first request committed, the other 19 correctly got `409`, so the family
-  read as a clean negative. It passed only when run in isolation (faster
-  connects) — i.e. it was flaky in the worst direction: silently blind.
-
-Fix, in two parts:
-
-1. **`ctx.burst(requests, opts)`** in `lib/scripts/engine.js` — last-byte-sync
-   send. Opens a socket per request on raw `node:net`/`node:tls` (not
-   `ClientRequest`, which buffers and re-staggers on flush), writes the request
-   minus its final byte, then writes that byte on every socket in one synchronous
-   pass. Server-side arrival spread: **1.74 ms over 20 peers**. For reference,
-   the floor for a bare `net.Socket` write loop on this host is ~5 ms and a
-   `ClientRequest` flush staggers at 46 ms. `opts.lastByteSync === false` falls
-   back to a gated flush for peers that need a well-formed request.
-2. **`race-condition.js` rewritten on `burst()` + a control request.** The
-   control sends a fresh value once and must succeed; if it does not, the
-   endpoint rejects the request shape and the burst would measure nothing, so
-   the script returns without claiming a negative. That also stops a stub that
-   answers `200` to everything from reading as a 20/20 race.
-
-Five consecutive `scripts-test.js` runs: `30/30`, stable.
-
-## Removed component
-
-**PPTX report export** (`lib/report-export.js: pptx()`, `GET
-/api/scans/:id/export.pptx`, the "Export PPTX" button, the `pptxgenjs`
-dependency).
-
-Reason: no bounty platform or client workflow consumes a slide deck; the
-markdown/PDF report carries the same findings; it was the only consumer of a
-heavy dependency. PDF and HTML export are untouched.
-
-Candidate for a later decision (not removed): the pixel office is decorative
-and has no security signal, but it is a deliberate UI feature and removing it
-is a product decision, not a correctness one.
-
-## Left to do
-
-1. `npm test` is green; keep it that way before the next push.
-2. Optional: the probe note cell is one line with an ellipsis plus a `title`
-   tooltip (done). A click-to-expand row would show the full evidence inline
-   without a hover.
-3. Optional: `targetsPerFamily` is in the UI (done). A per-family override
-   (`xss=3,sqli=10`) is the natural next step if large scans need finer control.
-4. Optional: `burst()` currently produces one burst per run. A multi-round burst
-   (n×concurrency, same value) is the next increment for a target that rate-limits
-   a single wide burst.
-
-## Files touched this pass
-
-```
-lib/scripts/family-scripts.js      new — 19 declarations, selector, encodings
-lib/inject.js                      runProbe drives scripts; per-script rows; encoded retry
-lib/scripts/engine.js              new ctx.burst() (last-byte-sync concurrent send)
-lib/scripts/templates/race-condition.js  rewritten on burst() + control request
-server.js                          /api/families/scripts, /api/families/run, scan stage rows, pptx route removed
-public/index.html                  Active probe: targets-per-family field
-public/app.js                      renderProbeScripts: title tooltip; targetsPerFamily in payload
-public/app.css                     .probe-script-row styles
-tests/family-scripts-test.js       new — 23 assertions
-tests/scripts-test.js              30/30 templates, race-condition fixed
-lib/report-export.js               pptx() removed
-package.json                       families:test, pptxgenjs removed
-docs/family-scripts.md             new — design, status vocabulary, burst, limits
-docs/scripts.md                    ctx.burst row in the context table
-README.md / CHANGELOG.md           script-layer + burst entry
-```
-
-## Run it
-
-```
-PORT=3118 node server.js
-```
-→ Payloads → Active probe → paste URL + Cookie → "Run 19 family scripts".
-A bare URL marks most families `not-applicable` (no parameter shape); a shaped
-URL such as `/xss?q=1` is what makes the families applicable.
+The honest-sourcing notes live in `docs/writeups.md` § "Honest limits". The
+HackerOne 9th report numbers used in the case refs are: IDOR $7.61M / 6,016
+valid reports / +29% report volume YoY; Improper Access Control $8.80M / 8,787 /
++18%; XSS $8.38M / 13,197 / −14%. Do not cite a number that is not in that
+table.
