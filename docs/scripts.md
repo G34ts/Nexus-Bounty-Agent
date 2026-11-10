@@ -105,6 +105,8 @@ module.exports = {
 | `ctx.sleep(ms)` | await a delay (capped at 30 s) |
 | `ctx.marker(prefix)` | unique marker for reflection tests |
 | `ctx.burst(requests, opts)` | last-byte-sync concurrent send; same result shape as `ctx.http`. See [family-scripts.md](family-scripts.md#concurrency-the-race-family) |
+| `ctx.roles` | names of the configured identities (`[]` when none) |
+| `ctx.roleHeaders(name)` | headers for one role, for a hand-built request |
 | `ctx.budget` | `{ used, max }` |
 
 ### `ctx.http` options
@@ -118,12 +120,54 @@ module.exports = {
 | `redirect` | `manual` | the response's `location` is exposed, never followed |
 | `insecure` | false | accept self-signed TLS |
 | `allowCrossHost` | false | refuse cross-host by default |
+| `as` | — | identity from `--roles-file`: a role name, or `anon` to strip credentials. `ctx.burst` accepts it per request too |
 
 A network error or timeout returns `{ ok:false, error, timeMs }`; it does not
 throw. A budget exhaustion throws `BUDGET`, and the engine keeps the findings
 collected so far.
 
 ---
+
+## Roles (two identities)
+
+One run used to carry one identity (`--cookie`). The classes that pay on an API
+need two: `idor-cross-account` must read an object as its owner and then as an
+unrelated account before it can claim broken authorization.
+
+```bash
+node scripts/run-script.js idor-cross-account \
+  --target https://target.example/api/reports/1 \
+  --roles-file roles.json \
+  --param path=/api/reports/ --param victimId=1 --param attackerId=2
+```
+
+`roles.json` is a JSON array, a name → entry map, or a map of bare credential
+strings. Each entry accepts `cookie`, `authorization`, `token` (shorthand for
+`Authorization: Bearer …`) and `headers`. At most eight identities, names are
+`[a-z0-9_-]{1,32}`.
+
+```json
+[
+  { "name": "victim",   "cookie": "sid=…", "authorization": "Bearer alice" },
+  { "name": "attacker", "token": "bob" }
+]
+```
+
+Engine semantics (`lib/scripts/roles.js`):
+
+- `as` replaces `Cookie` and `Authorization` instead of merging, so a role is
+  always exactly the identity the file describes.
+- `as: 'anon'` removes both headers.
+- Unknown names throw and list what is available — no silent fallback.
+- `Host`, `Content-Length`, `Transfer-Encoding` and `Connection` are rejected:
+  a role carries identity, not framing.
+- `ctx.roles` lists the names; `ctx.roleHeaders(name)` returns one role's
+  headers for a hand-built `ctx.raw()` request.
+- Nothing serialises a credential: `tests/roles-test.js` scans the whole run
+  result for the sentinel values and fails if one appears.
+
+Budget is shared across identities, so a two-account template costs what its
+requests cost, not double.
 
 ## Execution lifecycle
 

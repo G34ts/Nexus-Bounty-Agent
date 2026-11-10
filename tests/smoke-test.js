@@ -222,6 +222,11 @@ function watchScan(timeoutMs = 45000) {
     assert('script run is scope-gated', scriptOos.status === 403 && scriptOos.body?.error === 'OUT_OF_SCOPE', `${scriptOos.status} ${scriptOos.body?.error || ''}`);
     const scriptIntrusive = await req('/api/scripts/run', { method: 'POST', body: { id: 'cache-poisoning', target: 'http://target.nexus.invalid' } });
     assert('intrusive script requires confirmation', scriptIntrusive.status === 400 && scriptIntrusive.body?.error === 'CONFIRM_REQUIRED', `${scriptIntrusive.status} ${scriptIntrusive.body?.error || ''}`);
+    const scriptRolesBad = await req('/api/scripts/run', {
+      method: 'POST',
+      body: { id: 'idor-cross-account', target: 'http://target.nexus.invalid', roles: '[{"name":"victim"}]' },
+    });
+    assert('role without credentials is a JSON 400', scriptRolesBad.status === 400 && scriptRolesBad.body?.error === 'INVALID_ROLES', `${scriptRolesBad.status} ${scriptRolesBad.body?.error || ''}`);
     const scriptRuns = await req('/api/scripts/runs?limit=5');
     assert('script run history is readable', scriptRuns.status === 200 && Array.isArray(scriptRuns.body?.runs));
 

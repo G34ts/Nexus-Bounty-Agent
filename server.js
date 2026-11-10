@@ -44,6 +44,7 @@ const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_
 const { runProbeStage } = require('./lib/probe-stage');
 const scriptRegistry = require('./lib/scripts/registry');
 const scriptEngine = require('./lib/scripts/engine');
+const scriptRoles = require('./lib/scripts/roles');
 
 // Every audit write goes through the same masking engine as the terminal and
 // the findings table - rejected input is exactly where credentials show up.
@@ -3276,6 +3277,7 @@ async function executeScriptRun({ runId, template, target, params, options, targ
       runTimeoutMs: options.runTimeoutMs,
       cookie: options.cookie,
       headers: options.headers,
+      roles: options.roles,
       userAgent: options.userAgent,
       delayMs: options.delayMs,
       onEvent: emit,
@@ -4702,6 +4704,24 @@ app.post('/api/scripts/run', asyncRoute(async (req, res) => {
     });
   }
 
+  /* Named identities for access-control templates. Validated before the run so
+     a malformed role file is a 400, not a throw halfway through a request. The
+     values are handed to the engine and never persisted or echoed. */
+  let rolesInput;
+  if (body.roles !== undefined && body.roles !== null && body.roles !== '') {
+    const bytes = Buffer.byteLength(typeof body.roles === 'string' ? body.roles : JSON.stringify(body.roles));
+    if (bytes > 16 * 1024) {
+      return res.status(413).json({ ok: false, error: 'ROLES_TOO_LARGE', detail: 'roles payload above 16 KB' });
+    }
+    try {
+      const parsed = scriptRoles.parseRoles(body.roles);
+      if (!parsed.size) throw new Error('roles: no identity found');
+      rolesInput = body.roles;
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: 'INVALID_ROLES', detail: String(err.message || err).slice(0, 200) });
+    }
+  }
+
   let targetUrl;
   try {
     targetUrl = scriptEngine.normalizeTarget(body.target);
@@ -4724,12 +4744,14 @@ app.post('/api/scripts/run', asyncRoute(async (req, res) => {
   }
 
   const params = body.params && typeof body.params === 'object' ? body.params : {};
+
   const options = {
     maxRequests: Math.min(1000, Math.max(1, Number(body.maxRequests) || 120)),
     timeoutMs: Math.min(60_000, Math.max(1000, Number(body.timeoutMs) || 12_000)),
     runTimeoutMs: Math.min(300_000, Math.max(5000, Number(body.runTimeoutMs) || 120_000)),
     cookie: typeof body.cookie === 'string' ? body.cookie.slice(0, 4096) : '',
     headers: body.headers && typeof body.headers === 'object' ? body.headers : {},
+    roles: rolesInput,
     userAgent: typeof body.userAgent === 'string' ? body.userAgent.slice(0, 300) : '',
     delayMs: Math.min(5000, Math.max(0, Number(body.delayMs) || 0)),
     persist: body.persist !== false,

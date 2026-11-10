@@ -753,12 +753,12 @@ including a benign endpoint and a 200-status WAF block page as negative controls
 ### Script library (run the playbook)
 
 The active probe injects one family into a discovered parameter. The script
-library goes further: 30 reviewed templates that prove a specific class with a
+library goes further: 60 reviewed templates that prove a specific class with a
 reproducible request, a parameter form and a history row. They cover injection
 (XSS, SQLi error/boolean/time, LFI, CMDi, SSTI, CRLF, SSRF, XXE, NoSQL,
 deserialization, prototype pollution), browser/protocol bugs (CORS, open
 redirect, host header, cache poisoning, clickjacking), API bugs (GraphQL
-introspection, JWT `alg:none`), access control (IDOR, 403 bypass, default
+introspection, JWT `alg:none`), access control (IDOR, cross-account BOLA, 403 bypass, default
 credentials) and logic (race conditions).
 
 Open **Scripts** in the sidebar, pick a template, set the target and parameters,
@@ -796,6 +796,57 @@ send that makes the race family meaningful) is in
 that shaped the library (173 disclosed HackerOne reports, 21 classes, severity
 calibration and source links) is in
 [`docs/scripts-research.md`](docs/scripts-research.md).
+
+### Two identities (true BOLA)
+
+A single token cannot prove broken object-level authorization: `idor-numeric`
+asks for a neighbouring id with the same session and hopes the bodies differ,
+which is a heuristic no triager accepts. Roles give a run named identities, so
+a template can read the same object as its owner and then as an unrelated
+account.
+
+`--roles-file` takes a JSON array, a name → credential map, or bare credential
+strings:
+
+```json
+[
+  { "name": "victim",   "cookie": "sid=…alice…", "authorization": "Bearer alice" },
+  { "name": "attacker", "cookie": "sid=…bob…",   "authorization": "Bearer bob" }
+]
+```
+
+```bash
+npm run script -- idor-cross-account --target https://target.example/api/reports/1 \
+  --roles-file roles.json \
+  --param path=/api/reports/ --param victimId=1 --param attackerId=2
+```
+
+The API accepts the same list as `roles` on `POST /api/scripts/run`.
+
+Semantics, enforced in `lib/scripts/engine.js`:
+
+- `ctx.http(url, { as: 'attacker' })` **replaces** `Cookie` and
+  `Authorization` with that role's values; it never merges them with the base
+  session.
+- `{ as: 'anon' }` strips both, so "what does an anonymous visitor see?" is one
+  argument away.
+- `ctx.burst()` takes `as` per request and at the call level; `ctx.raw()` swaps
+  only the credential entries and leaves every other byte (duplicate
+  `Content-Length`, obs-fold) alone.
+- Framing headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`)
+  are rejected in a role: an identity carries credentials, not a request shape.
+- An unknown role name throws with the available names. There is no silent
+  fallback to the base session.
+- Values never reach a log, a finding or an error — `roles.describe()` exposes
+  names and header *names* only.
+
+`idor-cross-account` reports only after two controls: the attacker must also
+read their own object (so "distinctive" is measured against something real),
+and a non-existent id must not return the same body (a catch-all route is a
+routing artefact, not a BOLA). A `401/403/404` to the attacker is reported as
+enforced ownership and produces no finding.
+
+Keep `roles.json` out of the repository: it holds live session cookies.
 
 ### Suites (whole-target runs)
 

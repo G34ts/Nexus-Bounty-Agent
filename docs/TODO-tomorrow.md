@@ -77,6 +77,30 @@ Tests added: `tests/family-templates-test.js` (10 assertions) and
 Tests added: `tests/smuggling-test.js` (7 assertions, raw wire + desync +
 fast-400 negative), `tests/scan-probe-test.js` (12 assertions).
 
+## Item 4 — DONE: two-account session roles
+
+`lib/scripts/roles.js` + `as` on `ctx.http` / `ctx.raw` / `ctx.burst`.
+
+- Up to eight named identities from `--roles-file` (JSON array, name → entry
+  map, or bare credential strings). A role replaces `Cookie` and
+  `Authorization`, never merges; `anon` strips both; an unknown name throws
+  with the list instead of falling back to the base session.
+- Framing headers (Host, Content-Length, Transfer-Encoding, Connection) are
+  rejected in a role file: identity is not a request shape.
+- `idor-cross-account` reads one object as its owner, then as a second account.
+  It reports only when the attacker response contains values that are in the
+  victim object and absent from the attacker's own object, with a catch-all
+  control (a ghost id must not return the same body) and a 401/403/404
+  negative.
+- `tests/roles-test.js`: 28 assertions across vulnerable / secure / catch-all
+  handlers, single-identity refusal, wire semantics for `as` and `anon`, and a
+  scan of the whole run result for credential sentinels.
+
+Not wired yet: the scan script stage still runs the family probes with one
+identity. A scan option `roles` would let `family-graphql` run cross-account
+too; the engine already accepts it, only `lib/probe-stage.js` needs to pass it
+through.
+
 ## Still optional (not blockers)
 
 1. Probe note cell: click-to-expand instead of the `title` tooltip
@@ -85,8 +109,7 @@ fast-400 negative), `tests/scan-probe-test.js` (12 assertions).
    rate-limit a single wide burst.
 3. Smuggling confirmation: a follow-up request that returns the smuggled prefix.
    Deliberately manual — it can poison other users on a shared front-end.
-4. A two-account session vault would turn `idor-numeric` and `graphql-bola` into
-   true cross-account tests instead of one-token guesses.
+4. ~~A two-account session vault~~ - done in this pass, see Item 4 above.
 
 ## Next session first command
 

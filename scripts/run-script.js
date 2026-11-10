@@ -14,7 +14,9 @@
  */
 
 const path = require('node:path');
+const fs = require('node:fs');
 const registry = require('../lib/scripts/registry');
+const rolesModule = require('../lib/scripts/roles');
 const { runScript } = require('../lib/scripts/engine');
 const { checkTarget } = require('../lib/scripts/guard');
 
@@ -31,6 +33,7 @@ Options:
   --timeout <seconds>      per-request timeout (default 12)
   --run-timeout <seconds>  whole-run timeout (default 120)
   --cookie <value>         Cookie header for authenticated runs
+  --roles-file <path>      JSON identities: [{ "name":"victim","cookie":"sid=…" }, …]
   --header <name:value>    extra header (repeatable)
   --insecure               accept self-signed TLS
   --confirm                required for intrusive templates
@@ -61,6 +64,7 @@ function parseArgs(argv) {
     else if (arg === '--timeout') out.timeout = Number(argv[++i]);
     else if (arg === '--run-timeout') out.runTimeout = Number(argv[++i]);
     else if (arg === '--cookie') out.cookie = argv[++i];
+    else if (arg === '--roles-file') out.rolesFile = argv[++i];
     else if (arg === '--param') {
       const pair = String(argv[++i] || '');
       const at = pair.indexOf('=');
@@ -123,10 +127,26 @@ async function main() {
     return;
   }
 
+  let roleNames = null;
+  if (args.rolesFile) {
+    try {
+      const text = fs.readFileSync(path.resolve(String(args.rolesFile)), 'utf8');
+      roleNames = [...rolesModule.parseRoles(text).keys()];
+      args.rolesRaw = text;
+    } catch (err) {
+      console.error(`roles file rejected: ${String(err.message || err).slice(0, 200)}`);
+      process.exitCode = 2;
+      return;
+    }
+  }
+
   if (!args.json) {
-    console.log(`\n${template.name} · ${template.severity} · ${template.category}`);
+    console.log(`
+${template.name} · ${template.severity} · ${template.category}`);
     console.log(`target ${guard.url}`);
-    console.log(`running ${template.id}...\n`);
+    if (roleNames) console.log(`roles ${roleNames.join(', ')}`);
+    console.log(`running ${template.id}...
+`);
   }
 
   const result = await runScript(template.id, {
@@ -137,6 +157,7 @@ async function main() {
     runTimeoutMs: args.runTimeout ? args.runTimeout * 1000 : undefined,
     cookie: args.cookie,
     headers: args.headers,
+    roles: args.rolesRaw,
     onEvent: args.json ? null : (event) => {
       if (event.type === 'log') console.log(`  · ${event.data.line}`);
       if (event.type === 'finding') console.log(`  HIT ${event.data.severity} ${event.data.title}`);
