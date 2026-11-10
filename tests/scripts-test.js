@@ -79,7 +79,14 @@ const CASES = [
   ['reset-poisoning', '/forgot', {}],
   ['nextjs-middleware-bypass', '/admin/dashboard', {}],
   ['price-manipulation', '/api/cart', {}],
-];
+    /* second-generation advanced set */
+    ['jwt-alg-confusion', '/jwt-rs/token', {}],
+    ['oauth-state-missing', '/oauth/authorize2', {}],
+    ['graphql-suggestions', '/graphql-locked', {}],
+    ['secret-in-js', '/deep/', { path: '/deep/' }],
+    ['email-html-injection', '/api/email/name', {}],
+    ['csrf-token-absent', '/api/csrf/profile', {}],
+  ];
 
 function startLab() {
   return new Promise((resolve, reject) => {
@@ -141,6 +148,59 @@ function startLab() {
       assert(`template ${id} proves its class`, good, `${result.findings.length} finding(s), ${result.requests} request(s)${result.error ? `, ${result.error}` : ''}`);
     }
     assert('all templates fired on the lab', passes === CASES.length, `${passes}/${CASES.length}`);
+
+    /* ---------------------------------------------------------------- *
+     * Clean-negative controls: every second-generation template has a
+     * "hardened" sibling on the lab, and the rule is that a template which
+     * cannot say "not vulnerable" is not a template. These assertions are
+     * what stop a probe from becoming a finding generator.
+     * ---------------------------------------------------------------- */
+
+    const jwtStrict = await engine.runScript('jwt-alg-confusion', {
+      target: `${BASE}/jwt-rs/token`,
+      params: { adminPath: '/jwt-rs/admin-strict' },
+      maxRequests: 40,
+      runTimeoutMs: 20_000,
+    });
+    assert('jwt-alg-confusion reports nothing when the verifier pins RS256',
+      jwtStrict.ok && jwtStrict.findings.length === 0,
+      `${jwtStrict.findings.length} finding(s), ${jwtStrict.logs.slice(-1)[0] || ''}`);
+
+    const csrfGuarded = await engine.runScript('csrf-token-absent', {
+          target: `${BASE}/api/csrf/profile-guarded`,
+          params: {
+            path: '/api/csrf/profile-guarded',
+            field: 'nickname',
+            tokenField: '',
+            tokenHeader: 'X-CSRF-Token',
+            tokenValue: 'lab-csrf',
+          },
+          maxRequests: 40,
+          runTimeoutMs: 20_000,
+        });
+    assert('csrf-token-absent reports nothing when Origin and token are enforced',
+      csrfGuarded.ok && csrfGuarded.findings.length === 0,
+      `${csrfGuarded.findings.length} finding(s), ${csrfGuarded.logs.slice(-1)[0] || ''}`);
+
+    const gqlOpen = await engine.runScript('graphql-suggestions', {
+      target: `${BASE}/graphql`,
+      params: {},
+      maxRequests: 20,
+      runTimeoutMs: 20_000,
+    });
+    assert('graphql-suggestions defers to graphql-introspection when introspection is on',
+      gqlOpen.ok && gqlOpen.findings.length === 0 && gqlOpen.logs.some((l) => /introspection is enabled/.test(l)),
+      gqlOpen.logs.slice(-1)[0] || '');
+
+    const secretSafe = await engine.runScript('secret-in-js', {
+      target: `${BASE}/dashboard`,
+      params: { path: '/dashboard' },
+      maxRequests: 30,
+      runTimeoutMs: 20_000,
+    });
+    assert('secret-in-js stays quiet on a bundle with only a public key',
+      secretSafe.ok && secretSafe.findings.filter((f) => f.confidence === 'confirmed').length === 0,
+      `${secretSafe.findings.length} finding(s), ${secretSafe.logs.slice(-1)[0] || ''}`);
   } finally {
     if (lab) lab.kill();
   }

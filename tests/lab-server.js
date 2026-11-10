@@ -1328,6 +1328,256 @@ route('GET', '/api/cart', (req, res) => {
   reply(res, 200, JSON.stringify({ ok: true, cart }), { 'Content-Type': 'application/json' });
 });
 
+/* ---- 24. OAuth state binding (login CSRF fixture) ----------------------
+   The bug: the authorize endpoint issues a code whether or not the client
+   sent a state, and it never checks the value against a server-side session.
+   A server that did check would answer 400 invalid_state here. */
+route('GET', '/oauth/authorize2', (req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const redirect = String(u.searchParams.get('redirect_uri') || '');
+  const state = u.searchParams.get('state');
+
+  if (!redirect) {
+    return reply(res, 400, JSON.stringify({ error: 'invalid_request', error_description: 'redirect_uri required' }), { 'Content-Type': 'application/json' });
+  }
+  /* Strict clients only: this fixture accepts the registered origin. */
+  let parsed;
+  try { parsed = new URL(redirect); } catch (_) {
+    return reply(res, 400, JSON.stringify({ error: 'invalid_request', error_description: 'bad redirect_uri' }), { 'Content-Type': 'application/json' });
+  }
+  if (parsed.origin !== 'https://app.lab') {
+    return reply(res, 400, JSON.stringify({ error: 'invalid_request', error_description: 'redirect_uri mismatch' }), { 'Content-Type': 'application/json' });
+  }
+
+  /* The bug: no state at all is accepted, and an unissued state is echoed. */
+  const code = 'lab-auth-code-' + crypto.randomBytes(6).toString('hex');
+  const target = new URL(redirect);
+  target.searchParams.set('code', code);
+  if (state !== null) target.searchParams.set('state', state);
+  reply(res, 302, '', { Location: target.toString(), 'Cache-Control': 'no-store' });
+});
+
+/* ---- 25. JWT RS256 -> HS256 algorithm confusion -----------------------
+   The bug: the verifier reads `alg` from the token header. An HS256 token is
+   verified with the public key bytes as the HMAC secret, so anyone holding
+   the JWKS (which is public) can mint an admin token. The fixture's "safe"
+   sibling is /jwt-rs/admin-strict, which pins RS256 and refuses HS. */
+const RS_KEYS = (() => {
+  const crypto = require('node:crypto');
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  return {
+    publicKey,
+    privateKey,
+    pem: publicKey.export({ type: 'spki', format: 'pem' }),
+    jwk: publicKey.export({ format: 'jwk' }),
+  };
+})();
+
+route('GET', '/jwt-rs/token', (req, res) => {
+  const role = new URL(req.url, 'http://x').searchParams.get('role') || 'user';
+  const header = { alg: 'RS256', typ: 'JWT', kid: 'lab-rs-1' };
+  const payload = { sub: 'alice', role, iat: Math.floor(Date.now() / 1000) };
+  const h = Buffer.from(JSON.stringify(header)).toString('base64url');
+  const p = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.sign('RSA-SHA256', Buffer.from(`${h}.${p}`), RS_KEYS.privateKey).toString('base64url');
+  reply(res, 200, JSON.stringify({ token: `${h}.${p}.${sig}` }), { 'Content-Type': 'application/json' });
+});
+
+route('GET', '/jwt-rs/jwks', (req, res) => {
+  reply(res, 200, JSON.stringify({
+    keys: [{ kty: 'RSA', kid: 'lab-rs-1', use: 'sig', alg: 'RS256', n: RS_KEYS.jwk.n, e: RS_KEYS.jwk.e }],
+  }), { 'Content-Type': 'application/json' });
+});
+
+function verifyToken(req, { strict }) {
+  const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const [h, p, s] = token.split('.');
+  if (!h || !p || !s) return { ok: false, status: 401, error: 'token required' };
+  let header;
+  let payload;
+  try {
+    header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
+  } catch (_) { return { ok: false, status: 401, error: 'malformed' }; }
+
+  const alg = String(header.alg || '').toUpperCase();
+  if (strict && alg !== 'RS256') return { ok: false, status: 401, error: 'algorithm not allowed' };
+  if (alg === 'RS256') {
+    const good = crypto.verify('RSA-SHA256', Buffer.from(`${h}.${p}`), RS_KEYS.publicKey, Buffer.from(s, 'base64url'));
+    return good ? { ok: true, payload } : { ok: false, status: 401, error: 'bad signature' };
+  }
+  if (alg === 'HS256') {
+    /* The bug: the PEM (public!) is used as the HMAC secret. */
+    const expect = crypto.createHmac('sha256', RS_KEYS.pem).update(`${h}.${p}`).digest('base64url');
+    if (expect === s) return { ok: true, payload, via: 'alg-confusion' };
+    return { ok: false, status: 401, error: 'bad signature' };
+  }
+  return { ok: false, status: 401, error: 'unsupported alg' };
+}
+
+route('GET', '/jwt-rs/admin', (req, res) => {
+  const result = verifyToken(req, { strict: false });
+  if (!result.ok) return reply(res, result.status, JSON.stringify({ ok: false, error: result.error }), { 'Content-Type': 'application/json' });
+  if (result.payload.role !== 'admin') return reply(res, 403, JSON.stringify({ ok: false, error: 'admin required', role: result.payload.role }), { 'Content-Type': 'application/json' });
+  reply(res, 200, JSON.stringify({ ok: true, admin: true, via: result.via || 'rs256', flag: 'flag{alg-confusion}' }), { 'Content-Type': 'application/json' });
+});
+
+route('GET', '/jwt-rs/admin-strict', (req, res) => {
+  const result = verifyToken(req, { strict: true });
+  if (!result.ok) return reply(res, result.status, JSON.stringify({ ok: false, error: result.error }), { 'Content-Type': 'application/json' });
+  if (result.payload.role !== 'admin') return reply(res, 403, JSON.stringify({ ok: false, error: 'admin required' }), { 'Content-Type': 'application/json' });
+  reply(res, 200, JSON.stringify({ ok: true, admin: true, via: 'rs256' }), { 'Content-Type': 'application/json' });
+});
+
+/* ---- 26. Deep-secret surface (bundle + map + lazy chunk) ---------------
+   Three kinds of leak in three places, so the classifier is graded on all of
+   them: a live-shaped credential in the initial bundle, an original source
+   file in the map that carries a service-role key, and a lazy admin chunk the
+   initial page never mentions. A publishable key is present too, to check the
+   public-by-design discard path. */
+route('GET', '/deep/app.js', (req, res) => {
+  reply(res, 200, [
+    'const PUB = "pk_live_51NxAbCdEfGhIjKlMnOpQrStUvWxYz0123456789";',
+    'const SG = "SG.nxLabDemo1234567890abc.XyZ0123456789abcdefghijABCDEFGHIJ0123456789";',
+    'const ROUTER = { admin: "/deep/static/chunk-admin.js" };',
+    '//# sourceMappingURL=/deep/app.js.map',
+  ].join('\n'), { 'Content-Type': 'application/javascript' });
+});
+
+route('GET', '/deep/app.js.map', (req, res) => {
+  reply(res, 200, JSON.stringify({
+    version: 3,
+    file: 'app.js',
+    sources: ['../src/config.ts'],
+    sourcesContent: [
+      'export const SUPABASE_SERVICE_ROLE="service_role eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.lab-service-role-payload-abcdef.sig";\n'
+      + 'export const STRIPE_TEST="sk_test_EXAMPLENOTAREALKEY123456789";\n'
+      + 'export const API = "/api/internal";',
+    ],
+    mappings: '',
+  }), { 'Content-Type': 'application/json' });
+});
+
+route('GET', '/deep/static/chunk-admin.js', (req, res) => {
+  reply(res, 200, [
+    'const INTERNAL = "AKIAIOSFODNN7DEEPLAB";',
+    'const SIGN = "9f3aXk2LmQ8pR4tV7wY1zB6cN0dH5jE8";',
+    'export default INTERNAL;',
+  ].join('\n'), { 'Content-Type': 'application/javascript' });
+});
+
+route('GET', '/deep/', (req, res) => {
+  reply(res, 200, page('deep', '<h1>deep app</h1><script src="/deep/app.js"></script>'));
+});
+
+/* ---- 27. GraphQL field suggestions with introspection OFF ------------- */
+route('POST', '/graphql-locked', async (req, res) => {
+  const body = await readBody(req);
+  let q = '';
+  try { q = String(JSON.parse(body).query || ''); } catch (_) { q = body; }
+  const FIELDS = ['user', 'users', 'orders', 'organization', 'adminGrant'];
+  const MISSES = {
+    usr: ['user', 'users'],
+    userr: ['user', 'users'],
+    emai: ['user'],
+    pasword: ['user'],
+    accont: ['user'],
+    admn: ['adminGrant'],
+    orgnization: ['organization'],
+    invoce: ['orders'],
+    sessoin: ['user'],
+    mutationX: ['adminGrant'],
+  };
+  /* `__typename` is a legal field on any type, not an introspection query;
+     only __schema/__type are. Matching __typename here made every probe look
+     like an introspection attempt and silenced the fixture. */
+  if (/__schema|__type\b/.test(q)) {
+    return reply(res, 200, JSON.stringify({ errors: [{ message: 'GraphQL introspection is disabled' }] }), { 'Content-Type': 'application/json' });
+  }
+  const fieldMatch = /^\s*\{\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(q);
+  const asked = fieldMatch ? fieldMatch[1] : '';
+  if (asked && MISSES[asked]) {
+    const names = MISSES[asked];
+    const quoted = names.map((n) => `"${n}"`).join(', ').replace(/, ([^,]*)$/, ' or $1');
+    return reply(res, 200, JSON.stringify({
+      errors: [{ message: `Cannot query field "${asked}" on type "Query". Did you mean ${quoted}?` }],
+    }), { 'Content-Type': 'application/json' });
+  }
+  if (FIELDS.includes(asked)) {
+    const data = {};
+    data[asked] = asked === 'orders' ? [{ id: 1, total: 100 }] : { __typename: asked === 'users' ? 'User' : 'Query' };
+    return reply(res, 200, JSON.stringify({ data }), { 'Content-Type': 'application/json' });
+  }
+  reply(res, 200, JSON.stringify({ errors: [{ message: `Cannot query field "${asked || '(none)'}" on type "Query".` }] }), { 'Content-Type': 'application/json' });
+});
+
+/* ---- 28. Email template with an unescaped display name ----------------
+   The bug: the name is interpolated into the mail body with string
+   concatenation. The app page escapes it (so xss-stored is clean); the mail
+   does not, which is the distinct class. */
+const mailProfile = { displayName: 'Alice', email: 'alice@lab' };
+const renderMail = () => page('mail', `<div class="mail"><p>Hi ${mailProfile.displayName},</p><p>Your invoice is ready.</p></div>`);
+
+route('GET', '/api/email/name', (req, res) => {
+  reply(res, 200, JSON.stringify({ ok: true, profile: mailProfile }), { 'Content-Type': 'application/json' });
+});
+
+route('PATCH', '/api/email/name', async (req, res) => {
+  let body;
+  try { body = JSON.parse(await readBody(req)); } catch (_) { return reply(res, 400, 'json required'); }
+  if (typeof body.displayName === 'string') mailProfile.displayName = body.displayName.slice(0, 400);
+  reply(res, 200, JSON.stringify({ ok: true, profile: mailProfile }), { 'Content-Type': 'application/json' });
+});
+
+route('GET', '/api/email/preview', (req, res) => {
+  reply(res, 200, JSON.stringify({ ok: true, html: renderMail() }), { 'Content-Type': 'application/json' });
+});
+
+/* ---- 29. CSRF: state-changing write with no token, no Origin check ---- */
+const csrfProfile = { nickname: 'alice', email: 'alice@lab' };
+route('GET', '/api/csrf/profile', (req, res) => {
+  /* SameSite absent on purpose: the cookie rides a cross-site POST. */
+  reply(res, 200, JSON.stringify({ ok: true, profile: csrfProfile }), {
+    'Content-Type': 'application/json',
+    'Set-Cookie': 'lab_session=alice; Path=/; HttpOnly',
+  });
+});
+
+route('POST', '/api/csrf/profile', async (req, res) => {
+  /* The bug: no Origin check and no token. The "safe" sibling
+     /api/csrf/profile-guarded rejects a foreign Origin and demands a token. */
+  let body;
+  try { body = JSON.parse(await readBody(req)); } catch (_) { return reply(res, 400, 'json required'); }
+  if (typeof body.nickname === 'string') csrfProfile.nickname = body.nickname.slice(0, 120);
+  reply(res, 200, JSON.stringify({ ok: true, profile: csrfProfile }), { 'Content-Type': 'application/json' });
+});
+
+/* ---- CSRF guarded sibling: the same write, with the control in place ----
+   Origin must be the site origin AND a valid token header must be present.
+   A template that cannot return "not vulnerable" here is a finding generator,
+   not a probe, so the lab keeps this route as the permanent negative. */
+route('GET', '/api/csrf/profile-guarded', (req, res) => {
+  reply(res, 200, JSON.stringify({ ok: true, profile: csrfProfile }), {
+    'Content-Type': 'application/json',
+    'Set-Cookie': 'lab_session=alice; Path=/; HttpOnly',
+  });
+});
+
+route('POST', '/api/csrf/profile-guarded', async (req, res) => {
+  const origin = String(req.headers.origin || '');
+  if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) {
+    return reply(res, 403, JSON.stringify({ ok: false, error: 'origin not allowed' }), { 'Content-Type': 'application/json' });
+  }
+  const token = String(req.headers['x-csrf-token'] || '');
+  if (token !== 'lab-csrf') {
+    return reply(res, 403, JSON.stringify({ ok: false, error: 'csrf token missing or invalid' }), { 'Content-Type': 'application/json' });
+  }
+  let body;
+  try { body = JSON.parse(await readBody(req)); } catch (_) { return reply(res, 400, 'json required'); }
+  if (typeof body.nickname === 'string') csrfProfile.nickname = body.nickname.slice(0, 120);
+  reply(res, 200, JSON.stringify({ ok: true, profile: csrfProfile }), { 'Content-Type': 'application/json' });
+});
+
 /* ---------------------------------------------------------------- server */
 
 const server = http.createServer((req, res) => {

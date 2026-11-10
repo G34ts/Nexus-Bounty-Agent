@@ -608,7 +608,29 @@ function watchScan(timeoutMs = 45000) {
     assert('non-numeric targetId is a JSON 400', badTargetId.status === 400 && badTargetId.body?.error === 'INVALID_TARGET_ID', `HTTP ${badTargetId.status}`);
 
     const notFound = await req('/api/nope');
-    assert('unknown API route returns JSON 404', notFound.status === 404 && notFound.body?.error === 'NOT_FOUND');
+        assert('unknown API route returns JSON 404', notFound.status === 404 && notFound.body?.error === 'NOT_FOUND');
+
+        /* ---- writeups knowledge base + pre-filing gate ---- */
+        const writeupCase = await req('/api/writeups?q=csrf');
+        assert('writeups API lists cases', writeupCase.status === 200 && writeupCase.body?.count >= 1,
+          `${writeupCase.body?.count} case(s)`);
+        assert('writeups API reports the whole library', writeupCase.body?.counts?.total >= 40,
+          `${writeupCase.body?.counts?.total} cases`);
+
+        /* The fp routes must not be swallowed by /api/writeups/:id — Express
+           matches in registration order, so this asserts the ordering too. */
+        const writeupFp = await req('/api/writeups/fp?closes=invalid');
+        assert('writeups fp API is reachable, not shadowed by :id',
+          writeupFp.status === 200 && writeupFp.body?.ok === true && writeupFp.body?.count >= 3,
+          `HTTP ${writeupFp.status}, ${writeupFp.body?.count ?? '-'} class(es)`);
+
+        const writeupGate = await req('/api/writeups/fp/cors-permissive');
+        assert('writeups fp gate returns FLIP and TEST guidance',
+          writeupGate.status === 200 && /Flip:/.test(writeupGate.body?.gate || ''));
+
+        const writeupMissing = await req('/api/writeups/not-a-case');
+        assert('unknown writeup case is a JSON 404',
+          writeupMissing.status === 404 && writeupMissing.body?.error === 'CASE_NOT_FOUND');
   } catch (err) {
     fail('suite crashed', err.stack?.split('\n')[0] || String(err));
   } finally {

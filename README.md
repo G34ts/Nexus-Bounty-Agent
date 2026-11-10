@@ -797,6 +797,36 @@ that shaped the library (173 disclosed HackerOne reports, 21 classes, severity
 calibration and source links) is in
 [`docs/scripts-research.md`](docs/scripts-research.md).
 
+### Writeup knowledge base (case → proof → control → ladder → chain)
+
+`lib/writeups.js` is the layer that answers what the scanner cannot: *is this
+the real case, what proves it, what do I try when the obvious payload is
+filtered, and does it clear the invalid-close bar.*
+
+- **40 cases**, 111 bypass ladders, 48 escalation chains, Low → Critical.
+  Every case carries a mandatory negative control (`reject`); an escalation
+  chain is test-enforced to never demote severity.
+- **24 false-positive classes** with the verdict a report would actually get
+  (`invalid | informative | duplicate | out-of-scope`), the triager's reasoning,
+  the evidence that flips it into payable work, and the test to run before
+  filing. Built on HackerOne's Core Ineligible Findings list (2025-05-19) plus
+  the closures seen in practice (SPA catch-all 200s, "403→200" with no content
+  difference, IDOR on public objects, unverified scanner/AI output).
+
+```bash
+npm run writeups -- stats
+npm run writeups -- search "graphql"
+npm run writeups -- bypass ssti-jinja "quotes"     # narrow to what you observed
+npm run writeups -- brief idor-cross-account        # paste-ready report block
+npm run writeups -- fp --closes invalid             # what closes as invalid
+npm run writeups -- fp check cors-permissive        # pre-filing gate
+```
+
+API: `GET /api/writeups?q=&severity=`, `GET /api/writeups/:id?observed=`,
+`GET /api/writeups/fp?closes=`, `GET /api/writeups/fp/:id`. Design, the
+second-generation template table and the pitfalls are in
+[`docs/writeups.md`](docs/writeups.md).
+
 ### Two identities (true BOLA)
 
 A single token cannot prove broken object-level authorization: `idor-numeric`

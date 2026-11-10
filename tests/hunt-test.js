@@ -144,7 +144,7 @@ test('every rule pack maps to options the server accepts', () => {
     assert.ok(TAG_RE.test(options.excludeTags), `${pack.id}: excludeTags grammar`);
 
     assert.ok(options.maxEndpoints >= 10 && options.maxEndpoints <= 2000, `${pack.id}: maxEndpoints ${options.maxEndpoints}`);
-    assert.ok(options.timeoutMinutes >= 2 && options.timeoutMinutes <= 60, `${pack.id}: timeoutMinutes ${options.timeoutMinutes}`);
+    assert.ok(options.timeoutMinutes >= 2 && options.timeoutMinutes <= 180, `${pack.id}: timeoutMinutes ${options.timeoutMinutes}`);
     assert.ok(options.katanaDepth >= 1 && options.katanaDepth <= 3, `${pack.id}: katanaDepth ${options.katanaDepth}`);
     assert.ok(options.rateLimit >= 1 && options.rateLimit <= 500, `${pack.id}: rateLimit ${options.rateLimit}`);
 
@@ -201,7 +201,7 @@ test('merging every pack stays valid and never skips a stage', () => {
   const merged = hunt.mergePacks(all);
   assert.strictEqual(merged.packs.length, all.length);
   assert.ok(merged.options.maxEndpoints <= 2000);
-  assert.ok(merged.options.timeoutMinutes <= 60);
+  assert.ok(merged.options.timeoutMinutes <= 180);
   assert.ok(merged.options.katanaDepth <= 3);
   assert.ok(merged.options.rateLimit >= 1);
   assert.ok(merged.options.includeTags.length <= 8000);

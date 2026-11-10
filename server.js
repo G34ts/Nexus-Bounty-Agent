@@ -39,6 +39,7 @@ const { familiesForTags, preflight: familyPreflight } = require('./lib/families'
 const burpBridge = require('./lib/burp');
 const { BurpMirror } = require('./lib/burp-mirror');
 const rag = require('./lib/rag');
+const writeups = require('./lib/writeups');
 const cveFeed = require('./lib/cve');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
@@ -156,7 +157,38 @@ function loadScopeRules() {
   return rules;
 }
 
-const SCOPE = loadScopeRules();
+/**
+ * Scope policy is read once at boot but re-checked against the file's mtime.
+ * The 403 message tells the operator to edit config/scope.json; before this,
+ * the edit was silently ignored until a restart, which is exactly the wrong
+ * behaviour for a guard the operator is being asked to configure. A malformed
+ * or unreadable file keeps the last good rules rather than opening up.
+ */
+let SCOPE = loadScopeRules();
+let scopeMtime = 0;
+try {
+  const scopeFile = path.join(ROOT, 'config', 'scope.json');
+  if (fs.existsSync(scopeFile)) scopeMtime = fs.statSync(scopeFile).mtimeMs;
+} catch (_) { /* stat failure: keep the boot rules */ }
+
+/** Re-read config/scope.json when its mtime moved. Cheap; called per check. */
+function currentScope() {
+  try {
+    const scopeFile = path.join(ROOT, 'config', 'scope.json');
+    if (!fs.existsSync(scopeFile)) return SCOPE;
+    const mtime = fs.statSync(scopeFile).mtimeMs;
+    if (mtime !== scopeMtime) {
+      const next = loadScopeRules();
+      /* Only adopt a change that yields a usable policy: a half-written file
+         must not fail open. */
+      if (next && Array.isArray(next.outOfScope) && Array.isArray(next.blockedCidrs)) {
+        SCOPE = next;
+        scopeMtime = mtime;
+      }
+    }
+  } catch (_) { /* keep the last good policy */ }
+  return SCOPE;
+}
 
 /* ========================================================================== *
  * 2. PII / credential masking engine
@@ -422,7 +454,7 @@ function inApexScope(host, apex) {
 }
 
 /** Match a host against the out-of-scope list. */
-function isOutOfScope(domain, list = SCOPE.outOfScope) {
+function isOutOfScope(domain, list = currentScope().outOfScope) {
   const d = String(domain || '').toLowerCase();
   for (const rawEntry of list) {
     const entry = String(rawEntry || '').trim().toLowerCase();
@@ -484,12 +516,12 @@ function cidrContains(ip, cidr) {
 
 function isBlockedAddress(address) {
   if (!address) return true;
-  if (net.isIPv4(address)) return SCOPE.blockedCidrs.some((c) => cidrContains(address, c));
+  if (net.isIPv4(address)) return currentScope().blockedCidrs.some((c) => cidrContains(address, c));
   if (net.isIPv6(address)) {
     const lower = address.toLowerCase();
     const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
     if (mapped) return isBlockedAddress(mapped[1]);
-    return SCOPE.blockedCidrs.some((c) => cidrContains(lower, c));
+    return currentScope().blockedCidrs.some((c) => cidrContains(lower, c));
   }
   return true;
 }
@@ -514,7 +546,7 @@ async function assertPublicHost(host, extraCidrs = []) {
   }
 
   const inPrivateAllowlist = (address) =>
-    (SCOPE.privateAllowlist || []).some((cidr) => cidrContains(address, cidr));
+    (currentScope().privateAllowlist || []).some((cidr) => cidrContains(address, cidr));
 
   for (const address of addresses) {
     /* An operator-declared lab range is the one exception to the SSRF guard. */
@@ -555,7 +587,7 @@ async function vetTarget(rawTarget, opts = {}) {
   /* A private IP literal is only scannable when the operator named its range in
      config/scope.json -> privateAllowlist. Everything else keeps the SSRF guard. */
   if (grammar.isIp) {
-    const allowed = (SCOPE.privateAllowlist || []).some((cidr) => cidrContains(domain, cidr));
+    const allowed = (currentScope().privateAllowlist || []).some((cidr) => cidrContains(domain, cidr));
     if (!allowed && isBlockedAddress(domain)) {
       return {
         ok: false,
@@ -1962,7 +1994,7 @@ function normaliseScanOptions(raw) {
                declared stays rejected here, before any tool sees it. */
             const seedHost = parsed.hostname;
             if (net.isIPv4(seedHost)) {
-              const allowed = (SCOPE.privateAllowlist || []).some((cidr) => cidrContains(seedHost, cidr));
+              const allowed = (currentScope().privateAllowlist || []).some((cidr) => cidrContains(seedHost, cidr));
               if (isBlockedAddress(seedHost) && !allowed) {
                 errors.push(`seed "${candidate.slice(0, 60)}": ${seedHost} is private and not in privateAllowlist`);
                 continue;
@@ -2050,8 +2082,8 @@ function normaliseScanOptions(raw) {
   if (maxEndpoints === null) errors.push('maxEndpoints: 10-2000');
   else options.maxEndpoints = maxEndpoints;
 
-  const timeoutMinutes = bounded(body.timeoutMinutes, DEFAULT_SCAN_OPTIONS.timeoutMinutes, 2, 60);
-  if (timeoutMinutes === null) errors.push('timeoutMinutes: 2-60');
+  const timeoutMinutes = bounded(body.timeoutMinutes, DEFAULT_SCAN_OPTIONS.timeoutMinutes, 2, 180);
+  if (timeoutMinutes === null) errors.push('timeoutMinutes: 2-180');
   else options.timeoutMinutes = timeoutMinutes;
 
   const scriptBudget = bounded(body.scriptBudget, DEFAULT_SCAN_OPTIONS.scriptBudget, 20, 2000);
@@ -2102,6 +2134,25 @@ function normaliseScanOptions(raw) {
       /* A form login needs the browser; enabling it implicitly is less
          surprising than silently ignoring the credentials. */
       options.browserSession = true;
+    }
+  }
+
+  /* Named identities for the scan's access-control families. Same validation
+     as /api/scripts/run: a malformed role file is a 400 here, not a throw
+     halfway through a running scan. Values are held in memory for this run
+     only and are never persisted, logged or echoed back. */
+  if (body.roles !== undefined && body.roles !== null && body.roles !== '') {
+    const bytes = Buffer.byteLength(typeof body.roles === 'string' ? body.roles : JSON.stringify(body.roles));
+    if (bytes > 16 * 1024) {
+      errors.push('roles: payload above 16 KB');
+    } else {
+      try {
+        const parsed = scriptRoles.parseRoles(body.roles);
+        if (!parsed.size) throw new Error('no identity found');
+        options.roles = body.roles;
+      } catch (err) {
+        errors.push(`roles: ${String(err.message || err).slice(0, 200)}`);
+      }
     }
   }
 
@@ -3716,8 +3767,8 @@ app.get('/api/health', (req, res) => {
       .filter((s) => s.status === 'running')
       .map((s) => ({ scanId: s.id, target: s.apex, stage: s.stage, pid: s.pid, uptimeMs: Date.now() - s.startedAt })),
     guardrails: {
-      outOfScope: SCOPE.outOfScope,
-      blockedCidrs: SCOPE.blockedCidrs,
+      outOfScope: currentScope().outOfScope,
+      blockedCidrs: currentScope().blockedCidrs,
       shellExecution: false,
       redactionRules: REDACTION_RULES.length,
       maxConcurrentScans: MAX_CONCURRENT_SCANS,
@@ -4801,6 +4852,43 @@ app.get('/api/hunt', (req, res) => {
       skip: p.skip,
       manualCount: p.manualCount,
     })),
+  });
+});
+
+app.get('/api/writeups', (req, res) => {
+  const rows = writeups.search({
+    q: req.query.q,
+    class: req.query.class,
+    severity: req.query.severity,
+  }, req.query.limit);
+  res.json({ ok: true, count: rows.length, counts: writeups.counts(), cases: rows });
+});
+
+/* The pre-filing gate. Registered BEFORE /:id, because Express matches in
+   registration order and an id route would swallow the literal "fp". */
+app.get('/api/writeups/fp', (req, res) => {
+  const rows = writeups.falsePositive({
+    q: req.query.q,
+    closes: req.query.closes,
+  }, req.query.limit);
+  res.json({ ok: true, count: rows.length, counts: writeups.counts(), falsePositives: rows });
+});
+
+app.get('/api/writeups/fp/:id', (req, res) => {
+  const entry = writeups.FALSE_POSITIVES.find((row) => row.id === String(req.params.id).toLowerCase());
+  if (!entry) return res.status(404).json({ ok: false, error: 'FP_NOT_FOUND' });
+  res.json({ ok: true, falsePositive: entry, gate: writeups.fpCheck(entry.id) });
+});
+
+app.get('/api/writeups/:id', (req, res) => {
+  const entry = writeups.get(req.params.id);
+  if (!entry) return res.status(404).json({ ok: false, error: 'CASE_NOT_FOUND' });
+  const observed = typeof req.query.observed === 'string' ? req.query.observed : '';
+  res.json({
+    ok: true,
+    case: entry,
+    bypass: writeups.bypassesFor(entry.id, observed),
+    brief: writeups.brief(entry.id),
   });
 });
 

@@ -347,13 +347,17 @@ Rules of thumb:
 
 ## Test coverage
 
-`tests/scripts-test.js` runs all 30 templates against `tests/lab-server.js`
-(30/30), checks the scope guard (out-of-scope, loopback, allowlisted lab) and
-exercises the `script_runs` persistence path. `tests/smoke-test.js` adds five
-API assertions: library exposure, detail metadata, scope rejection,
-`CONFIRM_REQUIRED`, and history readability.
+`tests/scripts-test.js` runs all 45 templates against `tests/lab-server.js`
+(45/45), asserts four **clean-negative controls** (a hardened sibling for each
+of the new templates must produce zero findings), checks the scope guard
+(out-of-scope, loopback, allowlisted lab) and exercises the `script_runs`
+persistence path. `tests/smoke-test.js` adds five API assertions: library
+exposure, detail metadata, scope rejection, `CONFIRM_REQUIRED`, and history
+readability.
 
-`npm test` now runs 21 suites; the script test adds 43 assertions.
+`npm test` runs 33 suites / 641 assertions, including `tests/writeups-test.js`
+(28 assertions: case integrity, ladder ordering, escalation monotonicity,
+false-positive verdict coverage and the pre-filing gate).
 
 ---
 
@@ -389,6 +393,38 @@ advanced set targets the boundaries that are specific to a real deployment:
 | `nextjs-middleware-bypass` | middleware vs route handler (CVE-2025-29927) |
 | `price-manipulation` | client quantity → server total |
 | `request-smuggling` | front-end vs back-end framing (CL.TE / TE.CL) |
+
+### Third generation (writeup-driven, control-tested)
+
+Six templates from the 2025 writeup set. Each has a lab fixture and a **hardened
+sibling**: the clean-negative assertion is part of `tests/scripts-test.js`, so a
+template that cannot report "not vulnerable" fails the suite.
+
+| Template | The boundary it attacks | Hardened sibling (clean negative) |
+|---|---|---|
+| `jwt-alg-confusion` | verifier trusts the token's `alg`; HS256 signed with the public key | `/jwt-rs/admin-strict` pins RS256 → 0 findings |
+| `oauth-state-missing` | authorize issues a code with no / unissued `state` | a server that demands state → 400, 0 findings |
+| `graphql-suggestions` | schema recovered from "Did you mean" with introspection off | defers to `graphql-introspection` when it is on |
+| `secret-in-js` | bundle + source map + lazy chunks, classified | a bundle with only a `pk_live_` key → 0 confirmed |
+| `email-html-injection` | stored HTML in a transactional email body | reflection in the web app only → nothing reported |
+| `csrf-token-absent` | state change + no token + foreign Origin accepted | `/api/csrf/profile-guarded` → 0 findings |
+
+Run them like any other template. `secret-in-js` and `email-html-injection` are
+the two that need a parameter pointed at the right surface:
+
+```bash
+npm run script -- secret-in-js --target https://target.example/ --param path=/
+npm run script -- email-html-injection --target https://target.example/api/profile \
+  --param renderPath=/api/email/preview --param field=displayName --confirm
+npm run script -- csrf-token-absent --target https://target.example/api/profile \
+  --param field=nickname --param tokenHeader=X-CSRF-Token --confirm
+```
+
+`secret-in-js` classifies every candidate rather than reporting it:
+`credential` (reported, confirmed), `public-by-design` (pk_live_, Firebase
+apiKey — discarded with the reason in the log), `placeholder` (EXAMPLE, test_,
+docs context — discarded), and `entropy-only` (reported as `heuristic`, never
+confirmed). Design and sources: [`docs/writeups.md`](writeups.md).
 
 `ctx.raw()` is the new primitive behind the last one: it writes a hand-built
 request on a raw socket, so duplicate `Content-Length` and `Transfer-Encoding`

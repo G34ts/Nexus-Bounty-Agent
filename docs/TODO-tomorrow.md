@@ -50,14 +50,17 @@ Recommended split (documented in the answer, not in code):
 
 ### Still open (next pass)
 
-1. **New templates from writeups.** Candidates picked but not written:
-   `jwt-alg-confusion` (RS256→HS256 with the JWKS key as secret),
-   `oauth-state-missing` (login CSRF on the authorize endpoint),
-   `csrf-token-absent` (state-changing POST without a token + SameSite),
-   `secret-in-js` (AKIA/Stripe/Google keys in bundles), `graphql-suggestions`
-   (schema leak when introspection is off). Each needs a lab fixture before it
-   ships — the rule stays "no template without a verifier that fails on a safe
-   app".
+1. **New templates from writeups.** Five shipped this pass
+   (`jwt-alg-confusion`, `oauth-state-missing`, `graphql-suggestions`,
+   `secret-in-js`, `email-html-injection`, `csrf-token-absent`) and the
+   writeup KB grew to 40 cases / 24 FP classes. Still candidates, each needing a
+   lab fixture before it ships (the rule stays "no template without a verifier
+   that fails on a safe app"):
+   `subdomain-takeover` (needs DNS resolution + provider fingerprint, so it is a
+   recon stage, not a request probe), `websocket-hijack` (needs a WS client in
+   `ctx`), `session-fixation` (needs a pre-auth session mint, which the engine
+   has no primitive for yet), `dependency-confusion` (registry resolution, no
+   HTTP target).
 2. **Scan-level roles.** `lib/probe-stage.js` still runs family probes with one
    identity. The engine already accepts `options.roles`; the stage needs to pass
    it through, and the scan options need a `roles` field.
