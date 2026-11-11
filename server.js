@@ -2086,8 +2086,8 @@ function normaliseScanOptions(raw) {
   if (timeoutMinutes === null) errors.push('timeoutMinutes: 2-180');
   else options.timeoutMinutes = timeoutMinutes;
 
-  const scriptBudget = bounded(body.scriptBudget, DEFAULT_SCAN_OPTIONS.scriptBudget, 20, 2000);
-  if (scriptBudget === null) errors.push('scriptBudget: 20-2000 requests');
+  const scriptBudget = bounded(body.scriptBudget, DEFAULT_SCAN_OPTIONS.scriptBudget, 20, 20000);
+  if (scriptBudget === null) errors.push('scriptBudget: 20-20000 requests');
   else options.scriptBudget = scriptBudget;
 
   const proxy = normaliseProxy(body.proxy ?? DEFAULT_SCAN_OPTIONS.proxy);
@@ -2948,7 +2948,7 @@ async function runPipeline(scan, target) {
       .map((value) => String(value || '').trim())
       .filter(Boolean)
       .slice(0, Math.max(10, options.maxEndpoints));
-    const scriptBudget = Math.min(2000, Math.max(20, Number(options.scriptBudget) || 600));
+    const scriptBudget = Math.min(20000, Math.max(20, Number(options.scriptBudget) || 600));
     stageState(scan.id, 'script', 'running', { startedAt: scriptStartedAt, unit: 'families' });
     broadcast(scan.id, {
       type: 'log',

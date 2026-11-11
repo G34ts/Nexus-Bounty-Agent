@@ -3431,6 +3431,7 @@ const PAGES = {
     quick: { severity: 'critical,high', includeTags: 'cve,exposure,misconfig,default-login,takeover', maxEndpoints: 40, rateLimit: 150, katanaDepth: 2, timeoutMinutes: 20 },
     standard: { severity: 'critical,high', includeTags: '', maxEndpoints: 100, rateLimit: 150, katanaDepth: 2, timeoutMinutes: 45 },
     deep: { severity: 'critical,high,medium', includeTags: '', maxEndpoints: 150, rateLimit: 200, katanaDepth: 3, timeoutMinutes: 60 },
+    large: { severity: 'critical,high', includeTags: '', maxEndpoints: 150, rateLimit: 150, katanaDepth: 3, timeoutMinutes: 90, scriptBudget: 6000 },
   };
 
   function applyPreset(name) {
@@ -3441,6 +3442,7 @@ const PAGES = {
     $('max-endpoints').value = String(preset.maxEndpoints);
     $('rate').value = String(preset.rateLimit);
     $('depth').value = String(preset.katanaDepth);
+    if ($('script-budget') && preset.scriptBudget) $('script-budget').value = String(preset.scriptBudget);
     $('timeout').value = String(preset.timeoutMinutes);
   }
 

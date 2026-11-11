@@ -177,6 +177,7 @@
                       <option value="quick" selected>Quick pass — critical/high, 40 endpoints, 20 min</option>
                       <option value="standard">Standard — critical/high, all tags, 100 endpoints, 45 min</option>
                       <option value="deep">Deep — adds medium, 150 endpoints, 60 min</option>
+                      <option value="large">Large crawl (1M+ URLs) — 150 endpoints, script budget 6000, 90 min</option>
                     </select>
                     <p class="hint">Loads the numbers below. Edit any field afterwards — the preset is just a starting point.</p>
                   </div>
@@ -248,7 +249,7 @@
                     </div>
                     <div class="field field--tight">
                       <label for="script-budget">Script budget (requests)</label>
-                      <input class="input" id="script-budget" type="number" min="20" max="2000" step="20" value="600" />
+                      <input class="input" id="script-budget" type="number" min="20" max="20000" step="100" value="600" />
                     </div>
                   </div>
 
