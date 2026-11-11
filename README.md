@@ -48,7 +48,7 @@ npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
 npm run smoke        # 92 assertions against a throwaway DB
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # 580 assertions across 28 suites: endpoints, parsers, lab sinks, lifecycle, injector, scripts, family probes, burst, smuggling, scan probe, script stage, smoke
+npm test             # 723 assertions across 37 suites: endpoints, parsers, lab sinks, lifecycle, injector, seeding, script library, scripts, family probes, burst, smuggling, scan probe, script stage, smoke
 npm run prove        # 232/232 payloads against the vulnerability lab
 npm run prove:json   # …and write tests/payload-proof.json
 npm run advanced -- --list   # the ten second-generation templates
@@ -91,6 +91,22 @@ A scan can run the same set as a first-class stage between katana and nuclei
 `script` chip is the sixth stage, and hits persist as `family:<id>`. With the
 stage on, the post-nuclei active probe is skipped so the verifiers do not run
 twice. Details: `docs/family-scripts.md`.
+
+### Script Library in a scan
+
+The reviewed templates under `lib/scripts/templates/` used to run only when
+clicked. A scan can now run the safe subset automatically (Advanced → *Run the
+Script Library checks*). The stage picks a discovered endpoint, fills the
+template's `path`/`param` from it, and persists hits as `script:<id>` with the
+scan id. `exposed-files`, `source-map-exposure`, `secret-in-js`, `api-key-leak`,
+`security-headers`, `clickjacking`, `cors-misconfig`, `host-header-injection`,
+GraphQL introspection/suggestions and the SQLi/SSRF/LFI/XSS/SSTI/CRLF/XXE/
+deser/proto/smuggling ladders are in the default safe set. Intrusive templates
+(`cmd-injection`, `sqli-time`, `default-creds`, race, cache poisoning, reset
+poisoning, CSRF, upload-XSS, mass-assignment, price manipulation) require the
+*Include intrusive* opt-in; templates that need two identities are skipped with
+a reason. Bound it with `libraryBudget` (default 400 requests) and pin a list
+with `libraryScripts`.
 
 ### Payload proof (does the library actually work?)
 
@@ -226,6 +242,10 @@ rejected with a reason.
 | `activeProbe` | `false` | run the payload injector over the discovered endpoints after nuclei |
 | `scriptStage` | `false` | run the 19 family scripts between katana and nuclei |
 | `scriptBudget` | `600` | request cap for the script stage, 20-20000. The budget buys breadth: each family declares its cost per parameter, the planner shrinks targets-per-family until the plan fits (ceiling 20), and the stage logs the plan plus the budget needed for full breadth. 6000 fills the ceiling for a 19-family scan; 900 buys 3-5 targets per family |
+| `libraryStage` | `false` | run the safe Script Library subset after the family scripts: exposure, source maps, secrets, headers, CORS/host-header, GraphQL and the SQLi/SSRF/LFI/XSS/SSTI/CRLF/XXE/deser/proto/smuggling ladders |
+| `libraryScripts[]` | safe subset | optional template ids; an explicit list still obeys the intrusive gate |
+| `libraryIntrusive` | `false` | include state-changing library templates (cmd-injection, sqli-time, default-creds, race, cache-poisoning, reset-poisoning, CSRF, upload-XSS, mass-assignment, price-manipulation) |
+| `libraryBudget` | `400` | request cap for the library stage, 20-5000 |
 | `proxy` | `NEXUS_PROXY` or none | `http://`, `https://` or `socks5://host:port` egress for every tool |
 | `timeoutMinutes` | `20` | wall-clock budget; partial results are kept when it expires |
 

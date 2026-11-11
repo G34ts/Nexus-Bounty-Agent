@@ -307,7 +307,25 @@
                       <input type="checkbox" id="script-stage" />
                       <span>Run the 19 family scripts between katana and nuclei (pre-scan script stage)</span>
                     </label>
-                    <p class="hint">Script stage is bounded by the script budget (default 600 requests, max 2000) and skips the post-nuclei probe when it runs. Each family gets its own quota, best-fitting endpoints first, so a noisy family cannot starve the rest.</p>
+                    <label class="checkline" for="library-stage">
+                      <input type="checkbox" id="library-stage" checked />
+                                            <span>Run the safe Script Library checks during the scan (exposure, headers, SQLi/SSRF/LFI ladders)</span>
+                    </label>
+                    <div class="grid-2">
+                      <div class="field field--tight">
+                        <label for="library-scripts">Library template ids (optional)</label>
+                        <input class="input" id="library-scripts" type="text" placeholder="exposed-files,secret-in-js" autocomplete="off" />
+                      </div>
+                      <div class="field field--tight">
+                        <label for="library-budget">Library budget (requests)</label>
+                        <input class="input" id="library-budget" type="number" min="20" max="5000" step="50" value="400" />
+                      </div>
+                    </div>
+                    <label class="checkline checkline--compact" for="library-intrusive">
+                      <input type="checkbox" id="library-intrusive" />
+                      <span>Include intrusive library templates (state-changing; opt-in)</span>
+                    </label>
+                    <p class="hint">Script stage is bounded by the script budget (default 600 requests, max 20000) and skips the post-nuclei probe when it runs. The library stage is additive and bounded separately; intrusive templates stay off unless you tick the box.</p>
                   </fieldset>
 
                   <fieldset class="skipset">

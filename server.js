@@ -43,6 +43,7 @@ const writeups = require('./lib/writeups');
 const cveFeed = require('./lib/cve');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
+const { runLibraryStage, DEFAULT_TEMPLATES: LIBRARY_TEMPLATES } = require('./lib/library-stage');
 const scriptRegistry = require('./lib/scripts/registry');
 const scriptEngine = require('./lib/scripts/engine');
 const scriptRoles = require('./lib/scripts/roles');
@@ -1931,9 +1932,13 @@ const DEFAULT_SCAN_OPTIONS = {
     skipStages: [],
     timeoutMinutes: 20,
     activeProbe: false,
-    scriptStage: false,
-    scriptBudget: 600,
-    proxy: process.env.NEXUS_PROXY || '',
+        scriptStage: false,
+        scriptBudget: 600,
+        libraryStage: false,
+        libraryScripts: [],
+        libraryIntrusive: false,
+        libraryBudget: 400,
+        proxy: process.env.NEXUS_PROXY || '',
   };
 
 /** One validation point for the egress proxy, shared by API and CLI. */
@@ -2114,6 +2119,27 @@ function normaliseScanOptions(raw) {
      proven injection is persisted even if nuclei later times out or is
      skipped. Off by default: it sends attack payloads. */
   options.scriptStage = body.scriptStage === true;
+
+  /* Optional Script Library stage. The safe subset runs automatically; the
+     intrusive set is a separate opt-in because it changes state on the target.
+     `libraryScripts` is a comma list or an array of template ids. */
+  options.libraryStage = body.libraryStage === true;
+  options.libraryIntrusive = body.libraryIntrusive === true;
+  if (body.libraryScripts !== undefined) {
+    const raw = Array.isArray(body.libraryScripts)
+      ? body.libraryScripts
+      : String(body.libraryScripts || '').split(',');
+    const ids = raw.map((value) => String(value || '').trim().toLowerCase()).filter(Boolean);
+    if (ids.length > 80) errors.push('libraryScripts: max 80 ids');
+    else if (ids.some((id) => !/^[a-z0-9][a-z0-9-]{1,63}$/.test(id))) {
+      errors.push('libraryScripts: template ids are lowercase kebab-case');
+    } else {
+      options.libraryScripts = [...new Set(ids)];
+    }
+  }
+  const libraryBudget = bounded(body.libraryBudget, DEFAULT_SCAN_OPTIONS.libraryBudget, 20, 5000);
+  if (libraryBudget === null) errors.push('libraryBudget: 20-5000 requests');
+  else options.libraryBudget = libraryBudget;
 
   /* Login credentials. Held in memory for this scan only: they are handed to
      the browser, never written to the database or the log. */
@@ -3018,6 +3044,56 @@ async function runPipeline(scan, target) {
     stageState(scan.id, 'script', 'skipped', { reason: 'scriptStage off' });
   }
 
+  /* ---------------- 5b. library: safe Script Library subset ---------------- */
+  if (options.libraryStage) {
+    const libraryStartedAt = Date.now();
+    stageState(scan.id, 'library', 'running', { startedAt: libraryStartedAt, unit: 'templates' });
+    try {
+      const libraryEndpoints = fs.existsSync(endpointFile)
+        ? readLines(endpointFile)
+        : live.map((entry) => entry.url);
+      const libraryResult = await runLibraryStage({
+        scan,
+        target,
+        options,
+        logDir: LOG_DIR,
+        store,
+        broadcast,
+        endpoints: libraryEndpoints,
+        budget: options.libraryBudget,
+      });
+      stageState(scan.id, 'library', libraryResult.ok ? 'done' : 'skipped', {
+        count: libraryResult.findings || 0,
+        durationMs: Date.now() - libraryStartedAt,
+        reason: libraryResult.reason || null,
+      });
+    } catch (err) {
+      /* The library is additive: a broken template must not lose nuclei. */
+      stageState(scan.id, 'library', 'failed', {
+        reason: clean(err.message),
+        durationMs: Date.now() - libraryStartedAt,
+      });
+      broadcast(scan.id, {
+        type: 'warn',
+        scanId: scan.id,
+        stage: 'library',
+        data: `[library] stage failed: ${clean(err.message)}`,
+        ts: new Date().toISOString(),
+      });
+      store.audit('scan.library_stage_error', { scanId: scan.id, error: clean(err.message) });
+    }
+  } else {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'library',
+      raw: false,
+      data: '[library] held · enable "Run Script Library checks" to add the safe template subset',
+      ts: new Date().toISOString(),
+    });
+    stageState(scan.id, 'library', 'skipped', { reason: 'libraryStage off' });
+  }
+
   /* ---------------- 6. nuclei: template scanning ---------------- */
   const nuclei = resolveTool('nuclei');
   if (skip.has('nuclei')) {
@@ -3277,9 +3353,13 @@ function summariseOptions(options) {
     skipStages: options.skipStages,
     timeoutMinutes: options.timeoutMinutes,
     activeProbe: options.activeProbe,
-    scriptStage: options.scriptStage,
-    scriptBudget: options.scriptBudget,
-    proxy: options.proxy ? proxyLabel(options.proxy) : null,
+        scriptStage: options.scriptStage,
+        scriptBudget: options.scriptBudget,
+        libraryStage: options.libraryStage,
+        libraryScripts: options.libraryScripts,
+        libraryIntrusive: options.libraryIntrusive,
+        libraryBudget: options.libraryBudget,
+        proxy: options.proxy ? proxyLabel(options.proxy) : null,
   };
 }
 
@@ -3551,6 +3631,24 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
   });
   if (options.scriptStage) stageState(scanId, 'script', 'pending', { count: 0 });
   else stageState(scanId, 'script', 'skipped', { reason: 'scriptStage off' });
+
+  /* Script Library preflight. The safe subset is named before the scan starts,
+     so the operator knows which advanced checks will run and which are held
+     behind the intrusive opt-in. */
+  const libraryIds = Array.isArray(options.libraryScripts) && options.libraryScripts.length
+    ? options.libraryScripts
+    : LIBRARY_TEMPLATES;
+  broadcast(scanId, {
+    type: 'log',
+    scanId,
+    stage: 'library',
+    raw: false,
+    data: `[library] preflight · ${libraryIds.length} template(s) · ${options.libraryBudget} request budget · ${options.libraryStage ? 'armed after family scripts' : 'held (enable "Run Script Library checks")'}${options.libraryIntrusive ? ' · intrusive ON' : ''}`,
+    ts: new Date().toISOString(),
+  });
+  if (options.libraryStage) stageState(scanId, 'library', 'pending', { count: 0 });
+  else stageState(scanId, 'library', 'skipped', { reason: 'libraryStage off' });
+
   store.audit('scan.start', { scanId, target: target.apex_domain, options: summariseOptions(options) });
 
   (async () => {
