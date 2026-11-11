@@ -41,6 +41,8 @@ const { BurpMirror } = require('./lib/burp-mirror');
 const rag = require('./lib/rag');
 const writeups = require('./lib/writeups');
 const cveFeed = require('./lib/cve');
+const kbIndex = require('./lib/kb-index');
+const cveRef = require('./lib/cve-reference');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
 const { runLibraryStage, DEFAULT_TEMPLATES: LIBRARY_TEMPLATES } = require('./lib/library-stage');
@@ -5524,6 +5526,61 @@ app.get('/api/cve/:id', (req, res) => {
   const row = cveFeed.lookup(req.params.id);
   if (!row) return res.status(404).json({ ok: false, error: 'CVE_NOT_FOUND', detail: 'not in the KEV or NVD window of the current feed' });
   res.json({ ok: true, cve: row });
+});
+
+/* ------------------------------- knowledge base --------------------------- *
+ * The four corpora built by tools/build-kb.py, joined per CWE. Read-only: the
+ * build is a CLI step because it fetches ~300 MB and must be reproducible, not
+ * something a GET can trigger.
+ * ------------------------------------------------------------------------- */
+
+app.get('/api/kb', (req, res) => {
+  res.json({ ok: true, ...kbIndex.coverage() });
+});
+
+app.get('/api/kb/ask', (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.status(400).json({ ok: false, error: 'EMPTY_QUERY', detail: 'pass ?q=term' });
+  const result = kbIndex.ask(q, { limit: Math.min(Number(req.query.limit) || 8, 50) });
+  res.json(result);
+});
+
+app.get('/api/kb/primitive', (req, res) => {
+  const name = String(req.query.name || '').trim();
+  if (!name) return res.status(400).json({ ok: false, error: 'EMPTY_PRIMITIVE', detail: 'pass ?name=sqli' });
+  const result = kbIndex.primitive(name, { limit: Math.min(Number(req.query.limit) || 12, 100) });
+  res.status(result.ok ? 200 : 404).json(result);
+});
+
+/* Every CVE the corpus can classify, as one line per family — the console does
+   not need 143k rows to show "what can I test". */
+app.get('/api/kb/cves', (req, res) => {
+  const family = req.query.family ? String(req.query.family) : null;
+  if (family) {
+    const result = cveRef.byFamily(family, {
+      limit: Math.min(Number(req.query.limit) || 50, 500),
+      exploitedOnly: req.query.exploited === '1',
+    });
+    return res.status(result.ok ? 200 : 404).json(result);
+  }
+  res.json({ ok: true, ...cveRef.coverage() });
+});
+
+app.get('/api/kb/cve/:id', (req, res) => {
+  const result = cveRef.lookup(req.params.id);
+  if (!result.ok) {
+    return res.status(result.error === 'BAD_CVE_ID' ? 400 : 404).json(result);
+  }
+  res.json(result);
+});
+
+/* The generated module body, so the console can show/copy it without a rebuild. */
+app.get('/api/kb/cve/:id/template', (req, res) => {
+  const result = cveRef.templateFor(req.params.id);
+  if (!result.ok) {
+    return res.status(result.error === 'NO_PROBE_FOR_PRIMITIVE' ? 422 : 404).json(result);
+  }
+  res.json(result);
 });
 
 /* -------------------------------- profile -------------------------------- *

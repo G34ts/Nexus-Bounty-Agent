@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "version": "2026-11-11",
+  "_comment": "Primitive vocabulary shared by lib/kb-index.js, lib/cve-reference.js and the link tables. `primitive` is the canonical key; `aliases` are what an operator types.",
+  "primitives": {
+    "sql-injection": { "cwe": ["CWE-89", "CWE-564"], "aliases": ["sqli", "sql", "sql injection"] },
+    "nosql-injection": { "cwe": ["CWE-943"], "aliases": ["nosqli", "nosql"] },
+    "cross-site-scripting": { "cwe": ["CWE-79", "CWE-80", "CWE-83", "CWE-87"], "aliases": ["xss", "cross site scripting"] },
+    "command-injection": { "cwe": ["CWE-78", "CWE-77", "CWE-88"], "aliases": ["cmdi", "rce", "os command injection", "shell injection", "shell upload"] },
+    "jndi-injection": { "cwe": ["CWE-917"], "aliases": ["jndi", "log4shell", "log4j"] },
+    "path-traversal": { "cwe": ["CWE-22", "CWE-23", "CWE-36", "CWE-98"], "aliases": ["lfi", "directory traversal", "file read", "arbitrary file read"] },
+    "ssrf": { "cwe": ["CWE-918"], "aliases": ["server-side request forgery", "server side request forgery"] },
+    "xxe": { "cwe": ["CWE-611", "CWE-827"], "aliases": ["xml external entity", "xml injection"] },
+    "ssti": { "cwe": ["CWE-1336", "CWE-94"], "aliases": ["template injection", "server-side template injection"] },
+    "deserialization": { "cwe": ["CWE-502"], "aliases": ["deser", "unserialize", "pickle rce"] },
+    "auth-bypass": { "cwe": ["CWE-287", "CWE-288", "CWE-306", "CWE-384"], "aliases": ["authentication bypass", "login bypass"] },
+    "access-control": { "cwe": ["CWE-639", "CWE-862", "CWE-863", "CWE-284"], "aliases": ["idor", "bola", "broken access control", "authorization bypass"] },
+    "file-upload": { "cwe": ["CWE-434"], "aliases": ["unrestricted upload", "webshell upload"] },
+    "info-disclosure": { "cwe": ["CWE-200", "CWE-538", "CWE-548"], "aliases": ["information disclosure", "exposure", "directory listing"] },
+    "open-redirect": { "cwe": ["CWE-601"], "aliases": ["redirect"] },
+    "csrf": { "cwe": ["CWE-352"], "aliases": ["cross-site request forgery"] },
+    "jwt": { "cwe": ["CWE-347"], "aliases": ["token forgery", "alg confusion"] },
+    "prototype-pollution": { "cwe": ["CWE-1321"], "aliases": ["proto pollution"] },
+    "crlf-injection": { "cwe": ["CWE-113"], "aliases": ["response splitting", "header injection"] },
+    "host-header": { "cwe": ["CWE-644"], "aliases": ["host header injection"] },
+    "cors": { "cwe": ["CWE-942"], "aliases": ["cors misconfiguration"] },
+    "race-condition": { "cwe": ["CWE-362"], "aliases": ["toctou", "race"] },
+    "buffer-overflow": { "cwe": ["CWE-119", "CWE-125", "CWE-787", "CWE-416"], "aliases": ["memory corruption", "uaf", "heap overflow"] },
+    "cryptographic": { "cwe": ["CWE-327", "CWE-330"], "aliases": ["weak crypto", "crypto failure"] },
+    "resource-exhaustion": { "cwe": ["CWE-400", "CWE-770"], "aliases": ["dos", "denial of service"] }
+  }
+}

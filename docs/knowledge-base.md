@@ -1,0 +1,130 @@
+# Knowledge base — CVEs, ATT&CK, D3FEND, OWASP
+
+Four corpora, one build step, four join tables, and a rule for each: **never
+report a number the corpus cannot back.**
+
+```
+python tools/build-kb.py                     # all four, needs ~300 MB of downloads
+python tools/build-kb.py --only cves --cve-index
+python tools/build-kb.py --only attack
+python tools/build-kb.py --only d3fend
+python tools/build-kb.py --only owasp
+python tools/build-kb.py --cve-index --temp-dir D:/nvdfeeds
+```
+
+```
+node scripts/rag.js kb --coverage
+node scripts/rag.js kb "log4j"
+node scripts/rag.js kb --primitive sqli
+```
+
+```
+GET /api/kb                          coverage of every corpus
+GET /api/kb/ask?q=log4j              all four corpora answer one question
+GET /api/kb/primitive?name=sqli      CVE + ATT&CK + D3FEND + OWASP for one primitive
+GET /api/kb/cves?family=cmdi         CVEs the cmdi probe can test (?exploited=1)
+GET /api/kb/cve/CVE-2021-44228       one CVE: primitive, family, proof, KEV
+GET /api/kb/cve/CVE-2021-44228/template    the generated module source
+```
+
+## What is in the box
+
+| corpus | source | size | shape |
+| --- | --- | --- | --- |
+| `config/kb/cves.json` | NVD 2.0 yearly feeds 2002→now | manifest, ~5 KB | coverage per year, completeness, counts |
+| `config/kb/kev.json` | CISA KEV | 1,779 rows | every known-exploited CVE with date + ransomware flag |
+| `config/kb/attack.json` | ATT&CK Enterprise STIX | 867 techniques, 15 tactics, 268 mitigations | tactic → technique, mitigation edges |
+| `config/kb/d3fend.json` | D3FEND ontology CSV | 271 techniques, 7 tactics | defensive technique + definition |
+| `config/kb/owasp.json` | OWASP Top 10 repo | 10 categories × edition | id → title |
+| `config/.cache/cve-index.jsonl` | derived from the NVD feeds | 404,827 rows / 282 MB | one JSON record per CVE, gitignored |
+
+`cve-index.jsonl` is the full corpus. It is **not committed** — it is 282 MB and
+rebuilt deterministically by one command — and every module that needs it
+(`lib/cve-reference.js`) says `indexBuilt: false` and refuses to guess when it
+is absent.
+
+## The one number that matters
+
+On the 2026-11-11 build: **404,827 CVE records, 1,779 known-exploited, 604 of
+those (34%) map to a probe this repo can actually run.** The rest are a real
+gap and the coverage block prints it rather than rounding it away:
+
+```
+kevTotal 1779 · kevMappedToProbe 604 · kevUnmapped 1175
+```
+
+## "A script for every CVE"
+
+`scripts/cve-scripts.js` generates a module per CVE whose primitive maps to a
+probe. It refuses the rest, on purpose:
+
+```
+node scripts/cve-scripts.js --kev --write      # 604 modules, the exploited set
+node scripts/cve-scripts.js --all --write      # ~143k, every classifiable CVE
+node scripts/cve-scripts.js --id CVE-2014-6271 --write
+node scripts/cve-scripts.js --revert           # remove generated files
+node scripts/cve-scripts.js --list
+```
+
+A generated module is **not a bespoke exploit**. It is a thin, honest wrapper
+around the family verifier the CWE maps to:
+
+```js
+const base = family.templateFor(require('../family-scripts').get('cmdi'));
+module.exports = { ...base, id: 'cve-2014-6271', cve: { id: 'CVE-2014-6271', … } };
+```
+
+So `cve-2014-6271.js` proves exactly what the cmdi verifier proves (a staged
+marker across a real command boundary), and nothing it does not. 1,175
+exploited CVEs have **no probe** — those get `NO_PROBE_FOR_PRIMITIVE`, not a
+template that pretends.
+
+Generated files live in `lib/scripts/cve/` (gitignored), not in
+`lib/scripts/templates/`: the registry validates every file in `templates/` and
+143k ids in the picker would make the library unusable. To put one CVE on the
+scan path:
+
+```
+node scripts/cve-scripts.js --install CVE-2014-6271
+# writes lib/scripts/templates/cve-2014-6271.js, registry picks it up next load
+```
+
+## The four join tables
+
+Hand-written, reviewable, checked by `tests/kb-test.js` against the downloaded
+ontology:
+
+| file | joins |
+| --- | --- |
+| `lib/kb/cwe-primitive.json` | primitive vocabulary + aliases → CWE |
+| `lib/kb/cve-family-map.json` | CWE → primitive → family probe + template |
+| `lib/kb/attack-cwe.json` | CWE → ATT&CK technique ids |
+| `lib/kb/d3fend-cwe.json` | CWE → D3FEND technique ids |
+| `lib/kb/owasp-cwe.json` | CWE → OWASP 2025 category |
+
+The d3fend table was corrected once already: `D3-ITT`, `D3-IPI`, `D3-OTA`,
+`D3-OTS`, `D3-ECR`, `D3-ECA`, `D3-ALD`, `D3-HP` are not in the published CSV,
+so they were replaced with the verified nearest control rather than aliased.
+That is what the test is for — a defence recommendation that does not exist is
+worse than none.
+
+## Why yearly feeds and not the REST API
+
+The NVD REST API caps at 2,000 rows per page at ~5 requests / 30 s, so the full
+corpus is ~150 requests and 15+ minutes, and it shifts under you while you page.
+The yearly `nvdcve-2.0-<year>.json.gz` feeds are the same data in 25 requests,
+with a `meta` file carrying sha256 + size so a cached copy can be verified.
+`tools/fetch-nvd-history.sh` does that caching (idempotent, size-checked).
+
+One real bug worth knowing: the cache script first built the URL as
+`.../2.0/$y` instead of `.../2.0/nvdcve-2.0-$y.json.gz`. curl wrote **0-byte
+files** and still exited 0, so the build then skipped every year and reported a
+complete corpus over an empty cache. The builder now treats a sub-1 KB gz as
+missing and lists it in `missingYears`, and the test asserts the manifest count
+equals the lines in the index.
+
+## Staleness
+
+`coverage()` reports `ageDays` per corpus. NVD feeds are daily, KEV daily,
+ATT&CK a few times a year, D3FEND rarely. A 14-day-old CVE corpus is reported,
+not hidden — `lib/cve.js` already applies the same rule to its own feed.

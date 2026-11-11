@@ -9,12 +9,36 @@
  *   node scripts/rag.js commit            draft a commit message from the index
  *   node scripts/rag.js export            write .nexus/rag-index.jsonl
  *   node scripts/rag.js import [file]     load a snapshot (default .nexus/...)
+ *   node scripts/rag.js kb "log4j"        ask all four corpora at once
+ *   node scripts/rag.js kb --primitive sqli
+ *   node scripts/rag.js kb --coverage
  */
 
 const rag = require('../lib/rag');
 
 const [command, ...rest] = process.argv.slice(2);
 const arg = rest.join(' ').trim();
+
+function kb() {
+  const kbIndex = require('../lib/kb-index');
+  if (rest[0] === '--coverage') {
+    console.log(JSON.stringify(kbIndex.coverage(), null, 2));
+    return 0;
+  }
+  if (rest[0] === '--primitive') {
+    const name = rest.slice(1).join(' ').trim();
+    const result = kbIndex.primitive(name);
+    console.log(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  }
+  if (!arg) {
+    console.error('usage: node scripts/rag.js kb "<question>" | kb --primitive <name> | kb --coverage');
+    return 2;
+  }
+  const result = kbIndex.ask(arg);
+  console.log(JSON.stringify(result, null, 2));
+  return result.ok ? 0 : 1;
+}
 
 function main() {
   switch (command) {
@@ -24,6 +48,8 @@ function main() {
       console.log(`  ${Object.entries(result.byKind).map(([kind, n]) => `${kind}=${n}`).join('  ')}`);
       return 0;
     }
+    case 'kb':
+      return kb();
     case 'query': {
       if (!arg) {
         console.error('usage: node scripts/rag.js query "your question"');
@@ -59,25 +85,13 @@ function main() {
     }
     case 'import': {
       const result = rag.importFrom(arg || undefined);
-      if (!result.ok) {
-        console.error(`${result.error}: ${result.path}`);
-        return 1;
-      }
       console.log(`imported ${result.chunks} chunk(s) from ${result.path}`);
       return 0;
     }
     default:
-      console.error('usage: node scripts/rag.js <index|query|commit|export|import>');
+      console.error('usage: node scripts/rag.js <index|query|commit|export|import|kb> [args]');
       return 2;
   }
 }
 
-let code = 1;
-try {
-  code = main();
-} catch (err) {
-  console.error(`error: ${err.message}`);
-} finally {
-  rag.close();
-}
-process.exit(code);
+process.exitCode = main();

@@ -45,3 +45,17 @@ tests/lab-files/
 # config/cve-feed.json is the derived, committed artifact; this cache is not.
 config/.cache/
 
+
+# --- generated CVE reference modules ---
+# One module per classifiable CVE is ~145k files / ~600 MB. Rebuild with:
+#   npm run cves:kev      (604 modules: the CISA KEV set the probes can test)
+#   npm run cves:all      (every CVE whose primitive has a probe)
+# The curated metadata index (lib/scripts/cve/index.json) IS committed.
+lib/scripts/cve/*.js
+
+# --- knowledge-base downloads ---
+# NVD yearly feeds (~237 MB), the ATT&CK STIX bundle (55 MB), the full per-CVE
+# JSONL index (282 MB). All rebuilt by `npm run kb`; config/kb/*.json is the
+# committed, trimmed artifact.
+config/.cache/nvd/
+config/.cache/cve-index.jsonl

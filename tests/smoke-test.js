@@ -610,6 +610,42 @@ function watchScan(timeoutMs = 45000) {
     const notFound = await req('/api/nope');
         assert('unknown API route returns JSON 404', notFound.status === 404 && notFound.body?.error === 'NOT_FOUND');
 
+        /* ---- knowledge base: the four corpora + the CVE classifier ---- */
+        const kb = await req('/api/kb');
+        assert('kb coverage reports all corpora', kb.status === 200
+          && kb.body?.cves?.available === true && kb.body?.attack?.available === true
+          && kb.body?.d3fend?.available === true && kb.body?.owasp?.available === true,
+        `cves=${kb.body?.cves?.records} attack=${kb.body?.attack?.counts?.techniques}`);
+
+        const kbAsk = await req('/api/kb/ask?q=log4j');
+        assert('kb ask searches the corpora', kbAsk.status === 200 && kbAsk.body?.cve?.count >= 1,
+          `${kbAsk.body?.cve?.count} KEV hit(s)`);
+
+        const kbAskEmpty = await req('/api/kb/ask');
+        assert('kb ask rejects an empty query as JSON 400', kbAskEmpty.status === 400
+          && kbAskEmpty.body?.error === 'EMPTY_QUERY');
+
+        const kbPrim = await req('/api/kb/primitive?name=sqli');
+        assert('kb primitive joins CVE + ATT&CK + D3FEND + OWASP', kbPrim.status === 200
+          && kbPrim.body?.attackTechniques?.length >= 1 && kbPrim.body?.owasp?.length >= 1,
+        `attack=${kbPrim.body?.attackTechniques?.length} d3fend=${kbPrim.body?.d3fendControls?.length}`);
+
+        const kbPrimUnknown = await req('/api/kb/primitive?name=not-a-real-primitive');
+        assert('kb primitive unknown name is a JSON 404', kbPrimUnknown.status === 404
+          && kbPrimUnknown.body?.error === 'UNKNOWN_PRIMITIVE');
+
+        const kbCve = await req('/api/kb/cve/CVE-2014-6271');
+        assert('kb cve classifies shellshock to the cmdi probe', kbCve.status === 200
+          && kbCve.body?.family === 'family-cmdi' && kbCve.body?.exploited === true);
+
+        const kbCveBad = await req('/api/kb/cve/not-a-cve');
+        assert('kb cve malformed id is a JSON 400', kbCveBad.status === 400
+          && kbCveBad.body?.error === 'BAD_CVE_ID');
+
+        const kbTpl = await req('/api/kb/cve/CVE-2014-6271/template');
+        assert('kb cve template source is served', kbTpl.status === 200
+          && String(kbTpl.body?.code || '').includes("family-scripts"));
+
         /* ---- writeups knowledge base + pre-filing gate ---- */
         const writeupCase = await req('/api/writeups?q=csrf');
         assert('writeups API lists cases', writeupCase.status === 200 && writeupCase.body?.count >= 1,
