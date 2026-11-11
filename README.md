@@ -249,10 +249,11 @@ consume more than 15% while real paths exist. The console logs the funnel:
 
 Put the scan behind an HTTP(S) or SOCKS5 proxy with `proxy` (UI: **Egress proxy
 / VPN exit**) or `NEXUS_PROXY`. All five tools receive `-proxy`; the Node probe
-uses an undici dispatcher for HTTP(S). Before the first target packet the server
-checks the exit IP through the proxy and refuses to start if the check fails, so
-a dead proxy cannot silently fall back to the host address. SOCKS5 covers the
-CLI tools; the Node probe is skipped rather than run direct.
+uses an undici dispatcher for HTTP(S) and `lib/socks5.js` (RFC 1928 CONNECT, with
+optional username/password) for SOCKS5, so the family probes use the same exit
+as the CLI tools instead of being skipped. Before the first target packet the server
+checks the exit IP through the proxy - for both schemes - and refuses to start if the check fails, so
+a dead proxy cannot silently fall back to the host address. `socks4://` is rejected: it is a different protocol, not a spelling of SOCKS5.
 
 ```bash
 NEXUS_PROXY=http://127.0.0.1:8080 npm start

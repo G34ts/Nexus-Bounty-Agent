@@ -2314,10 +2314,17 @@ function detectChallenge(rec) {
  */
 async function checkEgress(proxy) {
   if (!proxy) return { ok: true, ip: null };
-  if (/^socks/i.test(proxy)) return { ok: true, ip: null, skipped: 'socks' };
   if (process.env.NEXUS_PROXY_CHECK === '0') return { ok: true, ip: null, skipped: 'disabled' };
-  const { fetch, ProxyAgent } = require('undici');
-  const dispatcher = new ProxyAgent(proxy);
+  const socks = require('./lib/socks5');
+  const parsed = socks.parseProxy(proxy);
+  if (!parsed) return { ok: false, error: 'proxy must be http(s):// or socks5://host:port' };
+  const { fetch, ProxyAgent, Agent } = require('undici');
+  /* SOCKS5 used to be skipped here, so a broken exit was only discovered by
+     the stage that used it. The dialer makes the same check possible for both
+     schemes: one request to an IP echo service through the real exit. */
+  const dispatcher = parsed.isSocks
+    ? new Agent({ connect: socks.socksConnector(parsed, { timeoutMs: 8000 }) })
+    : new ProxyAgent(proxy);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
