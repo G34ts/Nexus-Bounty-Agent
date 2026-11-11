@@ -61,9 +61,12 @@ Recommended split (documented in the answer, not in code):
    `ctx`), `session-fixation` (needs a pre-auth session mint, which the engine
    has no primitive for yet), `dependency-confusion` (registry resolution, no
    HTTP target).
-2. **Scan-level roles.** `lib/probe-stage.js` still runs family probes with one
-   identity. The engine already accepts `options.roles`; the stage needs to pass
-   it through, and the scan options need a `roles` field.
+2. **~~Scan-level roles~~ - DONE and tested.** `probe-stage` passes
+   `options.roles`, the scan options validate `roles`, `runProbe` builds
+   `ctx.roles`/`ctx.roleHeaders`, and `probeCrossAccount` proves BOLA on
+   numeric-id URLs. `tests/scan-roles-test.js` (11 assertions) pins the
+   vulnerable / secure / catch-all handlers. Still API-only: the Advanced panel
+   has no roles field.
 3. Multi-round `burst()` for rate-limited targets.
 4. Probe note cell click-to-expand (`public/app.js: renderProbeScripts`).
 
