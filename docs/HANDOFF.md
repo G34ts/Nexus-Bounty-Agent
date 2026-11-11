@@ -66,3 +66,53 @@ HackerOne 9th report numbers used in the case refs are: IDOR $7.61M / 6,016
 valid reports / +29% report volume YoY; Improper Access Control $8.80M / 8,787 /
 +18%; XSS $8.38M / 13,197 / −14%. Do not cite a number that is not in that
 table.
+
+---
+
+# Session 3 — pulled the remote endpoint's 6 commits, fixed the library stage
+
+`origin/main` at pull time: `68f19b3` (39 suites / 732 assertions on the remote).
+After this pass: 39 suites / **753 assertions**, 0 failures, all local-verified.
+
+## What came in from the other endpoint
+
+Six commits: SOCKS5 dialer (`lib/socks5.js`), parameter seeding on parameterless
+endpoints, the Script Library scan stage (`lib/library-stage.js`), a 20k script
+budget ceiling, the BOLA-as-GraphQL-introspection severity fix, and the
+192.168.7.241/.242 lab allowlist. Fast-forwarded clean — no local divergence.
+
+## Four defects found by exercising the new stage (all fixed)
+
+The remote's own tests proved the stage wires up; none of them exercised it
+against a target that *reflects* its input, which is where scanning actually
+happens. Testing it there produced four real problems:
+
+1. **`ssrf-internal` reported SSRF on any page that echoed the parameter** — at
+   High. A 404 page does this. Now it re-requests a dead host in the same
+   parameter and rejects the marker if removing the echoed value removes it.
+2. **`crlf-injection` reported response splitting on a reflected page** — at Med,
+   same root cause: it accepted a body match. Now requires the header on the wire.
+3. **Every injection template was aimed at the first query string found**, which
+   on a real crawl is a pagination cursor. `chooseTarget()` now scores endpoints
+   against the family vocabulary with a strong/weak tier. Watch the SSRF case:
+   `next` is in the SSRF vocabulary but is a *redirect* parameter, and ranking it
+   strong sent the probe at a redirect handler while `?url=` went untested.
+4. **Auto-fill overwrote `nextjs-middleware-bypass`'s payload value**, so the
+   CVE check tested nothing.
+
+Plus one bug of my own making (`endpoint is not defined`) caught by the new test.
+
+## The lesson worth keeping
+
+The pattern behind 1 and 2 is the one that produces most false positives in this
+whole codebase: **the payload travels in the request, so a reflection looks like
+proof**. Any body-based match needs a control that distinguishes "the app
+processed this" from "the app printed this back". When adding a template, ask
+which of the two it is.
+
+## Next
+
+- `library-select-test.js` is in the chain; keep the vulnerable/reflecting sibling
+  pairs when adding templates.
+- Still open from the remote's TODO: a roles field in the Advanced panel (roles
+  are API-only today), and multi-round `burst()`.
