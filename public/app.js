@@ -3966,7 +3966,10 @@ const PAGES = {
       katanaMaxPages: num('katana-pages'),
       maxEndpoints: num('max-endpoints'),
       scriptBudget: num('script-budget'),
+      proxyMode: $('proxy-mode')?.value || 'off',
       proxy: $('proxy')?.value.trim() || undefined,
+      proxyWant: num('proxy-want'),
+      proxyRefresh: Boolean($('proxy-refresh')?.checked),
       timeoutMinutes: num('timeout'),
       skipStages,
       activeProbe: Boolean($('active-probe')?.checked),
@@ -4087,7 +4090,12 @@ const PAGES = {
         body: JSON.stringify({ targetId: target.id, options }),
       });
       beginScan(result.scanId, result.target);
-      input.value = '';
+      /* Deliberately NOT clearing the target field. The operator runs several
+         passes against the same host (recon, then the library, then the KEV
+         preset) and a field that empties itself after every start forces a
+         re-type each time - and a re-type is where a typo lands on a
+         different host. The field keeps the value; the form still validates
+         it on the next submit. */
       loadTargets();
     } catch (err) {
       toast(`${err.body?.error || 'error'}: ${err.message}`, true);
@@ -4163,10 +4171,11 @@ const PAGES = {
     grid.append(h('div', { class: 'program-block' },
       h('h4', { text: 'Scope' }),
       kvGrid([
-        ['Primary asset', s.primaryAsset || '—'],
-        ['Test site', profile.assets?.testSite || ''],
-        ['Assets found', (profile.assets?.assets || []).map((row) => row.host).join(', ')],
-      ])));
+              ['Primary asset', s.primaryAsset || '—'],
+              ['Test site', profile.assets?.testSite || ''],
+              ['Assets found', (profile.assets?.assets || []).map((row) => row.host).join(', ')],
+              ['Recognised as reference', (profile.assets?.references || []).join(', ')],
+            ])));
     grid.append(h('div', { class: 'program-block' },
       h('h4', { text: 'Prohibitions → limits' }),
       (profile.prohibitions || []).length
@@ -4599,8 +4608,214 @@ const PAGES = {
     if ($('cve-years').value === 'custom') $('cve-years-custom')?.focus();
   });
 
+  /* ---------------------------------------------------- multi-select pickers */
+  /*
+   * One picker serves both filters. It exists because the old controls were a
+   * single <select> for family and a text box for years: a policy that names
+   * three classes forced three separate scans, and `2021,2023` was the only
+   * multi-year form that worked. The picker writes a comma list into the hidden
+   * input / select the rest of the code already reads, so nothing downstream
+   * changed.
+   */
+  const picker = { kind: null };
+
+  function pickOptionList(kind) {
+    if (kind === 'family') return cveFamilyList();
+    /* cveYearOptions() is the existing accessor: it reads facets.options, which
+       is an array of year strings. Reading facets.options.years (an object) is
+       what returned zero options on the first pass. */
+    return (cveYearOptions() || []).map(String);
+  }
+
+  async function pickerOpen(kind) {
+    picker.kind = kind;
+    /* The picker is often the first thing opened after a page load, before the
+       CVE card has fetched its facets. Load them here so the list is never
+       empty for a reason the operator cannot see. */
+    if (!state.cve.facets) {
+      try {
+        state.cve.facets = await api('/api/cve/library/facets');
+      } catch (_) { /* the empty-state message below explains it */ }
+    }
+    const list = pickOptionList(kind);
+    const grid = $('pick-grid');
+    const current = new Set(
+      String(kind === 'family' ? ($('cve-family')?.value || '') : ($('cve-years')?.value || 'custom') && '')
+        .split(',').map((part) => part.trim()).filter(Boolean),
+    );
+    if (kind === 'years') {
+      const spec = $('cve-years')?.value === 'custom' ? $('cve-years-custom')?.value || '' : $('cve-years')?.value || '';
+      for (const part of spec.split(',').map((p) => p.trim()).filter((p) => /^\d{4}$/.test(p))) current.add(part);
+    }
+    if (!list.length) {
+      grid.replaceChildren(h('p', { class: 'hint', text: 'No options loaded yet — the CVE catalog is still building.' }));
+    } else {
+      grid.replaceChildren(...list.map((value) => {
+        const input = h('input', { type: 'checkbox', value });
+        input.checked = current.has(value);
+        return h('label', { class: 'pick-item' }, input, h('span', { text: value }));
+      }));
+    }
+    $('pick-title').textContent = kind === 'family' ? 'CVE families' : 'CVE years';
+    $('pick-hint').textContent = kind === 'family'
+      ? 'Pick one or more families. Each selected family contributes at most Max CVE probes; the scan never runs one probe per CVE.'
+      : 'Pick the years to include. Selecting none is the same as "all years"; the union is sent as a comma list, a range is sent as from-to.';
+    $('pick-modal').hidden = false;
+    document.body.classList.add('modal-open');
+    pickerCount();
+  }
+
+  function pickerCount() {
+    const checked = [...document.querySelectorAll('#pick-grid input:checked')].length;
+    $('pick-count').textContent = `${checked} selected`;
+  }
+
+  function pickerClose() {
+    $('pick-modal').hidden = true;
+    document.body.classList.remove('modal-open');
+    picker.kind = null;
+  }
+
+  function pickerApply() {
+    const values = [...document.querySelectorAll('#pick-grid input:checked')].map((input) => input.value);
+    if (picker.kind === 'family') {
+      if ($('cve-family')) $('cve-family').value = values.join(',');
+      const label = values.length === 0 ? 'Any family' : values.length <= 2 ? values.join(', ') : `${values.length} families`;
+      if ($('btn-cve-family-pick')) $('btn-cve-family-pick').textContent = label;
+    } else {
+      /* Years: an empty selection means "off"; a contiguous run becomes
+         `from-to` because the API's range path is cheaper to reason about, and
+         anything gappy stays a comma list. */
+      if ($('cve-years')) {
+        if (!values.length) {
+          $('cve-years').value = '';
+        } else {
+          $('cve-years').value = 'custom';
+          if ($('cve-years-custom')) $('cve-years-custom').value = compactYearSpec(values);
+        }
+      }
+      const label = values.length === 0 ? 'All years' : values.length <= 2 ? values.join(', ') : `${values.length} years`;
+      if ($('btn-cve-years-pick')) $('btn-cve-years-pick').textContent = label;
+    }
+    pickerClose();
+  }
+
+  function compactYearSpec(values) {
+    const years = [...new Set(values.map(Number))].sort((a, b) => a - b);
+    if (!years.length) return '';
+    const contiguous = years.every((year, i) => i === 0 || year === years[i - 1] + 1);
+    if (contiguous && years.length > 2) return `${years[0]}-${years[years.length - 1]}`;
+    return years.join(',');
+  }
+
+  if ($('btn-cve-family-pick')) $('btn-cve-family-pick').addEventListener('click', () => pickerOpen('family'));
+  if ($('btn-cve-years-pick')) $('btn-cve-years-pick').addEventListener('click', () => pickerOpen('years'));
+  if ($('btn-cve-family-clear')) {
+    $('btn-cve-family-clear').addEventListener('click', () => {
+      if ($('cve-family')) $('cve-family').value = '';
+      if ($('btn-cve-family-pick')) $('btn-cve-family-pick').textContent = 'Any family';
+    });
+  }
+  if ($('btn-cve-years-clear')) {
+    $('btn-cve-years-clear').addEventListener('click', () => {
+      if ($('cve-years')) $('cve-years').value = '';
+      if ($('cve-years-custom')) $('cve-years-custom').value = '';
+      if ($('btn-cve-years-pick')) $('btn-cve-years-pick').textContent = 'All years';
+    });
+  }
+  if ($('pick-modal')) {
+    $('pick-modal').addEventListener('click', (event) => {
+      if (event.target.dataset.close || event.target.id === 'pick-close') pickerClose();
+      if (event.target.tagName === 'INPUT') pickerCount();
+    });
+    $('pick-modal').addEventListener('change', pickerCount);
+    $('pick-all').addEventListener('click', () => {
+      for (const input of document.querySelectorAll('#pick-grid input')) input.checked = true;
+      pickerCount();
+    });
+    $('pick-none').addEventListener('click', () => {
+      for (const input of document.querySelectorAll('#pick-grid input')) input.checked = false;
+      pickerCount();
+    });
+    $('pick-apply').addEventListener('click', pickerApply);
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && $('pick-modal') && !$('pick-modal').hidden) pickerClose();
+  });
+
   /* program conditions modal */
   if ($('btn-program')) $('btn-program').addEventListener('click', () => programModalOpen(true));
+
+  /* ---------------------------------------------------- egress / proxy pool */
+  function renderProxyStatus(kind, text) {
+    const host = $('proxy-status');
+    if (!host) return;
+    host.className = `egress-live${kind ? ` ${kind}` : ''}`;
+    host.textContent = text;
+  }
+
+  function syncProxyMode() {
+    const mode = $('proxy-mode')?.value || 'off';
+    const input = $('proxy');
+    if (input) {
+      input.disabled = mode === 'auto';
+      input.placeholder = mode === 'auto'
+        ? 'auto — a proven public exit is chosen at scan start'
+        : 'http://127.0.0.1:8080 or socks5://127.0.0.1:9050';
+      if (mode === 'auto') input.value = '';
+    }
+    if (mode === 'off') renderProxyStatus('', 'Direct: the target sees this host\'s address.');
+    else if (mode === 'auto') renderProxyStatus('', 'Auto: a public pool is scraped and verified at scan start.');
+    else renderProxyStatus('warn', 'Manual: press Test to prove this exit before scanning.');
+  }
+
+  if ($('proxy-mode')) {
+    $('proxy-mode').addEventListener('change', syncProxyMode);
+    syncProxyMode();
+  }
+
+  if ($('btn-proxy-pool')) {
+    $('btn-proxy-pool').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      const original = button.textContent;
+      button.textContent = 'Testing…';
+      renderProxyStatus('', 'scraping public lists and proving candidates — this takes 5-15 s…');
+      try {
+        const result = await api('/api/proxy/pool', {
+          method: 'POST',
+          body: JSON.stringify({ refresh: true, want: Number($('proxy-want')?.value) || 6 }),
+        });
+        if (!result.ok) {
+          renderProxyStatus('err', `no usable exit: ${result.error || 'pool empty'} · ${result.fetched?.candidates || 0} candidate(s) scraped, none passed`);
+          toast('No usable proxy found. The scan will refuse to run in auto mode rather than go direct.', true);
+          return;
+        }
+        const fastest = result.live?.[0];
+        renderProxyStatus('ok', `${result.verified.proven} proven exit(s) from ${result.fetched.candidates} candidate(s) · fastest ${fastest?.proxy} (${fastest?.ms} ms, egress ${fastest?.ip})`);
+        if ($('proxy-mode')?.value === 'manual' && fastest) $('proxy').value = fastest.proxy;
+        toast(`${result.verified.proven} proxy exit(s) proven.`);
+        loadProxyPool();
+      } catch (err) {
+        renderProxyStatus('err', `${err.body?.error || 'error'}: ${err.message}`);
+        toast(`${err.body?.error || 'error'}: ${err.message}`, true);
+      } finally {
+        button.disabled = false;
+        button.textContent = original;
+      }
+    });
+  }
+
+  async function loadProxyPool() {
+    try {
+      const pool = await api('/api/proxy/pool');
+      if (!pool) return;
+      if (pool.live > 0 && ($('proxy-mode')?.value || 'off') === 'off') {
+        renderProxyStatus('', `Direct. ${pool.live} proven exit(s) cached (${pool.fresh ? 'fresh' : 'stale'}) — switch to Auto to use them.`);
+      }
+    } catch (_) { /* the status line is not worth a failure */ }
+  }
+  loadProxyPool();
   if ($('program-modal')) {
     $('program-modal').addEventListener('click', (event) => {
       if (event.target.dataset.close || event.target.id === 'pm-close' || event.target.id === 'pm-done') programModalOpen(false);

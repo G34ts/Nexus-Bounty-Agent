@@ -217,10 +217,32 @@
                   </div>
 
                   <div class="field field--tight">
-                    <label for="proxy">Egress proxy / VPN exit (optional)</label>
+                    <label for="proxy">Egress</label>
+                    <div class="egress-row">
+                      <select class="input" id="proxy-mode">
+                        <option value="off">Direct (no proxy)</option>
+                        <option value="auto">Auto — scrape + verify pool</option>
+                        <option value="manual">Manual — one proxy</option>
+                      </select>
+                      <button class="btn ghost sm" id="btn-proxy-pool" type="button" title="Scrape and verify a proxy pool now">Test pool</button>
+                    </div>
                     <input class="input" id="proxy" type="text" autocomplete="off" spellcheck="false"
                            placeholder="http://127.0.0.1:8080 or socks5://127.0.0.1:9050" />
-                    <p class="hint">Passed to all five tools. HTTP(S) also covers the Node probe and is verified with an egress-IP check before the scan starts. SOCKS5 covers the CLI tools; the Node probe is skipped rather than run direct, so the host IP never reaches the target.</p>
+                    <div class="egress-live" id="proxy-status">Direct: the target sees this host's address.</div>
+                    <details class="egress-adv">
+                      <summary>Advanced</summary>
+                      <div class="grid-2">
+                        <div class="field field--tight">
+                          <label for="proxy-want">Exits to prove</label>
+                          <input class="input" id="proxy-want" type="number" min="1" max="25" step="1" value="6" />
+                        </div>
+                        <label class="checkline checkline--compact" for="proxy-refresh">
+                          <input type="checkbox" id="proxy-refresh" />
+                          <span>Force re-scrape</span>
+                        </label>
+                      </div>
+                      <p class="hint">Auto mode scrapes six public lists, fetches a control URL through each candidate and keeps only those that answer with a real egress IP, fastest first. An empty pool fails the scan rather than continuing direct. A public proxy sees every request and response through it: fine for recon, not for authenticated traffic.</p>
+                    </details>
                   </div>
 
                   <div class="grid-2">
@@ -330,7 +352,11 @@
                     </label>
                     <div class="grid-2">
                       <div class="field field--tight">
-                        <label for="cve-years">CVE year (optional)</label>
+                        <label for="cve-years-pick">CVE year</label>
+                        <div class="multi-row">
+                          <button class="btn ghost sm" id="btn-cve-years-pick" type="button">All years</button>
+                          <button class="btn ghost sm" id="btn-cve-years-clear" type="button" title="Clear the year filter">Clear</button>
+                        </div>
                         <select class="input" id="cve-years">
                           <option value="">off</option>
                           <option value="all">all years</option>
@@ -344,10 +370,12 @@
                     </div>
                     <div class="grid-2">
                       <div class="field field--tight">
-                        <label for="cve-family">CVE family</label>
-                        <select class="input" id="cve-family">
-                          <option value="">any family</option>
-                        </select>
+                        <label for="cve-family-pick">CVE family</label>
+                        <div class="multi-row">
+                          <button class="btn ghost sm" id="btn-cve-family-pick" type="button">Any family</button>
+                          <button class="btn ghost sm" id="btn-cve-family-clear" type="button" title="Clear the family filter">Clear</button>
+                        </div>
+                        <input type="hidden" id="cve-family" value="" />
                       </div>
                       <div class="field field--tight">
                         <label for="cve-max-families">Max CVE probes</label>
@@ -1313,6 +1341,30 @@ username=§admin§&password=password</textarea>
       </footer>
     </div>
   </div>
+  <div class="modal" id="pick-modal" hidden>
+    <div class="modal-back" data-close="1"></div>
+    <div class="modal-panel pick-panel" role="dialog" aria-modal="true" aria-labelledby="pick-title">
+      <header class="modal-head">
+        <div>
+          <p class="eyebrow">Filter</p>
+          <h2 id="pick-title">Select</h2>
+        </div>
+        <button class="icon-btn" id="pick-close" type="button" aria-label="Close">&times;</button>
+      </header>
+      <div class="modal-body">
+        <p class="hint" id="pick-hint"></p>
+        <div class="pick-grid" id="pick-grid"></div>
+      </div>
+      <footer class="modal-foot">
+        <p class="hint" id="pick-count">0 selected</p>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" id="pick-none" type="button">Select none</button>
+        <button class="btn ghost sm" id="pick-all" type="button">Select all</button>
+        <button class="btn primary sm" id="pick-apply" type="button">Apply</button>
+      </footer>
+    </div>
+  </div>
+
   <div class="modal" id="program-modal" hidden>
     <div class="modal-back" data-close="1"></div>
     <div class="modal-panel program-panel" role="dialog" aria-modal="true" aria-labelledby="pm-title">

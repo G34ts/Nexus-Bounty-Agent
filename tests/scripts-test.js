@@ -86,6 +86,16 @@ const CASES = [
     ['secret-in-js', '/deep/', { path: '/deep/' }],
     ['email-html-injection', '/api/email/name', {}],
     ['csrf-token-absent', '/api/csrf/profile', {}],
+    /* third-generation hardening set: each has a lab fixture that is genuinely
+       exposed AND a control the template must respect */
+    ['http-verbs-allowed', '/methods', { path: '/methods' }],
+    ['sensitive-path-probe', '/', { path: '/' }],
+    ['exposed-env-file', '/', { path: '/' }],
+    /* /api/csrf/profile sets `lab_session=alice; Path=/; HttpOnly` — Secure and
+       SameSite absent, which is exactly the finding. Pointing it at `/` tested
+       a route that sets no cookie at all, so the template was right and the
+       case was wrong. */
+    ['cookie-attribute-audit', '/api/csrf/profile', { path: '/api/csrf/profile' }],
   ];
 
 function startLab() {

@@ -2724,6 +2724,41 @@ body.modal-open { overflow: hidden; }
   color: #fff;
 }
 .modal-head .icon-btn { margin-left: auto; }
+/* The close button is a 34px chip in the header, which is correct for the
+   report modal but reads as a bloated square next to an 19px title with a tiny
+   glyph. A dedicated rule for the head keeps the hit target at 34px (the
+   accessibility floor) while shrinking the visual weight: no fill, hairline
+   border, and a larger glyph so the × fills its box instead of floating in it. */
+.modal-head .icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: transparent;
+  border-color: rgba(140, 168, 255, 0.18);
+  color: var(--ink-3);
+  font-size: 20px;
+  line-height: 1;
+}
+.modal-head .icon-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.26);
+  color: var(--ink);
+}
+/* The footer was markup with no stylesheet rule at all: it rendered as a bare
+   block inside a flex column, so the hint and the Close button sat flush on the
+   panel edge and were clipped by `overflow: hidden`. */
+.modal-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  padding: 12px 22px 14px;
+  border-top: 1px solid rgba(140, 168, 255, 0.14);
+  background: rgba(4, 7, 16, 0.35);
+}
+.modal-foot .hint { margin: 0; min-width: 0; }
+.modal-foot .spacer { flex: 1; }
+.modal-foot .btn { flex: none; }
 .modal-body {
   padding: 18px 22px 24px;
   overflow-y: auto;
@@ -3551,9 +3586,13 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 .program-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .program-block { border: 1px solid var(--line-2); border-radius: var(--r-sm); padding: 10px 12px; background: rgba(5, 8, 15, 0.3); }
 .program-block h4 { margin: 0 0 6px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); }
-.program-kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; font-family: var(--mono); font-size: 11px; }
-.program-kv span { color: var(--ink-3); }
-.program-kv b { color: var(--ink); font-weight: 600; }
+.program-kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; font-family: var(--mono); font-size: 11px; align-items: baseline; }
+.program-kv span { color: var(--ink-3); min-width: 0; overflow-wrap: anywhere; }
+/* The value column is `auto`, so a long unbroken run (18 file extensions on one
+   line, a 90-character CPE) sized the column to its content and pushed it out
+   of the block — which is what rendered the upload surface as overlapping,
+   half-legible fragments. Cap the column and let the value wrap instead. */
+.program-kv b { color: var(--ink); font-weight: 600; min-width: 0; max-width: 32ch; text-align: right; overflow-wrap: anywhere; }
 .program-list { margin: 0; padding-left: 16px; color: var(--ink-2); font-size: 12px; }
 .program-list li { margin-bottom: 4px; }
 .program-warn { border-left: 3px solid var(--warn); background: rgba(255, 196, 107, 0.07); padding: 8px 10px; margin: 8px 0; font-size: 12px; color: var(--ink-2); }
@@ -3590,3 +3629,61 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
   .cve-band .card-head .spacer { display: none; }
   .cve-band .card-head #btn-cve-build { margin-left: 0; }
 }
+
+/* ------------------------------------------------------------ egress / proxy */
+.egress-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+.egress-live {
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+.egress-live.ok { color: var(--ok); }
+.egress-live.warn { color: var(--warn); }
+.egress-live.err { color: var(--danger); }
+.egress-adv { margin-top: 8px; }
+.egress-adv > summary {
+  cursor: pointer;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  user-select: none;
+}
+.egress-adv > summary:hover { color: var(--ink); }
+.egress-adv[open] > summary { margin-bottom: 8px; }
+.egress-adv .grid-2 { margin-bottom: 6px; }
+
+/* ------------------------------------------------------- multi-select picker */
+.multi-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.multi-row .btn { width: 100%; justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.multi-row .btn:last-child { width: auto; justify-content: center; }
+.pick-panel { width: min(92vw, 720px); max-width: 720px; }
+.pick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 6px;
+  max-height: min(50vh, 420px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.pick-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  background: rgba(5, 8, 15, 0.3);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+}
+.pick-item:hover { border-color: rgba(140, 168, 255, 0.32); color: var(--ink); }
+.pick-item:has(input:checked) { border-color: var(--accent); background: rgba(255, 138, 61, 0.08); color: var(--ink); }
+.pick-item input { accent-color: var(--accent); margin: 0; flex: none; }
+.pick-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-item i { margin-left: auto; font-style: normal; color: var(--ink-3); font-size: 10px; }

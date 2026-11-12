@@ -110,7 +110,75 @@ test('profile round-trips through config/programs', () => {
   if (policy.load(named.profile.slug).ok) throw new Error('removed profile still loads');
 });
 
-try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) { /* temp dir */ }
+test('platform hosts never appear as scoped assets', () => {
+  /* hackerone.com rendered in the SCOPE box as if it were a target. A report
+     platform, an app store and a download page are references, never assets:
+     the matcher must drop them from `assets` and keep them visible in
+     `references`, and the primary asset must not be one of them. */
+  const text = `Scope
+firewallgateway.com is in scope.
+Report all findings via https://hackerone.com/example/reports
+iOS app: apps.apple.com/us/app/secure-gateway/id123
+Android: play.google.com/store/apps/details?id=com.securegateway
+`;
+  const parsed = policy.parse(text);
+  if (!parsed.ok) throw new Error('parse failed');
+  const found = (parsed.profile.assets.assets || []).map((row) => row.host);
+  const refs = parsed.profile.assets.references || [];
+  const checks = [
+    [found.includes('firewallgateway.com'), 'the scoped host is an asset'],
+    [!found.includes('hackerone.com'), 'hackerone.com is not an asset'],
+    [!found.includes('apps.apple.com'), 'apps.apple.com is not an asset'],
+    [!found.includes('play.google.com'), 'play.google.com is not an asset'],
+    [refs.includes('hackerone.com'), 'hackerone.com is reported as a reference'],
+    [refs.includes('apps.apple.com'), 'apps.apple.com is reported as a reference'],
+    [parsed.profile.assets.primaryAsset === 'firewallgateway.com',
+      `primary asset is the scoped host (got ${parsed.profile.assets.primaryAsset})`],
+    [found.every((host) => !/hackerone|apple\.com|google\.com/.test(host)),
+      'no reference host leaks into the asset list'],
+  ];
+  const bad = checks.filter((c) => !c[0]);
+  if (bad.length) throw new Error(bad.map((c) => c[1]).join('; '));
+});
 
+test('the policy decides which classes are worth testing', () => {
+  /* includeTags is the intake telling the scan what to look for. Before this,
+     every program got the same 25 default templates and a report full of
+     hardening findings the program does not pay for. */
+  const text = fs.readFileSync(path.join(__dirname, 'fixtures', 'alsco-policy.txt'), 'utf8');
+  const parsed = policy.parse(text);
+  if (!parsed.ok) throw new Error('parse failed');
+  const tags = String(parsed.profile.config?.scanOptions?.includeTags || '').split(',').filter(Boolean);
+  const checks = [
+    [tags.includes('upload'), 'an upload surface proposes the upload class'],
+    [tags.includes('deserialization'), 'upload implies deserialization'],
+    [tags.includes('xss'), 'upload implies stored XSS'],
+    [tags.includes('access-control'), 'a named asset list proposes access control'],
+    [tags.includes('auth-manual'), 'a brute-force ban proposes a capped manual auth check'],
+    /* ALSCO excludes version_disclosure, and CLASS_TAGS maps that class to
+       `recon`, so recon being absent here is the exclusion rule working - not
+       a missing derivation. The positive case is asserted separately below. */
+    [!tags.includes('recon'), 'recon is dropped because the policy excludes version disclosure'],
+    [!tags.includes('cors'), 'an excluded class is not proposed'],
+    [!tags.includes('redirect'), 'excluded redirect is not proposed'],
+    [parsed.profile.config?.scanOptions?.excludeTags === 'intrusive,dos', 'intrusive and dos stay excluded'],
+  ];
+  const bad = checks.filter((c) => !c[0]);
+  if (bad.length) throw new Error(bad.map((c) => c[1]).join('; '));
+
+  /* Same shape but no version-disclosure exclusion: recon must come back, so
+     its absence above is the exclusion rule and not a missing derivation. */
+  const open = policy.parse([
+    'Scope',
+    'firewallgateway.com is in scope, including all subdomains of firewallgateway.com.',
+    'The API at api.firewallgateway.com is in scope for authentication and authorisation testing.',
+    'Report all findings with steps to reproduce, a proof of concept and the impact of the issue.',
+  ].join(String.fromCharCode(10)));
+  if (!open.ok) throw new Error('open policy failed to parse');
+  const openTags = String(open.profile.config?.scanOptions?.includeTags || '').split(',').filter(Boolean);
+  if (!openTags.includes('recon')) throw new Error('a policy without the exclusion should propose recon');
+});
+
+try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) { /* temp dir */ }
 console.log(`\n${passed} assertion(s) passed${failed ? `, ${failed} failed` : ''}\n`);
 process.exit(failed ? 1 : 0);

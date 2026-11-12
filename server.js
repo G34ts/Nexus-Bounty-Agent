@@ -45,6 +45,7 @@ const writeupExport = require('./lib/writeup-export');
 const cveFeed = require('./lib/cve');
 const kbIndex = require('./lib/kb-index');
 const cveRef = require('./lib/cve-reference');
+const proxyPool = require('./lib/proxy-pool');
 const cveCatalog = require('./lib/cve-catalog');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
@@ -1947,7 +1948,13 @@ const DEFAULT_SCAN_OPTIONS = {
         cveFamily: '',
         cveKevOnly: false,
         cveMaxFamilies: 6,
-        proxy: process.env.NEXUS_PROXY || '',
+    /* Egress: 'off' direct, 'manual' one operator-supplied proxy, 'auto'
+       scraped + verified public pool with rotation. Auto is opt-in per scan;
+       the default stays direct so nothing changes for a scan that never asked. */
+    proxyMode: process.env.NEXUS_PROXY ? 'manual' : 'off',
+    proxyWant: 6,
+    proxyRefresh: false,
+    proxy: process.env.NEXUS_PROXY || '',
   };
 
 /** One validation point for the egress proxy, shared by API and CLI. */
@@ -2108,6 +2115,17 @@ function normaliseScanOptions(raw) {
   if (proxy === null) errors.push('proxy: http(s):// or socks5://host:port');
   else options.proxy = proxy;
 
+  /* Egress mode. 'auto' is the scrape-and-verify pool; it is never silently
+     downgraded to direct, because a scan that leaves from the operator's own
+     address after the proxy pool empties is the failure the proxy exists to
+     prevent. */
+  const proxyMode = String(body.proxyMode ?? DEFAULT_SCAN_OPTIONS.proxyMode).toLowerCase();
+  if (!['off', 'manual', 'auto'].includes(proxyMode)) errors.push('proxyMode: off, manual or auto');
+  else options.proxyMode = proxyMode;
+  if (proxyMode === 'manual' && !options.proxy) errors.push('proxyMode=manual needs proxy');
+  options.proxyWant = bounded(body.proxyWant, DEFAULT_SCAN_OPTIONS.proxyWant, 1, 25) ?? DEFAULT_SCAN_OPTIONS.proxyWant;
+  options.proxyRefresh = body.proxyRefresh === true;
+
   const allowedStages = ['subfinder', 'dnsx', 'katana', 'nuclei'];
   for (const value of Array.isArray(body.skipStages) ? body.skipStages : []) {
     const stage = String(value || '').toLowerCase();
@@ -2160,9 +2178,14 @@ function normaliseScanOptions(raw) {
     else options.cveYears = String(body.cveYears).trim().slice(0, 40);
   }
   if (body.cveFamily !== undefined) {
-    const family = String(body.cveFamily || '').trim().toLowerCase();
-    if (family && !/^[a-z0-9_]{2,24}$/.test(family)) errors.push('cveFamily: lowercase family id (open_redirect)');
-    else options.cveFamily = family;
+    /* A family filter may name several families: the intake UI shows a
+       checkbox list, and a policy that names three classes should select three
+       probes, not silently pick one. Accept an array or a comma list. */
+    const raw = Array.isArray(body.cveFamily) ? body.cveFamily.join(',') : String(body.cveFamily || '');
+    const parts = raw.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean);
+    const bad = parts.find((part) => !/^[a-z0-9_]{2,24}$/.test(part));
+    if (bad) errors.push(`cveFamily: "${bad}" is not a family id (open_redirect)`);
+    else options.cveFamily = [...new Set(parts)].join(',').slice(0, 240);
   }
   options.cveKevOnly = body.cveKevOnly === true;
   const cveMaxFamilies = bounded(body.cveMaxFamilies, DEFAULT_SCAN_OPTIONS.cveMaxFamilies, 1, 19);
@@ -2482,6 +2505,33 @@ async function runPipeline(scan, target) {
     if (/^socks/i.test(options.proxy) && tool === 'subfinder') return [];
     return ['-proxy', options.proxy];
   };
+
+  if (options.proxyMode === 'auto') {
+    /* Scrape + verify a public pool, then use its first proven exit as
+       options.proxy. Everything downstream (proxyArgsFor, the probe stage, the
+       library stage) already speaks one proxy string, so the pool resolves to
+       one here and rotation happens per stage. An empty pool is a hard stop:
+       continuing directly would leak the operator's address, which is the one
+       thing the proxy was selected to prevent. */
+    const egressPool = await proxyPool.resolveEgress({
+      proxyMode: 'auto',
+      proxyWant: options.proxyWant,
+      proxyRefresh: options.proxyRefresh,
+    });
+    if (!egressPool.ok) {
+      const message = `egress pool unavailable: ${egressPool.error} - ${egressPool.detail}`;
+      broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'nexus', data: `[nexus] ${message}` });
+      try { store.addEvents(scan.id, 'nexus', [{ stream: 'stderr', line: `[nexus] ${message}` }]); } catch (_) {}
+      throw new Error(message);
+    }
+    const chosen = egressPool.pool.next();
+    options.proxy = chosen.proxy;
+    options.egressPool = egressPool;
+    const line = `[nexus] egress pool · ${egressPool.size} proven exit(s) · using ${proxyLabel(chosen.proxy)}`
+      + `${egressPool.note ? ` · ${egressPool.note}` : ''}`;
+    broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'nexus', raw: false, data: line, ts: new Date().toISOString() });
+    try { store.addEvents(scan.id, 'nexus', [{ stream: 'operator', line }]); } catch (_) {}
+  }
 
   if (options.proxy) {
     const egress = await checkEgress(options.proxy);
@@ -5847,6 +5897,53 @@ app.get('/api/kb/cve/:id', (req, res) => {
 });
 
 /* The generated module body, so the console can show/copy it without a rebuild. */
+/* ------------------------------- proxy pool ------------------------------- *
+ * The UI toggle calls /api/proxy/pool to scrape + verify on demand. Nothing
+ * here is on the scan path: a scan with proxyMode=auto does its own resolve,
+ * this is so the operator can see the pool and pick a manual exit.
+ * ------------------------------------------------------------------------- */
+
+app.get('/api/proxy/pool', (req, res) => {
+  res.json({ ok: true, ...proxyPool.summary() });
+});
+
+app.post('/api/proxy/pool', async (req, res) => {
+  const body = req.body || {};
+  try {
+    const fetched = await proxyPool.fetchAll({ force: body.refresh === true });
+    const verified = await proxyPool.verify({
+      want: Math.min(Number(body.want) || 6, 25),
+      timeoutMs: Math.min(Number(body.timeoutMs) || 6000, 20000),
+    });
+    res.json({
+      ok: verified.ok,
+      fetched,
+      verified: { checked: verified.checked, proven: verified.proven },
+      live: (verified.live || []).map((row) => ({ proxy: row.proxy, ip: row.ip, ms: row.ms })),
+      error: verified.ok ? undefined : (verified.error || 'POOL_EMPTY'),
+      warning: 'a public proxy sees every request and response that passes through it',
+    });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: 'POOL_FAILED', detail: String(err.message || err).slice(0, 300) });
+  }
+});
+
+/* Prove one operator-supplied proxy without starting a scan. */
+app.post('/api/proxy/check', async (req, res) => {
+  const proxy = normaliseProxy((req.body || {}).proxy);
+  if (proxy === null) return res.status(400).json({ ok: false, error: 'BAD_PROXY', detail: 'http(s):// or socks5://host:port' });
+  if (!proxy) return res.status(400).json({ ok: false, error: 'NO_PROXY' });
+  const result = await proxyPool.check(proxy);
+  res.status(result.ok ? 200 : 502).json({
+    ok: result.ok, ip: result.ip || '', ms: result.ms, error: result.error || undefined, proxy: proxyLabel(proxy),
+  });
+});
+
+app.delete('/api/proxy/pool', (req, res) => {
+  proxyPool.reset();
+  res.json({ ok: true, ...proxyPool.summary() });
+});
+
 app.get('/api/kb/cve/:id/template', (req, res) => {
   const result = cveRef.templateFor(req.params.id);
   if (!result.ok) {
