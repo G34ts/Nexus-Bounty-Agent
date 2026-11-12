@@ -19,6 +19,7 @@ const fs = require('node:fs');
    all agree on what "the same finding" means. Required here (not injected)
    because addFinding cannot insert a row without a fingerprint. */
 const lifecycle = require('../lib/lifecycle');
+const threatMap = require('../lib/threat-map');
 
 const DB_PATH = process.env.NEXUS_DB_PATH
   ? path.resolve(process.env.NEXUS_DB_PATH)
@@ -498,6 +499,20 @@ const q = {
  * ------------------------------------------------------------------ */
 let sanitizer = (text) => text;
 
+/* Every finding that leaves the store carries its ATT&CK / D3FEND / OWASP
+   mapping, so the JSON API, the HTML report and the console cannot disagree
+   about what a class is. A class with no edge keeps `mapped: false` rather
+   than gaining a plausible-looking technique. */
+function withThreat(row) {
+  if (!row) return row;
+  try {
+    const threat = threatMap.forFinding(row);
+    return threat && threat.ok ? { ...row, threat } : row;
+  } catch (_) {
+    /* A missing corpus must not take the findings list down with it. */
+    return row;
+  }
+}
 const api = {
   driver,
   driverNote,
@@ -682,15 +697,15 @@ const api = {
   },
 
   getFinding(id) {
-    return q.getFinding.get(Number(id));
+    return withThreat(q.getFinding.get(Number(id)));
   },
 
   findingsForTarget(targetId) {
-    return q.findingsByTarget.all(Number(targetId));
+    return q.findingsByTarget.all(Number(targetId)).map(withThreat);
   },
 
   listFindings(limit = 200) {
-    return q.listFindings.all(Number(limit));
+    return q.listFindings.all(Number(limit)).map(withThreat);
   },
 
   setVerified(id, value) {

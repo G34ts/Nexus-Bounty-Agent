@@ -475,7 +475,12 @@ def build_d3fend(_args) -> None:
 
 # ------------------------------------------------------------------------ owasp
 
-OWASP_LINE = re.compile(r"^\s*\d+\.\s*\[(A\d{2}:\d{4})\s*-\s*([^\]]+)\]")
+# The 2025 index writes `A01:2025 - Broken Access Control`, the 2021 index
+# writes `A01 Broken Access Control`. The first pattern only matched 2025, so
+# the 2021 edition was fetched, parsed to zero items and silently dropped -
+# the corpus claimed "2025 and 2021" while holding one edition. The year is
+# optional here and defaults to the edition being parsed.
+OWASP_LINE = re.compile(r"^\s*\d+\.\s*\[(A\d{2})(?::(\d{4}))?\s*[-\u2013]?\s*([^\]]+)\]")
 
 
 def build_owasp(_args) -> None:
@@ -492,7 +497,10 @@ def build_owasp(_args) -> None:
         for line in text.splitlines():
             match = OWASP_LINE.match(line)
             if match:
-                items.append({"id": match.group(1), "title": match.group(2).strip()})
+                code = match.group(1)
+                year = match.group(2) or edition
+                title = match.group(3).strip()
+                items.append({"id": f"{code}:{year}", "title": title})
         if items:
             releases[edition] = items
             print(f"  {edition}: {len(items)} categories")

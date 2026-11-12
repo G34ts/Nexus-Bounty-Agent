@@ -97,6 +97,21 @@ test('owasp ids in the link table resolve to a category', () => {
   return [[bad.length === 0, bad.slice(0, 5).join(', ')], [`release ${owasp?.current}`]];
 });
 
+test('owasp holds every edition the builder fetches', () => {
+  const editions = Object.keys(owasp?.releases || {});
+  const first2021 = owasp?.releases?.['2021']?.[0];
+  return [
+    [editions.includes('2025'), `editions=${editions.join(',')}`],
+    /* The 2021 index writes `A01 Broken Access Control` without the year, so a
+       year-anchored pattern parsed it to zero items and the edition vanished
+       without a word. Both editions, ten categories each, or it is a bug. */
+    [editions.includes('2021'), '2021 present'],
+    [editions.length >= 2, `editions=${editions.length}`],
+    [editions.every((e) => (owasp.releases[e] || []).length === 10), 'every edition has 10 categories'],
+    [/^A\d{2}:2021$/.test(first2021?.id || ''), `2021 ids carry the year (${first2021?.id})`],
+  ];
+});
+
 test('manifest record count is honest', () => {
   const manifest = cves?.coverage;
   if (!manifest) return [[false, 'no coverage block']];

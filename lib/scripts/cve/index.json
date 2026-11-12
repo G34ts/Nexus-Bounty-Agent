@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "generated": "2026-11-11T18:20:02.995Z",
- "familyMap": "C:\\Users\\sthjo\\Documents\\Nexus-Bounty-Agent\\config\\kb\\cve-family-map.json",
+ "generated": "2026-11-12T01:59:05.949Z",
+ "familyMap": "config/kb/cve-family-map.json",
  "total": 1779,
  "written": 604,
  "byFamily": {

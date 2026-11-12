@@ -46,6 +46,7 @@
     "CWE-327": ["D3-MENCR", "D3-CTS", "D3-FE"],
     "CWE-330": ["D3-CSPP", "D3-CTS"],
     "CWE-400": ["D3-NTA", "D3-PSA"],
-    "CWE-770": ["D3-NTA", "D3-PSA"]
+    "CWE-770": ["D3-NTA", "D3-PSA"],
+    "CWE-917": ["D3-NTA", "D3-PSA", "D3-EAL"]
   }
 }
