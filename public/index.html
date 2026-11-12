@@ -350,33 +350,38 @@
                       <input type="checkbox" id="library-intrusive" />
                       <span>Include intrusive library templates (state-changing; opt-in)</span>
                     </label>
-                    <div class="grid-2">
-                      <div class="field field--tight">
-                        <label for="cve-years-pick">CVE year</label>
-                        <div class="multi-row">
-                          <button class="btn ghost sm" id="btn-cve-years-pick" type="button">All years</button>
-                          <button class="btn ghost sm" id="btn-cve-years-clear" type="button" title="Clear the year filter">Clear</button>
-                        </div>
-                        <select class="input" id="cve-years">
-                          <option value="">off</option>
-                          <option value="all">all years</option>
-                          <option value="custom">custom…</option>
-                        </select>
+                    <div class="field field--tight cve-filter-field">
+                      <label for="cve-years-pick">CVE year</label>
+                      <div class="multi-row">
+                        <button class="btn ghost sm" id="btn-cve-years-pick" type="button">All years</button>
+                        <button class="btn ghost sm" id="btn-cve-years-clear" type="button" title="Clear the year filter">Clear</button>
                       </div>
-                      <div class="field field--tight">
-                        <label for="cve-years-custom">Custom band</label>
-                        <input class="input" id="cve-years-custom" type="text" placeholder="2021,2023 or &gt;=2018" autocomplete="off" spellcheck="false" />
+                      <!-- The band lives inside the year field. As a sibling column it
+                           halved the width and the button labels ellipsised to "All ye…". -->
+                      <div class="cve-band-fields">
+                        <div class="field field--tight">
+                          <label for="cve-years">Band</label>
+                          <select class="input" id="cve-years">
+                            <option value="">off</option>
+                            <option value="all">all years</option>
+                            <option value="custom">custom…</option>
+                          </select>
+                        </div>
+                        <div class="field field--tight">
+                          <label for="cve-years-custom">Custom band</label>
+                          <input class="input" id="cve-years-custom" type="text" placeholder="2021,2023 or &gt;=2018" autocomplete="off" spellcheck="false" />
+                        </div>
                       </div>
                     </div>
-                    <div class="grid-2">
-                      <div class="field field--tight">
-                        <label for="cve-family-pick">CVE family</label>
-                        <div class="multi-row">
-                          <button class="btn ghost sm" id="btn-cve-family-pick" type="button">Any family</button>
-                          <button class="btn ghost sm" id="btn-cve-family-clear" type="button" title="Clear the family filter">Clear</button>
-                        </div>
-                        <input type="hidden" id="cve-family" value="" />
+                    <div class="field field--tight cve-filter-field">
+                      <label for="cve-family-pick">CVE family</label>
+                      <div class="multi-row">
+                        <button class="btn ghost sm" id="btn-cve-family-pick" type="button">Any family</button>
+                        <button class="btn ghost sm" id="btn-cve-family-clear" type="button" title="Clear the family filter">Clear</button>
                       </div>
+                      <input type="hidden" id="cve-family" value="" />
+                      <!-- Probe cap sits under the family, not beside it: beside it the
+                           family button lost half its width and read "Any fa…". -->
                       <div class="field field--tight">
                         <label for="cve-max-families">Max CVE probes</label>
                         <input class="input" id="cve-max-families" type="number" min="1" max="19" step="1" value="6" />

@@ -3687,3 +3687,35 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 .pick-item input { accent-color: var(--accent); margin: 0; flex: none; }
 .pick-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-item i { margin-left: auto; font-style: normal; color: var(--ink-3); font-size: 10px; }
+
+/* --------------------------------------------------- CVE year / family fields */
+/* Both filter fields were half of a grid-2 row, so the picker button shared
+   ~70-90px with Clear and ellipsised to "All ye…" / "Any fa…". Each field is
+   now full width, and the band controls sit inside the year field. */
+.cve-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  /* The fieldset these live in is a wrapping flex ROW, so two fields would sit
+     side by side at their content width (311px and 144px) and the family button
+     never got a full row. A 100% basis on a wrapping row puts each on its own
+     line without touching the fieldset's other children. */
+  flex: 1 0 100%;
+  width: 100%;
+  max-width: 100%;
+}
+.cve-filter-field .multi-row { grid-template-columns: minmax(0, 1fr) auto; }
+/* The descriptive button must never be the one that truncates: it carries the
+   selection state. Clear stays on its intrinsic width. */
+.cve-filter-field .multi-row .btn:first-child { min-width: 0; flex: 1 1 auto; }
+.cve-filter-field .multi-row .btn:first-child { text-overflow: ellipsis; }
+.cve-band-fields {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) minmax(0, 1.2fr);
+  gap: 8px;
+  margin-top: 2px;
+}
+.cve-band-fields .field { min-width: 0; }
+@media (max-width: 560px) {
+  .cve-band-fields { grid-template-columns: 1fr; }
+}
