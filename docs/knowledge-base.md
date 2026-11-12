@@ -43,6 +43,20 @@ rebuilt deterministically by one command — and every module that needs it
 (`lib/cve-reference.js`) says `indexBuilt: false` and refuses to guess when it
 is absent.
 
+## Derived artifacts (gitignored — build once per machine)
+
+A fresh clone has none of these, and the CVE explorer answers **409
+`CATALOG_MISSING`** until the catalog exists:
+
+| artifact | built by | size | missing means |
+| --- | --- | --- | --- |
+| `config/.cache/cve-index.jsonl` | `npm run kb:cves` | 270 MB | `lookup()` refuses; `INDEX_MISSING` |
+| `config/.cache/cve-catalog.jsonl` | `npm run cve:catalog` | 19 MB | explorer 409; 3 explorer assertions fail |
+| `config/.cache/cve-catalog.manifest.json` | same | small | `--verify` and `--stats` refuse |
+
+`cve-catalog.js` streams the index, so the catalog build is a 7-second pass
+over 404,827 rows and never loads the 270 MB file into memory.
+
 ## The one number that matters
 
 On the 2026-11-11 build: **404,827 CVE records, 1,779 known-exploited, 604 of

@@ -48,11 +48,26 @@ npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
 npm run smoke        # 106 assertions against a throwaway DB
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # 876 assertions across 45 suites: endpoints, parsers, lab sinks, lifecycle, injector, seeding, script library, scripts, family probes, CVE explorer, program intake, writeup export, smoke
+npm test             # 933 assertions across 45 suites: endpoints, parsers, lab sinks, lifecycle, injector, seeding, script library, scripts, family probes, CVE explorer, program intake, writeup export, smoke
 npm run prove        # 232/232 payloads against the vulnerability lab
 npm run prove:json   # …and write tests/payload-proof.json
 npm run advanced -- --list   # the ten second-generation templates
 ```
+
+### First run on a new machine
+
+Three artifacts are derived and gitignored, so a fresh clone has none of them.
+The CVE explorer returns **409 CATALOG_MISSING** until the last one exists, and
+`cve-explorer-api-test` fails three assertions — that is the build step being
+absent, not a code defect.
+
+```bash
+python tools/build-kb.py --only cves --cve-index   # NVD feeds -> 404,827-row index (~270 MB)
+npm run cve:catalog                                 # index -> catalog + manifest (~19 MB, 7 s)
+npm run cve:catalog:verify                          # bands must sum to the total
+```
+
+Or all four corpora at once: `npm run kb` (see `docs/knowledge-base.md`).
 
 ### Advanced bug-bounty set
 
