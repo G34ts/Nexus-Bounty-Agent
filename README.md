@@ -46,9 +46,9 @@ NexusBountyAgent/
 ```bash
 npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
-npm run smoke        # 92 assertions against a throwaway DB
+npm run smoke        # 106 assertions against a throwaway DB
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # 732 assertions across 38 suites: endpoints, parsers, lab sinks, lifecycle, injector, seeding, script library, scripts, family probes, burst, smuggling, scan probe, script stage, smoke
+npm test             # 876 assertions across 45 suites: endpoints, parsers, lab sinks, lifecycle, injector, seeding, script library, scripts, family probes, CVE explorer, program intake, writeup export, smoke
 npm run prove        # 232/232 payloads against the vulnerability lab
 npm run prove:json   # …and write tests/payload-proof.json
 npm run advanced -- --list   # the ten second-generation templates
@@ -462,6 +462,8 @@ into connection failures against a single dead URL.
 | GET | `/api/cve/exploited` | `?q=&vendor=&since=&ransomware=1&limit=` — CISA KEV |
 | GET | `/api/cve/recent` | `?q=&severity=&since=&limit=` — NVD in the build window |
 | GET | `/api/cve/:id` | one CVE: exploited verdict, KEV action, `hasTemplate` |
+| GET | `/api/cve/library` | catalog totals, per-year counts, bands, `stale` verdict |
+| GET | `/api/cve/library/representatives` | `?years=2015-2019&family=xss` — one probe per family |
 
 The hunt routes are data only: they return strings and option objects. Nothing
 under `/api/payloads` or `/api/rules` issues traffic — the scope firewall still
@@ -967,11 +969,63 @@ the difference between "no findings" and "nothing to find with these templates".
 | `GET /api/cve/exploited` | `?q=&vendor=&since=&ransomware=1&limit=` — KEV, newest-added first |
 | `GET /api/cve/recent` | `?q=&severity=&since=&limit=` — NVD rows in the window |
 | `GET /api/cve/:id` | one CVE: `exploited` verdict, KEV action, NVD row, `hasTemplate` |
+| `GET /api/cve/library` | the catalog: totals, per-year counts, bands, families, staleness |
+| `GET /api/cve/library/select` | `?years=2020-2025&family=sqli&severity=High&kevOnly=1&limit=` — matching CVEs |
+| `GET /api/cve/library/representatives` | `?years=2015-2019&maxFamilies=8` — one probe per family |
+| `POST /api/cve/library/build` | rebuild the catalog from the NVD index |
 
 `lib/cve.js` never fetches. It reads, filters and cross-references, so it is
 deterministic and works offline; a feed older than 14 days is reported as
 `stale` rather than silently served. Rebuilding picks up the new file without a
 restart (the module re-reads on mtime change).
+
+#### The CVE library: 145k rows, 19 probes
+
+`node scripts/cve-scripts.js --all --write` can generate a reference module per
+CVE — 145,275 files, ~600 MB — but a generated module is the family verifier
+plus a CVE's metadata, so the tree is 145k copies of 19 probes. The catalog path
+keeps one compact row per CVE instead:
+
+```bash
+npm run cve:catalog         # build config/.cache/cve-catalog.jsonl + manifest (7 s)
+npm run cve:catalog:stats   # per-band, per-family counts
+npm run cve:catalog:verify  # fails if the bands do not sum to the total
+node scripts/cve-catalog.js --probes --years 2020-2025 --family sqli
+```
+
+`lib/cve-catalog.js` filters by **one year at a time** — 2002 through the
+current feed year, generated from the catalog instead of a hardcoded 2020-2025
+range — plus family, severity, KEV, free text and "has a probe". Range specs
+(`2020-2025`, `>=2018`, `2021,2023`) remain parseable for the API and the CLI,
+but the console never asks the operator to subtract years in their head.
+`representatives()` collapses the selection to one probe per family — KEV
+first, then CVSS. On the 404,827-row index that is 19 probes, not 145k runs;
+writing modules is still available per id (`--id CVE-2021-44228 --write`), just
+not for the corpus.
+
+The Scripts page has **one CVE explorer**, not a feed and a library side by
+side: year · type · CVE id · severity · KEV · has-a-probe filters feed a bounded
+row table, and clicking a row expands the probe below it — family, template id,
+what the verifier proves, payload count and request cost. A row with no family
+is inventory (`no probe`), not coverage. `GET /api/cve/library/facets` supplies
+the per-year and per-family counts, `/rows` the filtered table and
+`/row/:id` the detail.
+
+The KEV preset (`KEV + 19 family probes`) arms all nineteen `family-*`
+templates against the whole catalog with `cveKevOnly` and `cveMaxFamilies: 19`.
+The arithmetic is bounded: 19 probes × the stage's 12-request ceiling ≈ 228
+requests, while `libraryBudget` is set to 2000 (8.7× headroom) and the rate is
+10 req/s because the programs that publish KEV lists also exclude DoS and
+rate-limit reports. The library-stage budget, not the endpoint count, is the
+only number that can run out.
+
+The Scripts runner still exposes the two templates: `cve-inventory` (zero
+requests — it only maps a year to probes) and `cve-sweep` (runs the
+representative probes and tags findings with the CVE ids that selected them).
+A scan takes `cveYears`, `cveFamily`, `cveKevOnly` and `cveMaxFamilies`; the
+selected `family-*` probes join the library stage and still require
+`libraryIntrusive`, because a year chooses which probes run, not whether they
+may send payloads.
 
 ```
 $ curl -s localhost:3000/api/cve/exploited?vendor=ivanti&limit=2 | jq '.rows[0]'
@@ -1092,8 +1146,35 @@ two real scans over HTTP, diff routes, and a guard that
 `/api/findings/:id/history` is not shadowed by `/api/findings/:id`). Both run as
 part of `npm test`.
 
-### Scan report and agent loop
+### Program policy intake
 
+A pasted bug-bounty policy is a rules-of-engagement document, so it is parsed
+into limits before a scan starts. `POST /api/program/intake` is a pure local
+read (no fetch, no request) that extracts the scope hosts, upload extension
+list and content marker, 2FA surface, prohibitions, excluded classes, required
+report sections and video requirement, then returns a scan-option patch, a
+library-template allowlist and a step-by-step safe plan. Conflicts resolve
+conservatively: the ALSCO scope says "try brute force the code" while Program
+Rules say "do not brute force credentials", so the matcher caps the test at
+five attempts, 2 s apart, and records the conflict instead of automating it.
+
+**Program conditions** on the Scope intake card opens the modal: paste the
+policy, press **Match configuration**, review the limits, then **Apply to
+scan**. A saved profile lives in `config/programs/<slug>.json` (gitignored —
+it carries a live engagement's scope) and is attachable to a report with
+`?program=<slug>`. Routes: `GET/POST /api/program/profiles`,
+`GET/DELETE /api/program/profiles/:slug`.
+
+### Bug-bounty writeup export
+
+* `GET /api/scans/:id/writeup.md` and `/writeup.html` — the report model,
+  rendered against the program's required sections: affected target,
+  description, impact, steps to reproduce, PoC, public-knowledge answer, plus
+  remediation and supporting evidence. A program profile supplies its own
+  section list, the video line and an excluded-class warning per finding. A
+  tool match is labelled **not triaged**; a family probe proves the primitive,
+  never a named CVE. The **Report** page has a scan picker, a program picker and
+  the three downloads; the report modal links the same writeup.
 * `GET /api/scans/:id/report` — counts, findings with template ids, stage
   timeline, diagnostics and the challenge banner. The Scans page opens it in a
   modal instead of redirecting to the console.

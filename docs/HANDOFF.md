@@ -1,3 +1,74 @@
+# Handoff — CVE explorer + program intake + writeup export (2026-11-12, session 3)
+
+State on disk; `origin/main` is this session's HEAD after the push. The
+`2026-11-10` handoff below stays as history.
+
+## Verified before push
+
+```
+npm test                    → 45 suites / 876 assertions / 0 failures
+program-policy-test         → 36 assertions
+writeup-export-test         → 28 assertions
+cve-explorer-api-test       → 32 assertions (real server, throwaway DB)
+cve-library-test            → 53 assertions
+smoke-test                  → 106 assertions
+browser (real server 8137)  → CVE search + detail, program match/apply/save,
+                              report picker + writeup links, 0 JS errors,
+                              0px overflow at 1440/1240/1024/900/390
+```
+
+## What landed
+
+**One CVE explorer** — `public/index.html` / `app.js` replace the old band card
+with a single filter row (year · type · CVE id · severity · KEV · has-a-probe),
+a bounded table and a detail panel under it. New API: `GET
+/api/cve/library/facets`, `/rows`, `/row/:id`. `lib/cve-catalog.js` gained
+`facets()`, `lookup()`, `scannableOnly`, `YEARS`, `YEAR_OPTIONS`.
+
+**Per-year filters** — 2002→current year, generated from the catalog
+(`facets.options`), used by the scan form, the CVE card and the `cve-sweep`
+template. Range parsing still works for the API/CLI. 2026 is visible: 88,220
+rows that a 2020-2025 preset hid.
+
+**KEV preset** — `KEV + 19 family probes`: `cveYears=all`, `cveKevOnly`,
+`cveMaxFamilies=19`, `libraryScripts` = 19 `family-*` ids, `libraryIntrusive`,
+`libraryBudget=2000`, rate 10, 90 min. Arithmetic: 19 × 12 ≈ 228 requests
+against a 2000 cap (8.7×). Non-KEV presets reset these fields.
+
+**Program intake** — `lib/program-policy.js`, `POST /api/program/intake`,
+profile CRUD under `/api/program/profiles`, `config/programs/` (gitignored).
+The Scope card's **Program conditions** modal previews assets, prohibitions,
+excluded classes, the scan-option patch, the library allowlist and a safe
+execution plan. ALSCO's brute-force contradiction resolves to a 5-attempt cap
+with the conflict recorded.
+
+**Writeup export** — `lib/writeup-export.js`, `GET
+/api/scans/:id/writeup.{md,html}` (optional `?program=<slug>`). Report page has
+a scan picker, program picker, section checklist and three downloads; the report
+modal links the same writeups.
+
+## Open items (honest)
+
+1. **The KEV preset was not executed against a live target this session.** Its
+   option payload is inside every validator bound (rate 10, libraryBudget 2000,
+   19 scripts, cveMaxFamilies 19) and the 228-request arithmetic is printed in
+   the card, but no scan was started; the next session should run it against a
+   lab/DVWA host and confirm the library stage reports `19 templates` and a
+   `cve band` line for every family.
+2. **`normaliseScanOptions` has no unit export.** The preset path is validated
+   by reading the bounds and by the API validator; a direct unit test would
+   require extracting the normaliser from `server.js`.
+3. **Report program auto-select across a real reload** was not verified: the
+   browser harness resets localStorage between calls, so the manual
+   program-selection path was verified and the stored-slug path was only
+   code-checked.
+4. **No new upload/2FA script template.** The program plan gives capped manual
+   checks (extension list, content marker, 5-attempt 2FA logic test) because a
+   generic upload bypass template would need a spec-compliant multipart client
+   and a safe, non-shell proof; adding one is the next natural step.
+
+---
+
 # Handoff — writeup KB + third-generation templates (2026-11-10, session 2)
 
 State on disk and pushed. `origin/main` = `d8a030b`.

@@ -160,6 +160,8 @@
             <div class="card-head">
               <h2 id="scope-title">Scope intake</h2>
               <span class="badge neutral" id="target-count">0 targets</span>
+              <span class="spacer"></span>
+              <button class="btn ghost sm" id="btn-program" type="button" title="Paste a program policy and match the scan configuration to it">Program conditions</button>
             </div>
             <div class="card-body">
               <form id="scan-form" novalidate>
@@ -178,6 +180,7 @@
                       <option value="standard">Standard — critical/high, all tags, 100 endpoints, 45 min</option>
                       <option value="deep">Deep — adds medium, 150 endpoints, 60 min</option>
                       <option value="large">Large crawl (1M+ URLs) — 150 endpoints, script budget 6000, 90 min</option>
+                      <option value="kev">KEV + 19 family probes — low rate, 2000-request library budget, 90 min</option>
                     </select>
                     <p class="hint">Loads the numbers below. Edit any field afterwards — the preset is just a starting point.</p>
                   </div>
@@ -325,6 +328,37 @@
                       <input type="checkbox" id="library-intrusive" />
                       <span>Include intrusive library templates (state-changing; opt-in)</span>
                     </label>
+                    <div class="grid-2">
+                      <div class="field field--tight">
+                        <label for="cve-years">CVE year (optional)</label>
+                        <select class="input" id="cve-years">
+                          <option value="">off</option>
+                          <option value="all">all years</option>
+                          <option value="custom">custom…</option>
+                        </select>
+                      </div>
+                      <div class="field field--tight">
+                        <label for="cve-years-custom">Custom band</label>
+                        <input class="input" id="cve-years-custom" type="text" placeholder="2021,2023 or &gt;=2018" autocomplete="off" spellcheck="false" />
+                      </div>
+                    </div>
+                    <div class="grid-2">
+                      <div class="field field--tight">
+                        <label for="cve-family">CVE family</label>
+                        <select class="input" id="cve-family">
+                          <option value="">any family</option>
+                        </select>
+                      </div>
+                      <div class="field field--tight">
+                        <label for="cve-max-families">Max CVE probes</label>
+                        <input class="input" id="cve-max-families" type="number" min="1" max="19" step="1" value="6" />
+                      </div>
+                    </div>
+                    <label class="checkline checkline--compact" for="cve-kev">
+                      <input type="checkbox" id="cve-kev" />
+                      <span>KEV only — CVEs with confirmed in-the-wild exploitation</span>
+                    </label>
+                    <p class="hint">The band adds one representative probe per family from the CVE catalog — 145k CVE rows collapse to at most 19 runs, never one per CVE. Those probes send payloads, so they still need “Include intrusive templates”.</p>
                     <p class="hint">Script stage is bounded by the script budget (default 600 requests, max 20000) and skips the post-nuclei probe when it runs. The library stage is additive and bounded separately; intrusive templates stay off unless you tick the box.</p>
                   </fieldset>
 
@@ -905,6 +939,71 @@ username=§admin§&password=password</textarea>
         </div>
       </section>
 
+      <section class="card cve-band" aria-labelledby="cve-band-title">
+        <div class="card-head">
+          <h2 id="cve-band-title">CVE library</h2>
+          <span class="badge neutral" id="cve-band-count">not built</span>
+          <span class="badge neutral" id="cve-band-testable">0 testable</span>
+          <span class="spacer"></span>
+          <button class="btn ghost sm" id="btn-cve-build" type="button">Build catalog</button>
+        </div>
+        <div class="card-body">
+          <div class="cve-filters">
+            <div class="field field--tight">
+              <label for="cve-lib-q">CVE id</label>
+              <input class="input" id="cve-lib-q" type="search" placeholder="CVE-2021-44228 or 44228" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="field field--tight">
+              <label for="cve-lib-years">Year</label>
+              <select class="input" id="cve-lib-years"></select>
+            </div>
+            <div class="field field--tight" id="cve-lib-custom-wrap" hidden>
+              <label for="cve-lib-custom">Custom band</label>
+              <input class="input" id="cve-lib-custom" type="text" placeholder="2021,2023 or 2018-2024" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="field field--tight">
+              <label for="cve-lib-family">Type</label>
+              <select class="input" id="cve-lib-family">
+                <option value="">any type</option>
+              </select>
+            </div>
+            <div class="field field--tight">
+              <label for="cve-lib-severity">Severity</label>
+              <select class="input" id="cve-lib-severity">
+                <option value="">any</option>
+                <option value="Critical">Critical</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+            </div>
+            <div class="cve-checks">
+              <label class="checkline checkline--compact" for="cve-lib-kev">
+                <input type="checkbox" id="cve-lib-kev" />
+                <span>KEV only</span>
+              </label>
+              <label class="checkline checkline--compact" for="cve-lib-scannable">
+                <input type="checkbox" id="cve-lib-scannable" checked />
+                <span>Has a probe</span>
+              </label>
+            </div>
+          </div>
+          <div class="cve-band-actions">
+            <button class="btn primary" id="btn-cve-search" type="button">Search library</button>
+            <button class="btn ghost" id="btn-cve-reset" type="button">Reset</button>
+            <button class="btn" id="btn-cve-preview" type="button">Preview probe plan</button>
+            <button class="btn" id="btn-cve-open" type="button">Open sweep in runner</button>
+            <span class="hint" id="cve-band-hint">One catalog, one filter row: year · type · id · KEV · has-a-probe. Click a row for the probe below.</span>
+          </div>
+          <div class="cve-lib-counts" id="cve-lib-counts"></div>
+          <div class="cve-lib-table" id="cve-lib-results">
+            <div class="empty"><strong>No rows yet</strong><span>Search the catalog to list CVEs; click a row for the probe detail.</span></div>
+          </div>
+          <div class="cve-detail" id="cve-lib-detail" hidden></div>
+          <div class="cve-band-out" id="cve-band-out"></div>
+        </div>
+      </section>
+
       <div class="scripts-grid">
         <section class="card scripts-library" aria-labelledby="scripts-title">
           <div class="card-head">
@@ -1090,16 +1189,27 @@ username=§admin§&password=password</textarea>
         </section>
 
         <section class="card" aria-labelledby="report-build-title">
-          <div class="card-head"><h2 id="report-build-title">Report builder</h2><span class="badge neutral">planned</span></div>
+          <div class="card-head"><h2 id="report-build-title">Writeup builder</h2><span class="badge neutral" id="report-build-badge">ready</span></div>
           <div class="card-body">
-            <div class="empty">
-              <strong>Not wired yet</strong>
-              <span>Selecting findings, writing the narrative and exporting Markdown/PDF lands here. The data it needs is already in the database.</span>
+            <div class="field field--tight">
+              <label for="report-scan">Scan</label>
+              <select class="input" id="report-scan">
+                <option value="">Loading scans…</option>
+              </select>
+            </div>
+            <div class="field field--tight">
+              <label for="report-program">Program profile</label>
+              <select class="input" id="report-program">
+                <option value="">Generic HackerOne format</option>
+              </select>
             </div>
             <div class="report-actions">
-              <button class="btn ghost block" type="button" disabled>Export Markdown</button>
-              <button class="btn ghost block" type="button" disabled>Export PDF</button>
+              <a class="btn ghost block" id="report-md-link" href="#" aria-disabled="true">Export writeup (.md)</a>
+              <a class="btn ghost block" id="report-html-link" href="#" aria-disabled="true">Export writeup (.html)</a>
+              <a class="btn ghost block" id="report-pdf-link" href="#" aria-disabled="true">Export evidence PDF</a>
             </div>
+            <p class="hint" id="report-build-hint">Pick a scan. The writeup carries the required sections, the probe evidence and the program’s excluded-class gate.</p>
+            <div class="report-preview" id="report-preview"></div>
           </div>
         </section>
       </div>
@@ -1203,6 +1313,53 @@ username=§admin§&password=password</textarea>
       </footer>
     </div>
   </div>
+  <div class="modal" id="program-modal" hidden>
+    <div class="modal-back" data-close="1"></div>
+    <div class="modal-panel program-panel" role="dialog" aria-modal="true" aria-labelledby="pm-title">
+      <header class="modal-head">
+        <div>
+          <p class="eyebrow">Scope intake</p>
+          <h2 id="pm-title">Program conditions</h2>
+        </div>
+        <button class="icon-btn" id="pm-close" type="button" aria-label="Close program conditions">&times;</button>
+      </header>
+      <div class="modal-body">
+        <p class="hint">Paste the program’s policy, scope and reporting format. The matcher reads it locally: no fetch, no scan, no request. Conflicts between scope wording and Program Rules resolve conservatively.</p>
+        <div class="grid-2">
+          <div class="field field--tight">
+            <label for="program-name">Profile name (optional)</label>
+            <input class="input" id="program-name" type="text" placeholder="ALSCO / Secure Gateway" autocomplete="off" />
+          </div>
+          <div class="field field--tight">
+            <label for="program-profile">Saved profiles</label>
+            <select class="input" id="program-profile">
+              <option value="">— none —</option>
+            </select>
+          </div>
+        </div>
+        <div class="field field--tight">
+          <label for="program-text">Policy text</label>
+          <textarea class="input program-text" id="program-text" rows="11" spellcheck="false" placeholder="Paste the program policy here — scope list, Program Rules, exclusions and Required Reporting Format."></textarea>
+        </div>
+        <div class="cve-band-actions">
+          <button class="btn primary" id="btn-program-match" type="button">Match configuration</button>
+          <button class="btn" id="btn-program-apply" type="button" disabled>Apply to scan</button>
+          <button class="btn ghost" id="btn-program-save" type="button" disabled>Save profile</button>
+          <button class="btn ghost" id="btn-program-delete" type="button" disabled>Delete</button>
+          <span class="hint" id="program-status"></span>
+        </div>
+        <div class="program-out" id="program-out">
+          <div class="empty"><strong>Nothing matched yet</strong><span>Paste a policy and press Match configuration. Review the limits before applying them.</span></div>
+        </div>
+      </div>
+      <footer class="modal-foot">
+        <p class="hint" id="pm-footnote">The profile is stored under config/programs/ and is not part of the report until you attach it.</p>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" id="pm-done" type="button">Close</button>
+      </footer>
+    </div>
+  </div>
+
   <div class="modal" id="report-modal" hidden>
     <div class="modal-back" data-close="1"></div>
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="rm-title">

@@ -825,6 +825,10 @@ const PAGES = {
     pollTimer: null,
   };
 
+  /* CVE library: one catalog, two templates (cve-inventory / cve-sweep). The
+     band filter never materialises 145k modules; it selects probes. */
+  state.cve = { manifest: null, facets: null, selection: null, rows: [], detailId: null, loaded: false, building: false };
+
   const SEV_CLASS = { Critical: 'sev-critical', High: 'sev-high', Med: 'sev-med', Low: 'sev-low' };
 
   async function loadScripts(force = false) {
@@ -946,6 +950,436 @@ const PAGES = {
       if (param.help) field.append(h('p', { class: 'hint', text: param.help }));
       host.append(field);
     }
+  }
+
+  /* ---------------------------------------------------------- cve library */
+  /* One explorer over one catalog. The scan form and this card read the same
+     year list (2002 → current feed year, one entry per year) and the same
+     family list, so they cannot disagree about what a filter means. */
+  function cveBandSpec() {
+    const selected = $('cve-lib-years')?.value || 'all';
+    if (selected === 'custom') return ($('cve-lib-custom')?.value || '').trim() || 'all';
+    return selected || 'all';
+  }
+
+  function cveFamilyList() {
+    const facets = state.cve.facets;
+    if (facets?.families?.length) return facets.families.map((row) => row.id);
+    const template = state.script.list.find((item) => item.id === 'cve-inventory');
+    const param = template?.params?.find((item) => item.name === 'family');
+    return (param?.options || []).filter((id) => id !== 'any');
+  }
+
+  function cveYearOptions() {
+    if (state.cve.facets?.options?.length) return state.cve.facets.options;
+    const template = state.script.list.find((item) => item.id === 'cve-inventory');
+    const param = template?.params?.find((item) => item.name === 'years');
+    return (param?.options || []).filter((id) => /^\d{4}$/.test(id));
+  }
+
+  const cveYearLabel = (id) => {
+    if (id === 'all') return 'all years';
+    if (id === 'custom') return 'custom…';
+    return String(id);
+  };
+
+  function fillCveYears() {
+    const years = cveYearOptions();
+    for (const [id, addOff] of [['cve-lib-years', false], ['cve-years', true]]) {
+      const host = $(id);
+      if (!host) continue;
+      const current = host.value;
+      host.replaceChildren();
+      if (addOff) host.append(h('option', { value: '', text: 'off' }));
+      for (const year of years) host.append(h('option', { value: year, text: cveYearLabel(year) }));
+      host.append(h('option', { value: 'all', text: 'all years' }));
+      host.append(h('option', { value: 'custom', text: 'custom…' }));
+      if ([...host.options].some((option) => option.value === current)) host.value = current;
+      else host.value = addOff ? '' : 'all';
+    }
+    if ($('cve-lib-custom-wrap')) $('cve-lib-custom-wrap').hidden = $('cve-lib-years')?.value !== 'custom';
+  }
+
+  function fillCveFamilies() {
+    const families = cveFamilyList();
+    if (!families.length) return;
+    for (const id of ['cve-lib-family', 'cve-family']) {
+      const host = $(id);
+      if (!host) continue;
+      const current = host.value;
+      host.replaceChildren(h('option', { value: '', text: 'any type' }));
+      for (const family of families) host.append(h('option', { value: family, text: family }));
+      if ([...host.options].some((option) => option.value === current)) host.value = current;
+    }
+  }
+
+  async function loadCveLibrary(force = false) {
+    if (state.cve.loaded && !force) return state.cve.manifest;
+    await loadScripts().catch(() => {});
+    fillCveYears();
+    fillCveFamilies();
+    try {
+      const [doc, facets] = await Promise.all([
+        api('/api/cve/library'),
+        api('/api/cve/library/facets').catch(() => null),
+      ]);
+      state.cve.manifest = doc;
+      state.cve.facets = facets && facets.ok ? facets : null;
+    } catch (err) {
+      state.cve.manifest = err.body || { available: false, error: err.message };
+      state.cve.facets = null;
+    }
+    state.cve.loaded = true;
+    fillCveYears();
+    fillCveFamilies();
+    renderCveBadge();
+    renderCveCounts();
+    return state.cve.manifest;
+  }
+
+  function renderCveBadge() {
+    const badge = $('cve-band-count');
+    const testable = $('cve-band-testable');
+    const doc = state.cve.manifest;
+    if (badge) {
+      if (!doc || !doc.available) {
+        badge.className = 'badge sev-med';
+        badge.textContent = 'not built';
+      } else {
+        badge.className = doc.stale ? 'badge sev-med' : 'badge neutral';
+        badge.textContent = `${fmt(doc.total)} CVE${doc.stale ? ' · stale' : ''}`;
+      }
+    }
+    if (testable) {
+      const facets = state.cve.facets;
+      testable.textContent = facets ? `${fmt(facets.testable)} testable · ${fmt(facets.kev)} KEV` : '0 testable';
+    }
+  }
+
+  function renderCveCounts() {
+    const host = $('cve-lib-counts');
+    if (!host) return;
+    host.replaceChildren();
+    const facets = state.cve.facets;
+    if (!facets) return;
+    const chip = (value, label) => h('span', { class: 'chip' },
+      h('i', { class: 'dot', 'aria-hidden': 'true' }),
+      h('b', { text: fmt(value) }),
+      ` ${label}`
+    );
+    host.append(chip(facets.total, 'CVE rows'));
+    host.append(chip(facets.testable, 'with a probe'));
+    host.append(chip(facets.kev, 'KEV'));
+    host.append(chip(facets.families.length, 'mapped types'));
+    if (facets.span?.declaredFrom) {
+      host.append(h('span', { class: 'hint', text: `years ${facets.span.declaredFrom}–${facets.span.declaredTo}` }));
+    }
+    /* The budget answer is arithmetic, not a feeling: one library request cap
+       covers 19 family probes at the stage's 12-request ceiling. */
+    const probes = FAMILY_PROBES.length;
+    const planned = probes * 12;
+    const cap = 2000;
+    host.append(h('span', {
+      class: 'hint',
+      text: `KEV plan: ${probes} probes × 12 req ≈ ${planned}; the KEV preset caps the library at ${cap} (${(cap / planned).toFixed(1)}× headroom).`,
+    }));
+  }
+
+  function renderCveBand(data) {
+    const host = $('cve-band-out');
+    if (!host) return;
+    host.replaceChildren();
+    if (!data) {
+      host.append(h('div', { class: 'empty' }, h('strong', { text: 'No preview yet' }), h('span', { text: 'Preview the probe plan for the current filters.' })));
+      return;
+    }
+    if (!data.ok) {
+      const detail = `${data.detail || data.error || 'unknown error'}${data.hint ? ` — ${data.hint}` : ''}`;
+      host.append(h('div', { class: 'empty' }, h('strong', { text: 'Catalog unavailable' }), h('span', { text: detail })));
+      return;
+    }
+    host.append(h('div', { class: 'cve-band-summary' },
+      h('b', { text: data.years }),
+      h('span', { text: `${fmt(data.cveTotal)} CVE · ${fmt(data.classified)} testable · ${fmt(data.kev)} KEV · ${data.families.length} probe(s)` })));
+    for (const family of data.families) {
+      host.append(h('div', { class: 'cve-band-row' },
+        h('b', { text: family.probe }),
+        h('span', { text: `${fmt(family.total)} CVE · ${family.kev} KEV` }),
+        h('span', { class: 'cve-band-cves', text: family.cves.map((cve) => cve.id).join(', ') })));
+    }
+    if (data.truncatedFamilies) host.append(h('p', { class: 'hint', text: `+ ${data.truncatedFamilies} more type not shown` }));
+    if (data.unclassified) host.append(h('p', { class: 'hint', text: `${fmt(data.unclassified)} CVE in this selection have no probe in this repo — reported, not covered.` }));
+  }
+
+  function cveFilterQuery(extra = {}) {
+    const params = new URLSearchParams({ years: cveBandSpec(), ...extra });
+    const q = $('cve-lib-q')?.value.trim();
+    if (q) params.set('q', q);
+    const family = $('cve-lib-family')?.value;
+    if (family) params.set('family', family);
+    const severity = $('cve-lib-severity')?.value;
+    if (severity) params.set('severity', severity);
+    if ($('cve-lib-kev')?.checked) params.set('kevOnly', '1');
+    if ($('cve-lib-scannable')?.checked) params.set('scannable', '1');
+    return params;
+  }
+
+  function cveSeverityTag(severity) {
+    const map = { CRITICAL: 'sev-critical', HIGH: 'sev-high', MEDIUM: 'sev-med', LOW: 'sev-low' };
+    return map[String(severity || '').toUpperCase()] || 'neutral';
+  }
+
+  async function searchCveLibrary() {
+    const host = $('cve-lib-results');
+    if (!host) return;
+    host.replaceChildren(h('div', { class: 'empty' }, h('strong', { text: 'Reading catalog…' }), h('span', { text: 'One pass over the local rows; nothing is sent to the target.' })));
+    try {
+      const params = cveFilterQuery({ limit: '150' });
+      const data = await api(`/api/cve/library/rows?${params.toString()}`);
+      state.cve.rows = data.rows || [];
+      renderCveRows(data);
+    } catch (err) {
+      const body = err.body || {};
+      host.replaceChildren(h('div', { class: 'empty' },
+        h('strong', { text: body.error === 'CATALOG_MISSING' ? 'Catalog not built' : 'Library unavailable' }),
+        h('span', { text: body.detail || err.message || 'unknown error' }),
+        body.hint ? h('span', { text: body.hint }) : null));
+    }
+  }
+
+  function renderCveRows(data) {
+    const host = $('cve-lib-results');
+    if (!host) return;
+    host.replaceChildren();
+    if (!data.ok) {
+      host.append(h('div', { class: 'empty' }, h('strong', { text: 'Catalog unavailable' }), h('span', { text: data.detail || data.error || '' })));
+      return;
+    }
+    if (!data.rows.length) {
+      host.append(h('div', { class: 'empty' },
+        h('strong', { text: 'No CVE matches' }),
+        h('span', { text: 'Clear a filter, widen the year, or turn off “Has a probe” to include unclassified rows.' })));
+      return;
+    }
+    host.append(h('div', { class: 'cve-lib-head' },
+      ...['CVE', 'Year', 'Type', 'Severity', 'CVSS', 'KEV', 'Probe'].map((label) => h('span', { text: label }))));
+    for (const row of data.rows) {
+      host.append(h('button', {
+        class: 'cve-lib-row',
+        type: 'button',
+        'data-cve': row.id,
+        'aria-current': String(state.cve.detailId === row.id),
+        onclick: () => loadCveDetail(row.id),
+      },
+        h('b', { text: row.id }),
+        h('span', { class: 'cve-lib-year', text: String(row.year || '') }),
+        h('span', { class: 'cve-lib-probe', text: row.family || 'unclassified' }),
+        h('span', { class: `tag ${cveSeverityTag(row.severity)}`, text: row.severity || 'UNKNOWN' }),
+        h('span', { text: row.score === null || row.score === undefined ? '—' : String(row.score) }),
+        h('span', { class: row.kev ? 'cve-lib-kev' : 'cve-lib-noprobe', text: row.kev ? 'KEV' : '—' }),
+        h('span', { class: row.probe ? 'cve-lib-probe' : 'cve-lib-noprobe', text: row.probe ? row.probe.name : 'no probe' })
+      ));
+    }
+    host.append(h('p', {
+      class: 'hint',
+      text: `${fmt(data.returned)} of ${fmt(data.total)} matching CVE(s) shown${data.truncated ? ' — narrow the filter to see more' : ''}. KEV and “has a probe” are separate facts: a CVE can be exploited and still have no probe here.`,
+    }));
+  }
+
+  async function loadCveDetail(id) {
+    const panel = $('cve-lib-detail');
+    if (!panel) return;
+    state.cve.detailId = id;
+    panel.hidden = false;
+    panel.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Loading ${id}…` })));
+    for (const row of document.querySelectorAll('.cve-lib-row')) {
+      row.setAttribute('aria-current', String(row.dataset.cve === id));
+    }
+    try {
+      const data = await api(`/api/cve/library/row/${encodeURIComponent(id)}`);
+      renderCveDetail(data);
+    } catch (err) {
+      const body = err.body || {};
+      panel.replaceChildren(h('div', { class: 'empty' },
+        h('strong', { text: body.error || 'CVE lookup failed' }),
+        h('span', { text: body.detail || err.message || 'unknown error' })));
+    }
+  }
+
+  function kvGrid(rows) {
+    const host = h('div', { class: 'program-kv' });
+    for (const [key, value] of rows) {
+      if (value === null || value === undefined || value === '') continue;
+      host.append(h('span', { text: key }));
+      host.append(h('b', { text: String(value) }));
+    }
+    return host;
+  }
+
+  function renderCveDetail(data) {
+    const panel = $('cve-lib-detail');
+    if (!panel) return;
+    const cve = data.cve || {};
+    const probe = data.probe;
+    const ref = data.reference || {};
+    const blocks = [];
+
+    blocks.push(h('div', { class: 'cve-detail-head' },
+      h('h3', { text: cve.id || 'CVE' }),
+      h('span', { class: `tag ${cveSeverityTag(cve.severity)}`, text: cve.severity || 'UNKNOWN' }),
+      h('span', { class: 'badge neutral', text: String(cve.year || '') }),
+      cve.kev ? h('span', { class: 'badge sev-med', text: 'KEV' }) : null,
+      h('span', { class: 'badge neutral', text: data.runnable ? 'probe available' : 'no probe' })
+    ));
+
+    if (cve.summary) blocks.push(h('p', { class: 'cve-detail-summary', text: cve.summary }));
+
+    const grid = h('div', { class: 'cve-detail-grid' });
+
+    grid.append(h('div', {},
+      h('h4', { text: 'Record' }),
+      kvGrid([
+        ['CVE', cve.id],
+        ['Published', cve.published ? String(cve.published).slice(0, 10) : ''],
+        ['CVSS', cve.score === null || cve.score === undefined ? 'n/a' : cve.score],
+        ['CPE count', cve.cpes],
+        ['CWE', (cve.cwes || []).join(', ')],
+        ['KEV added', data.kev?.dateAdded ? String(data.kev.dateAdded).slice(0, 10) : ''],
+      ])));
+
+    if (probe) {
+      grid.append(h('div', {},
+        h('h4', { text: 'Probe' }),
+        kvGrid([
+          ['Family', probe.family],
+          ['Name', probe.name],
+          ['Template', probe.templateId],
+          ['Requests', probe.cost],
+          ['Payloads', probe.payloads],
+          ['Ladder', probe.ladder ? 'yes' : 'no'],
+        ]),
+        h('p', { class: 'cve-detail-note', text: `Verifies: ${probe.verify || '—'}` }),
+        h('p', { class: 'cve-detail-note', text: `Selector: ${probe.selector || '—'}` })));
+    } else {
+      grid.append(h('div', {},
+        h('h4', { text: 'Probe' }),
+        h('p', { text: 'No family probe in this repo classifies this record. It stays inventory: reported, not covered.' })));
+    }
+
+    grid.append(h('div', {},
+      h('h4', { text: 'Classification' }),
+      kvGrid([
+        ['Primitive', ref.primitive],
+        ['Mapped via', ref.classifiedVia],
+        ['Class map', ref.shapeNote],
+      ]),
+      ref.probeHint ? h('p', { class: 'cve-detail-note', text: ref.probeHint }) : null));
+
+    grid.append(h('div', {},
+      h('h4', { text: 'Honesty note' }),
+      h('p', { text: ref.proof?.note || 'A family probe proves the primitive, not that this specific CVE is exploitable. The CVE id is provenance for the probe selection.' })));
+
+    blocks.push(grid);
+
+    const actions = h('div', { class: 'cve-detail-actions' });
+    if (probe) {
+      actions.append(h('button', {
+        class: 'btn primary sm',
+        type: 'button',
+        onclick: () => {
+          if ($('cve-lib-family')) $('cve-lib-family').value = probe.family;
+          if ($('cve-lib-years')) $('cve-lib-years').value = String(cve.year || 'all');
+          openCveSweep().catch((err) => toast(err.message, true));
+        },
+      }, 'Open this probe in the runner'));
+    }
+    actions.append(h('button', {
+      class: 'btn ghost sm',
+      type: 'button',
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(cve.id);
+          toast(`${cve.id} copied`);
+        } catch (_) {
+          toast(cve.id);
+        }
+      },
+    }, 'Copy CVE id'));
+    blocks.push(actions);
+
+    panel.replaceChildren(...blocks.filter(Boolean));
+  }
+
+  async function previewCveBand() {
+    const params = cveFilterQuery({ maxFamilies: '19', perFamily: '3' });
+    const host = $('cve-band-out');
+    if (host) host.replaceChildren(h('div', { class: 'empty' }, h('strong', { text: 'Reading catalog…' })));
+    try {
+      const data = await api(`/api/cve/library/representatives?${params.toString()}`);
+      state.cve.selection = data;
+      renderCveBand(data);
+    } catch (err) {
+      renderCveBand(err.body || { ok: false, error: err.message });
+    }
+  }
+
+  async function buildCveCatalog() {
+    if (state.cve.building) return;
+    state.cve.building = true;
+    const btn = $('btn-cve-build');
+    if (btn) { btn.disabled = true; btn.textContent = 'building…'; }
+    try {
+      const body = await api('/api/cve/library/build', { method: 'POST', body: '{}' });
+      state.cve.manifest = body.manifest;
+      state.cve.loaded = false;
+      await loadCveLibrary(true);
+      toast(`CVE catalog rebuilt · ${fmt(body.manifest?.total)} rows`);
+      await previewCveBand();
+      await searchCveLibrary();
+    } catch (err) {
+      toast(`Catalog build failed: ${err.message}`, true);
+    } finally {
+      state.cve.building = false;
+      if (btn) { btn.disabled = false; btn.textContent = 'Build catalog'; }
+    }
+  }
+
+  function resetCveFilters() {
+    if ($('cve-lib-q')) $('cve-lib-q').value = '';
+    if ($('cve-lib-years')) $('cve-lib-years').value = 'all';
+    if ($('cve-lib-custom')) $('cve-lib-custom').value = '';
+    if ($('cve-lib-family')) $('cve-lib-family').value = '';
+    if ($('cve-lib-severity')) $('cve-lib-severity').value = '';
+    if ($('cve-lib-kev')) $('cve-lib-kev').checked = false;
+    if ($('cve-lib-scannable')) $('cve-lib-scannable').checked = true;
+    if ($('cve-lib-custom-wrap')) $('cve-lib-custom-wrap').hidden = true;
+    if ($('cve-lib-detail')) $('cve-lib-detail').hidden = true;
+    state.cve.detailId = null;
+    searchCveLibrary();
+  }
+
+  function setScriptParam(name, value) {
+    const el = document.querySelector(`#script-params [data-param="${name}"]`);
+    if (!el) return;
+    if (el.type === 'checkbox') el.checked = Boolean(value);
+    else el.value = String(value ?? '');
+  }
+
+  /** Load cve-sweep in the runner with the card's filters already applied. */
+  async function openCveSweep() {
+    await loadScripts();
+    fillCveYears();
+    fillCveFamilies();
+    selectScript('cve-sweep');
+    const band = cveBandSpec();
+    setScriptParam('years', cveYearOptions().includes(band) ? band : 'custom');
+    setScriptParam('yearsCustom', band);
+    setScriptParam('family', $('cve-lib-family')?.value || 'any');
+    setScriptParam('kevOnly', Boolean($('cve-lib-kev')?.checked));
+    setScriptParam('maxFamilies', 19);
+    $('script-run-title')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    appendScriptOut(`filters loaded · year ${band} · type ${$('cve-lib-family')?.value || 'any'} · KEV ${$('cve-lib-kev')?.checked ? 'only' : 'either'}`);
+    toast('CVE sweep loaded with the current filters.');
   }
 
   function appendScriptOut(line, kind = '') {
@@ -1841,10 +2275,10 @@ const PAGES = {
     if (push) history.replaceState(null, '', `#${page}`);
     if (page === 'agent') { renderStages(); loadAgentPage(); loadRag().catch(() => {}); }
     if (page === 'burp') loadBurp().catch(() => {});
-    if (page === 'report') renderReport();
+    if (page === 'report') { renderReport(); loadReportPage().catch(() => {}); }
     if (page === 'scans') renderScans(state.scans);
     if (page === 'payloads') { ensurePayloads().catch(() => toast('Payload library unavailable.', true)); loadProbeScans().catch(() => {}); }
-    if (page === 'scripts') { loadScripts().catch((err) => toast(`Script library unavailable: ${err.message}`, true)); loadScriptRuns(); }
+    if (page === 'scripts') { loadScripts().catch((err) => toast(`Script library unavailable: ${err.message}`, true)); loadScriptRuns(); loadCveLibrary().then(() => { if (!state.cve.rows.length) searchCveLibrary(); }).catch(() => {}); }
     if (page === 'profile') loadProfile().catch(() => toast('Profile unavailable.', true));
     if (page === 'console') {
       replayLog();
@@ -2852,8 +3286,12 @@ const PAGES = {
 
     /* Exports are server-rendered from the same report model, so the deck can
        never disagree with what is on screen. */
+    const programSlug = localStorage.getItem('nexus.programSlug') || '';
+    const programSuffix = programSlug ? `?program=${encodeURIComponent(programSlug)}` : '';
     parts.push(h('div', { class: 'rm-actions' },
-          h('a', { class: 'btn primary sm', href: `/api/scans/${encodeURIComponent(scan.id)}/export.pdf`, text: 'Export PDF' })
+          h('a', { class: 'btn primary sm', href: `/api/scans/${encodeURIComponent(scan.id)}/writeup.md${programSuffix}`, text: 'Export writeup (.md)' }),
+          h('a', { class: 'btn sm', href: `/api/scans/${encodeURIComponent(scan.id)}/writeup.html${programSuffix}`, text: 'Export writeup (.html)' }),
+          h('a', { class: 'btn ghost sm', href: `/api/scans/${encodeURIComponent(scan.id)}/export.pdf`, text: 'Export evidence PDF' })
         ));
 
     /* Challenge banner: the single most useful line in the report when a CDN
@@ -3428,23 +3866,82 @@ const PAGES = {
   }
 
   /* ---------------------------------------------------------------- actions */
+  /* The 19 family probes; the registry ids are stable and the label is the
+     probe id (`family-open-redirect`, not the script's `open_redirect`). */
+  const FAMILY_PROBES = [
+    'family-xss', 'family-sqli', 'family-ssrf', 'family-ssti', 'family-lfi',
+    'family-open-redirect', 'family-xxe', 'family-cmdi', 'family-crlf',
+    'family-nosqli', 'family-jwt', 'family-graphql', 'family-proto',
+    'family-cloud-meta', 'family-bypass-403', 'family-cors', 'family-host-header',
+    'family-deser', 'family-jndi',
+  ];
+
+  /* Every preset loads a complete set, not only the fields it overrides: the
+     KEV preset must not leave 19 probes armed when the operator switches back
+     to Quick, and the quick preset must not leave a 2000-request library cap. */
+  const PRESET_BASE = {
+    cveYears: '',
+    cveKevOnly: false,
+    cveMaxFamilies: 6,
+    scriptStage: false,
+    scriptBudget: 600,
+    libraryStage: true,
+    libraryIntrusive: false,
+    libraryBudget: 400,
+    libraryScripts: '',
+    activeProbe: false,
+  };
+
   const PRESETS = {
     quick: { severity: 'critical,high', includeTags: 'cve,exposure,misconfig,default-login,takeover', maxEndpoints: 40, rateLimit: 150, katanaDepth: 2, timeoutMinutes: 20 },
     standard: { severity: 'critical,high', includeTags: '', maxEndpoints: 100, rateLimit: 150, katanaDepth: 2, timeoutMinutes: 45 },
     deep: { severity: 'critical,high,medium', includeTags: '', maxEndpoints: 150, rateLimit: 200, katanaDepth: 3, timeoutMinutes: 60 },
     large: { severity: 'critical,high', includeTags: '', maxEndpoints: 150, rateLimit: 150, katanaDepth: 3, timeoutMinutes: 90, scriptBudget: 6000 },
+    /* KEV + every family: 17 families carry KEV rows and the sweep runs one
+       representative probe per family, so the request cost is the 19 family
+       templates (~12 requests each), not 1,779 CVEs. Rate is deliberately low
+       (10 rps) because the same programmes that publish KEV exploit lists also
+       exclude DoS and rate-limit reports. */
+    kev: {
+      severity: 'critical,high',
+      includeTags: 'cve,exposure,misconfig,default-login',
+      maxEndpoints: 40,
+      rateLimit: 10,
+      katanaDepth: 2,
+      timeoutMinutes: 90,
+      scriptBudget: 800,
+      activeProbe: false,
+      scriptStage: false,
+      libraryStage: true,
+      libraryIntrusive: true,
+      libraryBudget: 2000,
+      libraryScripts: FAMILY_PROBES.join(','),
+      cveYears: 'all',
+      cveKevOnly: true,
+      cveMaxFamilies: 19,
+    },
   };
 
   function applyPreset(name) {
-    const preset = PRESETS[name];
-    if (!preset) return;
+    const preset = { ...PRESET_BASE, ...(PRESETS[name] || {}) };
+    if (!PRESETS[name]) return;
     $('severity').value = preset.severity;
     $('include-tags').value = preset.includeTags;
     $('max-endpoints').value = String(preset.maxEndpoints);
     $('rate').value = String(preset.rateLimit);
     $('depth').value = String(preset.katanaDepth);
-    if ($('script-budget') && preset.scriptBudget) $('script-budget').value = String(preset.scriptBudget);
     $('timeout').value = String(preset.timeoutMinutes);
+    if ($('script-budget')) $('script-budget').value = String(preset.scriptBudget);
+    if ($('script-stage')) $('script-stage').checked = Boolean(preset.scriptStage);
+    if ($('active-probe')) $('active-probe').checked = Boolean(preset.activeProbe);
+    if ($('library-stage')) $('library-stage').checked = Boolean(preset.libraryStage);
+    if ($('library-intrusive')) $('library-intrusive').checked = Boolean(preset.libraryIntrusive);
+    if ($('library-budget')) $('library-budget').value = String(preset.libraryBudget);
+    if ($('library-scripts')) $('library-scripts').value = preset.libraryScripts || '';
+    if ($('cve-years')) $('cve-years').value = preset.cveYears || '';
+    if ($('cve-years-custom')) $('cve-years-custom').value = '';
+    if ($('cve-kev')) $('cve-kev').checked = Boolean(preset.cveKevOnly);
+    if ($('cve-max-families')) $('cve-max-families').value = String(preset.cveMaxFamilies);
   }
 
   function collectOptions() {
@@ -3478,6 +3975,14 @@ const PAGES = {
             libraryIntrusive: Boolean($('library-intrusive')?.checked),
             libraryScripts: $('library-scripts')?.value.trim() || undefined,
             libraryBudget: num('library-budget'),
+            cveYears: (() => {
+              const preset = $('cve-years')?.value || '';
+              if (preset === 'custom') return $('cve-years-custom')?.value.trim() || undefined;
+              return preset || undefined;
+            })(),
+            cveFamily: $('cve-family')?.value || undefined,
+            cveKevOnly: Boolean($('cve-kev')?.checked),
+            cveMaxFamilies: num('cve-max-families'),
       browserSession: Boolean($('browser-session')?.checked),
       credentials: (() => {
         const username = $('login-user')?.value.trim() || '';
@@ -3604,6 +4109,381 @@ const PAGES = {
     }
   }
 
+  /* ------------------------------------------------------- program intake */
+  const programState = { profile: null, text: '', profiles: [] };
+
+  function programModalOpen(open) {
+    const modal = $('program-modal');
+    if (!modal) return;
+    modal.hidden = !open;
+    document.body.classList.toggle('modal-open', open);
+    if (open) {
+      if ($('program-status')) $('program-status').textContent = '';
+      loadProgramProfiles().catch(() => {});
+      setTimeout(() => $('program-text')?.focus(), 40);
+    }
+  }
+
+  function programSummary(profile) {
+    return {
+      name: profile.name || 'Program',
+      assets: profile.assets?.assets?.length || 0,
+      primaryAsset: profile.assets?.primaryAsset || '',
+      prohibitions: profile.prohibitions?.length || 0,
+      exclusions: profile.exclusions?.length || 0,
+      sections: profile.report?.sections?.length || 0,
+      videoRequired: Boolean(profile.report?.videoRequired),
+      manualChecks: profile.config?.manualChecks?.length || 0,
+      conflicts: profile.conflicts?.length || 0,
+    };
+  }
+
+  function renderProgram(data) {
+    const host = $('program-out');
+    if (!host) return;
+    host.replaceChildren();
+    const profile = data.profile;
+    if (!profile) {
+      host.append(h('div', { class: 'empty' }, h('strong', { text: 'No profile' }), h('span', { text: 'Match a policy first.' })));
+      return;
+    }
+    const s = data.summary || programSummary(profile);
+    host.append(h('div', { class: 'program-chips' },
+      h('span', { class: 'badge neutral', text: s.name }),
+      h('span', { class: 'badge neutral', text: `${s.assets} asset(s)` }),
+      h('span', { class: 'badge neutral', text: `${s.prohibitions} prohibition(s)` }),
+      h('span', { class: 'badge neutral', text: `${s.exclusions} exclusion(s)` }),
+      h('span', { class: 'badge neutral', text: `${s.sections} report section(s)` }),
+      s.videoRequired ? h('span', { class: 'badge sev-med', text: 'video required' }) : null,
+      s.manualChecks ? h('span', { class: 'badge neutral', text: `${s.manualChecks} manual check(s)` }) : null
+    ));
+
+    const grid = h('div', { class: 'program-grid' });
+
+    grid.append(h('div', { class: 'program-block' },
+      h('h4', { text: 'Scope' }),
+      kvGrid([
+        ['Primary asset', s.primaryAsset || '—'],
+        ['Test site', profile.assets?.testSite || ''],
+        ['Assets found', (profile.assets?.assets || []).map((row) => row.host).join(', ')],
+      ])));
+    grid.append(h('div', { class: 'program-block' },
+      h('h4', { text: 'Prohibitions → limits' }),
+      (profile.prohibitions || []).length
+        ? h('ul', { class: 'program-list' }, ...profile.prohibitions.map((row) => h('li', { text: row.label })))
+        : h('p', { text: 'No explicit prohibition detected; defaults stay conservative.' })));
+    grid.append(h('div', { class: 'program-block' },
+      h('h4', { text: 'Out-of-scope classes' }),
+      (profile.exclusions || []).length
+        ? h('ul', { class: 'program-list' }, ...profile.exclusions.slice(0, 12).map((row) => h('li', { text: row.label })))
+        : h('p', { text: 'None detected — the generic report gate applies.' }),
+      (profile.exclusions || []).length > 12 ? h('p', { class: 'cve-detail-note', text: `+ ${profile.exclusions.length - 12} more` }) : null));
+    grid.append(h('div', { class: 'program-block' },
+      h('h4', { text: 'Scan configuration match' }),
+      kvGrid([
+        ['Rate limit', `${profile.config?.scanOptions?.rateLimit} req/s`],
+        ['Endpoints', profile.config?.scanOptions?.maxEndpoints],
+        ['Timeout', `${profile.config?.scanOptions?.timeoutMinutes} min`],
+        ['Library stage', profile.config?.scanOptions?.libraryStage ? 'on (safe)' : 'off'],
+        ['Intrusive library', profile.config?.scanOptions?.libraryIntrusive ? 'on' : 'off'],
+        ['Library budget', `${profile.config?.scanOptions?.libraryBudget} requests`],
+        ['Library templates', `${profile.config?.libraryScripts?.length || 0} kept, ${profile.config?.blockedTemplates?.length || 0} blocked`],
+        ['Active probe', profile.config?.scanOptions?.activeProbe ? 'on' : 'off'],
+      ])));
+    if (profile.uploads?.inScope) {
+      grid.append(h('div', { class: 'program-block' },
+        h('h4', { text: 'Upload surface' }),
+        kvGrid([
+          ['Allowed extensions', (profile.uploads.allowedExtensions || []).join(', ')],
+          ['Detector marker', profile.uploads.contentMarker || ''],
+          ['Must render', profile.uploads.shouldRender ? 'yes' : 'n/a'],
+          ['Impact threshold', profile.uploads.impactRequired ? 'full scenario' : '—'],
+        ])));
+    }
+    grid.append(h('div', { class: 'program-block' },
+      h('h4', { text: 'Required report format' }),
+      h('ul', { class: 'program-list' }, ...(profile.report?.sections || []).map((name) => h('li', { text: name }))),
+      h('p', { class: 'cve-detail-note', text: profile.report?.videoRequired ? 'A recorded video is required.' : 'Video not required by the parsed text.' })));
+
+    host.append(grid);
+
+    for (const conflict of profile.conflicts || []) {
+      host.append(h('div', { class: 'program-warn' },
+        h('b', { text: `Conflict: ${conflict.id}` }),
+        h('p', { text: conflict.text }),
+        h('p', { text: `Resolution: ${conflict.resolution}` })));
+    }
+    for (const warning of profile.warnings || []) {
+      host.append(h('div', { class: 'program-warn' }, h('b', { text: 'Warning' }), h('p', { text: warning })));
+    }
+
+    const plan = h('div', { class: 'program-block' },
+      h('h4', { text: 'Safe execution plan' }),
+      ...(profile.plan || []).map((step, index) => h('div', { class: 'program-step' },
+        h('b', { text: `${index + 1}. ${step.title}` }),
+        h('p', { text: step.detail }),
+        (step.limits || []).length
+          ? h('ul', { class: 'program-list' }, ...step.limits.map((line) => h('li', { text: line })))
+          : null)));
+    host.append(plan);
+  }
+
+  async function loadProgramProfiles() {
+    try {
+      const body = await api('/api/program/profiles');
+      programState.profiles = body.profiles || [];
+      const host = $('program-profile');
+      if (host) {
+        const current = host.value;
+        host.replaceChildren(h('option', { value: '', text: '— none —' }));
+        for (const profile of programState.profiles) {
+          host.append(h('option', {
+            value: profile.slug,
+            text: `${profile.name}${profile.primaryAsset ? ` · ${profile.primaryAsset}` : ''}`,
+          }));
+        }
+        if ([...host.options].some((option) => option.value === current)) host.value = current;
+        else if (programState.profile?.slug) host.value = programState.profile.slug;
+      }
+    } catch (_) {
+      /* a missing profiles dir is an empty list, not a failed modal */
+    }
+  }
+
+  async function matchProgram() {
+    const text = $('program-text')?.value || '';
+    if (text.trim().length < 120) return toast('Paste the program policy first (scope + rules + reporting format).', true);
+    const btn = $('btn-program-match');
+    if (btn) { btn.disabled = true; btn.textContent = 'Matching…'; }
+    try {
+      const data = await api('/api/program/intake', {
+        method: 'POST',
+        body: JSON.stringify({ text, name: $('program-name')?.value.trim() || undefined }),
+      });
+      programState.profile = data.profile;
+      programState.text = text;
+      renderProgram(data);
+      if ($('btn-program-apply')) $('btn-program-apply').disabled = false;
+      if ($('btn-program-save')) $('btn-program-save').disabled = false;
+      if ($('program-status')) {
+        $('program-status').textContent = `${data.summary.primaryAsset || 'policy'} · ${data.summary.exclusions} exclusion(s) · ${data.summary.manualChecks} manual check(s) · ${data.summary.conflicts} conflict(s)`;
+      }
+    } catch (err) {
+      toast(err.message || 'Could not match the policy', true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Match configuration'; }
+    }
+  }
+
+  function applyProgramToForm() {
+    const profile = programState.profile;
+    if (!profile) return toast('Match a policy first', true);
+    const options = profile.config?.scanOptions || {};
+    const setNum = (id, value) => { if ($(id) && value !== undefined && value !== null) $(id).value = String(value); };
+    setNum('rate', options.rateLimit);
+    setNum('max-endpoints', options.maxEndpoints);
+    setNum('timeout', options.timeoutMinutes);
+    setNum('script-budget', options.scriptBudget);
+    setNum('library-budget', options.libraryBudget);
+    if ($('exclude-tags') && options.excludeTags) $('exclude-tags').value = options.excludeTags;
+    if ($('library-stage')) $('library-stage').checked = options.libraryStage !== false;
+    if ($('library-intrusive')) $('library-intrusive').checked = options.libraryIntrusive === true;
+    if ($('script-stage')) $('script-stage').checked = options.scriptStage === true;
+    if ($('active-probe')) $('active-probe').checked = options.activeProbe === true;
+    if ($('library-scripts')) $('library-scripts').value = (profile.config?.libraryScripts || []).join(',');
+    state.program = profile;
+    /* Only a saved profile can be attached to a report URL. Storing the slug of
+       an unsaved parse made the report modal link 404 until the operator also
+       pressed Save. */
+    const saved = programState.profiles.some((row) => row.slug === profile.slug);
+    localStorage.setItem('nexus.programSlug', saved ? profile.slug : '');
+    localStorage.setItem('nexus.programName', profile.name || '');
+    if ($('program-status')) {
+      $('program-status').textContent = `Applied to the scan form · ${profile.config?.libraryScripts?.length || 0} library templates · ${options.rateLimit} req/s · ${options.libraryBudget} request cap`;
+    }
+    toast(`Applied ${profile.name} limits to the scan form.`);
+  }
+
+  async function saveProgramProfile() {
+    const text = programState.text || $('program-text')?.value || '';
+    if (!text.trim()) return toast('Match a policy first', true);
+    const btn = $('btn-program-save');
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+    try {
+      const data = await api('/api/program/profiles', {
+        method: 'POST',
+        body: JSON.stringify({ text, name: $('program-name')?.value.trim() || programState.profile?.name }),
+      });
+      programState.profile = data.profile;
+      localStorage.setItem('nexus.programSlug', data.slug);
+      localStorage.setItem('nexus.programName', data.profile?.name || '');
+      await loadProgramProfiles();
+      if ($('program-profile')) $('program-profile').value = data.slug;
+      if ($('btn-program-delete')) $('btn-program-delete').disabled = false;
+      if ($('program-status')) $('program-status').textContent = `Saved as ${data.slug} · config/programs/${data.slug}.json`;
+      toast(`Program profile saved · ${data.slug}`);
+    } catch (err) {
+      toast(err.message || 'Could not save the profile', true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save profile'; }
+    }
+  }
+
+  async function selectProgramProfile(slug) {
+    if (!slug) {
+      programState.profile = null;
+      if ($('btn-program-delete')) $('btn-program-delete').disabled = true;
+      return;
+    }
+    try {
+      const body = await api(`/api/program/profiles/${encodeURIComponent(slug)}`);
+      programState.profile = body.profile;
+      renderProgram({ ok: true, profile: body.profile, summary: programSummary(body.profile) });
+      if ($('program-name')) $('program-name').value = body.profile.name || '';
+      if ($('btn-program-apply')) $('btn-program-apply').disabled = false;
+      if ($('btn-program-delete')) $('btn-program-delete').disabled = false;
+      if ($('program-status')) $('program-status').textContent = `Loaded ${body.profile.name} · ${body.profile.assets?.primaryAsset || ''}`;
+      localStorage.setItem('nexus.programSlug', slug);
+    } catch (err) {
+      toast(err.message || 'Could not load the profile', true);
+    }
+  }
+
+  async function deleteProgramProfile() {
+    const slug = programState.profile?.slug || $('program-profile')?.value;
+    if (!slug) return;
+    try {
+      await api(`/api/program/profiles/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+      programState.profile = null;
+      if ($('program-name')) $('program-name').value = '';
+      if ($('btn-program-apply')) $('btn-program-apply').disabled = true;
+      if ($('btn-program-delete')) $('btn-program-delete').disabled = true;
+      localStorage.removeItem('nexus.programSlug');
+      await loadProgramProfiles();
+      toast(`Removed ${slug}`);
+    } catch (err) {
+      toast(err.message || 'Could not remove the profile', true);
+    }
+  }
+
+  /* ------------------------------------------------------------ report page */
+  const REPORT_SECTIONS = [
+    'Affected target, feature, or URL',
+    'Description of problem',
+    'Impact of the issue',
+    'Steps to reproduce',
+    'Proof of Concept',
+    'Is knowledge of this issue currently public?',
+  ];
+  const reportPage = { scans: [], programs: [] };
+
+  async function loadReportPage() {
+    let scanBody = { scans: [] };
+    let programBody = { profiles: [] };
+    try {
+      [scanBody, programBody] = await Promise.all([
+        api('/api/scans').catch(() => ({ scans: [] })),
+        api('/api/program/profiles').catch(() => ({ profiles: [] })),
+      ]);
+    } catch (_) { /* the page still renders with the empty states */ }
+    reportPage.scans = scanBody.scans || [];
+    reportPage.programs = programBody.profiles || [];
+
+    const scanHost = $('report-scan');
+    if (scanHost) {
+      const current = scanHost.value;
+      scanHost.replaceChildren();
+      if (!reportPage.scans.length) scanHost.append(h('option', { value: '', text: 'No scans yet' }));
+      for (const scan of reportPage.scans.slice(0, 40)) {
+        scanHost.append(h('option', {
+          value: scan.id,
+          text: `${scan.id} · ${scan.status || 'unknown'}${scan.apex_domain ? ` · ${scan.apex_domain}` : ''}`,
+        }));
+      }
+      if ([...scanHost.options].some((option) => option.value === current)) scanHost.value = current;
+      else if (scanHost.options.length) scanHost.value = scanHost.options[0].value;
+    }
+
+    const programHost = $('report-program');
+    if (programHost) {
+      const current = programHost.value;
+      programHost.replaceChildren(h('option', { value: '', text: 'Generic HackerOne format' }));
+      for (const profile of reportPage.programs) {
+        programHost.append(h('option', { value: profile.slug, text: `${profile.name}${profile.primaryAsset ? ` · ${profile.primaryAsset}` : ''}` }));
+      }
+      const stored = localStorage.getItem('nexus.programSlug') || '';
+      if (current && [...programHost.options].some((option) => option.value === current)) programHost.value = current;
+      else if (stored && [...programHost.options].some((option) => option.value === stored)) programHost.value = stored;
+    }
+    await renderReportPreview();
+  }
+
+  function reportScanId() { return $('report-scan')?.value || ''; }
+  function reportProgramSlug() { return $('report-program')?.value || ''; }
+
+  function updateReportLinks() {
+    const id = reportScanId();
+    const slug = reportProgramSlug();
+    const suffix = slug ? `?program=${encodeURIComponent(slug)}` : '';
+    const setLink = (elementId, href) => {
+      const link = $(elementId);
+      if (!link) return;
+      if (!href) {
+        link.removeAttribute('href');
+        link.setAttribute('aria-disabled', 'true');
+      } else {
+        link.href = href;
+        link.removeAttribute('aria-disabled');
+      }
+    };
+    setLink('report-md-link', id ? `/api/scans/${encodeURIComponent(id)}/writeup.md${suffix}` : '');
+    setLink('report-html-link', id ? `/api/scans/${encodeURIComponent(id)}/writeup.html${suffix}` : '');
+    setLink('report-pdf-link', id ? `/api/scans/${encodeURIComponent(id)}/export.pdf` : '');
+    if (slug) localStorage.setItem('nexus.programSlug', slug);
+  }
+
+  async function renderReportPreview() {
+    const host = $('report-preview');
+    updateReportLinks();
+    if (!host) return;
+    host.replaceChildren();
+    const id = reportScanId();
+    if (!id) {
+      host.append(h('div', { class: 'empty' }, h('strong', { text: 'Pick a scan' }), h('span', { text: 'The writeup is generated from that scan’s persisted findings.' })));
+      return;
+    }
+    try {
+      const [data, profileBody] = await Promise.all([
+        api(`/api/scans/${encodeURIComponent(id)}/report`),
+        reportProgramSlug()
+          ? api(`/api/program/profiles/${encodeURIComponent(reportProgramSlug())}`).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const profile = profileBody?.profile || null;
+      const counts = data.counts || {};
+      const sections = profile?.report?.sections?.length ? profile.report.sections : REPORT_SECTIONS;
+      host.append(h('div', { class: 'report-programs' },
+        h('div', { class: 'report-program-row' }, h('b', { text: `${data.total || 0} finding(s)` }), '·',
+          `${counts.Critical || 0} Critical · ${counts.High || 0} High · ${counts.Med || 0} Med · ${counts.Low || 0} Low`),
+        h('div', { class: 'report-program-row' },
+          h('b', { text: profile ? profile.name : 'Generic HackerOne format' }),
+          profile?.assets?.primaryAsset ? `· ${profile.assets.primaryAsset}` : ''),
+        profile?.report?.videoRequired
+          ? h('div', { class: 'report-program-row' }, h('b', { text: 'Video' }), 'required — attach the recorded walkthrough')
+          : null));
+      host.append(h('div', { class: 'report-sections' },
+        ...sections.map((name) => h('span', {}, h('i', { text: '✓' }), name))));
+      if (profile?.config?.reportGate?.excludedClasses?.length) {
+        host.append(h('p', { class: 'hint', text: `Program gate: report classes ${profile.config.reportGate.excludedClasses.join(', ')} are flagged as out of scope.` }));
+      }
+      if (data.challenge || (data.blockedHosts || []).length) {
+        host.append(h('p', { class: 'hint', text: 'Coverage note: some live URLs answered with a bot challenge and were excluded from crawling and templates.' }));
+      }
+    } catch (err) {
+      host.append(h('div', { class: 'empty' }, h('strong', { text: 'Writeup unavailable' }), h('span', { text: err.message || 'Could not load the scan report' })));
+    }
+  }
+
   /* ---------------------------------------------------------------- wiring */
   $('scan-form').addEventListener('submit', startScan);
   $('btn-kill').addEventListener('click', killAll);
@@ -3689,6 +4569,52 @@ const PAGES = {
   if ($('btn-probe')) $('btn-probe').addEventListener('click', runProbeFromUi);
   if ($('btn-script-run')) $('btn-script-run').addEventListener('click', runSelectedScript);
   if ($('btn-script-refresh')) $('btn-script-refresh').addEventListener('click', () => loadScriptRuns());
+  if ($('btn-cve-build')) $('btn-cve-build').addEventListener('click', () => buildCveCatalog());
+  if ($('btn-cve-search')) $('btn-cve-search').addEventListener('click', () => searchCveLibrary());
+  if ($('btn-cve-reset')) $('btn-cve-reset').addEventListener('click', () => resetCveFilters());
+  if ($('btn-cve-preview')) $('btn-cve-preview').addEventListener('click', () => previewCveBand());
+  if ($('btn-cve-open')) $('btn-cve-open').addEventListener('click', () => openCveSweep().catch((err) => toast(err.message, true)));
+  if ($('cve-lib-q')) {
+    $('cve-lib-q').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') searchCveLibrary();
+    });
+    $('cve-lib-q').addEventListener('input', debounce(() => searchCveLibrary(), 260));
+  }
+  for (const id of ['cve-lib-family', 'cve-lib-severity', 'cve-lib-kev', 'cve-lib-scannable']) {
+    const el = $(id);
+    if (el) el.addEventListener('change', () => searchCveLibrary());
+  }
+  if ($('cve-lib-years')) $('cve-lib-years').addEventListener('change', () => {
+    const custom = $('cve-lib-years').value === 'custom';
+    if ($('cve-lib-custom-wrap')) $('cve-lib-custom-wrap').hidden = !custom;
+    if (custom) $('cve-lib-custom')?.focus();
+    else searchCveLibrary();
+  });
+  if ($('cve-lib-custom')) {
+    $('cve-lib-custom').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') searchCveLibrary();
+    });
+  }
+  if ($('cve-years')) $('cve-years').addEventListener('change', () => {
+    if ($('cve-years').value === 'custom') $('cve-years-custom')?.focus();
+  });
+
+  /* program conditions modal */
+  if ($('btn-program')) $('btn-program').addEventListener('click', () => programModalOpen(true));
+  if ($('program-modal')) {
+    $('program-modal').addEventListener('click', (event) => {
+      if (event.target.dataset.close || event.target.id === 'pm-close' || event.target.id === 'pm-done') programModalOpen(false);
+    });
+  }
+  if ($('btn-program-match')) $('btn-program-match').addEventListener('click', () => matchProgram());
+  if ($('btn-program-apply')) $('btn-program-apply').addEventListener('click', () => applyProgramToForm());
+  if ($('btn-program-save')) $('btn-program-save').addEventListener('click', () => saveProgramProfile());
+  if ($('btn-program-delete')) $('btn-program-delete').addEventListener('click', () => deleteProgramProfile());
+  if ($('program-profile')) $('program-profile').addEventListener('change', (event) => selectProgramProfile(event.target.value));
+
+  /* report page */
+  if ($('report-scan')) $('report-scan').addEventListener('change', () => renderReportPreview());
+  if ($('report-program')) $('report-program').addEventListener('change', () => renderReportPreview());
   if ($('script-search')) {
     $('script-search').addEventListener('input', (event) => {
       state.script.query = event.target.value || '';

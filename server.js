@@ -40,9 +40,12 @@ const burpBridge = require('./lib/burp');
 const { BurpMirror } = require('./lib/burp-mirror');
 const rag = require('./lib/rag');
 const writeups = require('./lib/writeups');
+const programPolicy = require('./lib/program-policy');
+const writeupExport = require('./lib/writeup-export');
 const cveFeed = require('./lib/cve');
 const kbIndex = require('./lib/kb-index');
 const cveRef = require('./lib/cve-reference');
+const cveCatalog = require('./lib/cve-catalog');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
 const { runLibraryStage, DEFAULT_TEMPLATES: LIBRARY_TEMPLATES } = require('./lib/library-stage');
@@ -1940,6 +1943,10 @@ const DEFAULT_SCAN_OPTIONS = {
         libraryScripts: [],
         libraryIntrusive: false,
         libraryBudget: 400,
+        cveYears: '',
+        cveFamily: '',
+        cveKevOnly: false,
+        cveMaxFamilies: 6,
         proxy: process.env.NEXUS_PROXY || '',
   };
 
@@ -2142,6 +2149,26 @@ function normaliseScanOptions(raw) {
   const libraryBudget = bounded(body.libraryBudget, DEFAULT_SCAN_OPTIONS.libraryBudget, 20, 5000);
   if (libraryBudget === null) errors.push('libraryBudget: 20-5000 requests');
   else options.libraryBudget = libraryBudget;
+
+  /* Optional CVE band. Selecting a band is the operator saying "I want this
+     corpus tested", but the family probes it adds are payload-sending
+     templates and still need libraryIntrusive. The band only chooses which
+     probes; it never bypasses the gate. */
+  if (body.cveYears !== undefined && body.cveYears !== null && String(body.cveYears).trim() !== '') {
+    const band = cveCatalog.parseYears(body.cveYears);
+    if (!band.ok) errors.push(`cveYears: ${band.detail}`);
+    else options.cveYears = String(body.cveYears).trim().slice(0, 40);
+  }
+  if (body.cveFamily !== undefined) {
+    const family = String(body.cveFamily || '').trim().toLowerCase();
+    if (family && !/^[a-z0-9_]{2,24}$/.test(family)) errors.push('cveFamily: lowercase family id (open_redirect)');
+    else options.cveFamily = family;
+  }
+  options.cveKevOnly = body.cveKevOnly === true;
+  const cveMaxFamilies = bounded(body.cveMaxFamilies, DEFAULT_SCAN_OPTIONS.cveMaxFamilies, 1, 19);
+  if (cveMaxFamilies === null) errors.push('cveMaxFamilies: 1-19 probes');
+  else options.cveMaxFamilies = cveMaxFamilies;
+  if (options.cveYears) options.libraryStage = true;
 
   /* Login credentials. Held in memory for this scan only: they are handed to
      the browser, never written to the database or the log. */
@@ -4999,6 +5026,67 @@ app.get('/api/writeups/:id', (req, res) => {
   });
 });
 
+/* ----------------------------- program intake ---------------------------- *
+ * A pasted policy becomes a scan profile. The parser is pure (no fetch), and
+ * the configuration it returns is a patch the console can preview before it
+ * applies anything. The library allowlist is computed here because it needs
+ * the registry's shipped template list, which the parser deliberately does not
+ * import.
+ * ------------------------------------------------------------------------ */
+function withProgramAllowlist(parsed) {
+  if (!parsed.ok) return parsed;
+  const blocked = new Set(parsed.profile.config?.blockedTemplates || []);
+  const allowed = LIBRARY_TEMPLATES.filter((id) => !blocked.has(id));
+  parsed.profile.config.libraryScripts = allowed.length ? allowed : ['exposed-files'];
+  parsed.profile.config.libraryCount = allowed.length;
+  return parsed;
+}
+
+function programBody(req) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const text = typeof body.text === 'string' ? body.text : '';
+  if (!text.trim()) return { error: 'MISSING_POLICY_TEXT' };
+  /* express.json is mounted with a 128 KB limit; reject here with the same
+     number so the operator never sees a bare 413 from the body parser. */
+  if (text.length > 120_000) return { error: 'POLICY_TOO_LARGE' };
+  return { text, name: typeof body.name === 'string' ? body.name.slice(0, 80) : undefined, slug: typeof body.slug === 'string' ? body.slug.slice(0, 80) : undefined };
+}
+
+app.post('/api/program/intake', (req, res) => {
+  const body = programBody(req);
+  if (body.error) return res.status(400).json({ ok: false, error: body.error, detail: body.error === 'MISSING_POLICY_TEXT' ? 'paste the policy text first' : 'policy text is larger than 120 KB' });
+  const parsed = withProgramAllowlist(programPolicy.parse(body.text, { name: body.name, slug: body.slug }));
+  if (!parsed.ok) return res.status(400).json(parsed);
+  res.json(parsed);
+});
+
+app.get('/api/program/profiles', (req, res) => {
+  res.json({ ok: true, profiles: programPolicy.list(), dir: 'config/programs' });
+});
+
+app.post('/api/program/profiles', (req, res) => {
+  const body = programBody(req);
+  if (body.error) return res.status(400).json({ ok: false, error: body.error });
+  const parsed = withProgramAllowlist(programPolicy.parse(body.text, { name: body.name, slug: body.slug }));
+  if (!parsed.ok) return res.status(400).json(parsed);
+  const stored = programPolicy.saveProfile(parsed.profile);
+  store.audit('program.save', { slug: parsed.profile.slug, asset: parsed.profile.assets?.primaryAsset || '' });
+  res.status(201).json({ ok: true, ...stored, profile: parsed.profile });
+});
+
+app.get('/api/program/profiles/:slug', (req, res) => {
+  const loaded = programPolicy.load(req.params.slug);
+  if (!loaded.ok) return res.status(404).json(loaded);
+  res.json(loaded);
+});
+
+app.delete('/api/program/profiles/:slug', (req, res) => {
+  const removed = programPolicy.remove(req.params.slug);
+  if (!removed.ok) return res.status(404).json(removed);
+  store.audit('program.remove', { slug: removed.removed });
+  res.json(removed);
+});
+
 app.get('/api/payloads', (req, res) => {
   const rows = hunt.search({
     family: req.query.family,
@@ -5203,6 +5291,52 @@ app.get('/api/scans/:id/export.pdf', asyncRoute(async (req, res) => {
   store.audit('report.export', { scanId: req.params.id, format: 'pdf', bytes: buffer.length });
   sendExport(res, buffer, req.params.id, 'pdf', 'application/pdf');
 }));
+
+/* Bug-bounty writeup: the same report model, rendered against the required
+   section list. A saved program profile (`?program=<slug>`) supplies that list,
+   the video requirement and the excluded-class gate. */
+function writeupContext(req) {
+  const data = buildScanReport(req.params.id);
+  if (!data) return { error: 'SCAN_NOT_FOUND', status: 404 };
+  const slug = String(req.query.program || '').trim();
+  if (!slug) return { data, program: null };
+  const loaded = programPolicy.load(slug);
+  if (!loaded.ok) return { error: loaded.error, detail: loaded.detail, status: 404 };
+  return { data, program: loaded.profile };
+}
+
+function sendAttachment(res, buffer, filename, contentType) {
+  res.setHeader('Content-Type', `${contentType}; charset=utf-8`);
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Content-Length', String(Buffer.byteLength(buffer)));
+  res.send(buffer);
+}
+
+app.get('/api/scans/:id/writeup.md', (req, res) => {
+  const ctx = writeupContext(req);
+  if (ctx.error) return res.status(ctx.status || 400).json({ ok: false, error: ctx.error, detail: ctx.detail });
+  const markdown = writeupExport.renderMarkdown(ctx.data, { program: ctx.program });
+  store.audit('report.export', {
+    scanId: req.params.id,
+    format: 'writeup.md',
+    program: ctx.program?.slug || null,
+    bytes: Buffer.byteLength(markdown),
+  });
+  sendAttachment(res, markdown, `nexus-${req.params.id}-writeup.md`, 'text/markdown');
+});
+
+app.get('/api/scans/:id/writeup.html', (req, res) => {
+  const ctx = writeupContext(req);
+  if (ctx.error) return res.status(ctx.status || 400).json({ ok: false, error: ctx.error, detail: ctx.detail });
+  const html = writeupExport.renderHtml(ctx.data, { program: ctx.program });
+  store.audit('report.export', {
+    scanId: req.params.id,
+    format: 'writeup.html',
+    program: ctx.program?.slug || null,
+    bytes: Buffer.byteLength(html),
+  });
+  sendAttachment(res, html, `nexus-${req.params.id}-writeup.html`, 'text/html');
+});
 
 /* PPTX export removed: no bounty platform or client workflow consumes a slide
    deck, the Markdown/PDF report already carries the same findings, and it was
@@ -5521,6 +5655,144 @@ app.get('/api/cve/recent', (req, res) => {
   });
   res.json({ ok: true, total: result.total, count: result.rows.length, rows: result.rows, meta: cveFeed.meta() });
 });
+
+/* ------------------------------ CVE library ------------------------------ *
+ * The catalog answers "which probe tests this year band" without generating a
+ * module per CVE. Declared before /api/cve/:id so "library" is not read as a
+ * CVE id by the feed route.
+ * ------------------------------------------------------------------------ */
+app.get('/api/cve/library', (req, res) => {
+  const doc = cveCatalog.describe();
+  res.status(doc.ok ? 200 : 404).json(doc);
+});
+
+/* One row shape for the browser: the catalog row plus the family script that
+   would actually run for it. A CVE with no family is deliberately `probe:null`
+   - it is inventory, not coverage. */
+function cveProbeFor(family) {
+  const script = family ? FAMILY_SCRIPTS.get(family) : null;
+  if (!script) return null;
+  return {
+    family: script.id,
+    name: script.name,
+    severity: script.severity,
+    cwe: script.cwe,
+    verify: script.verify,
+    selector: script.selector,
+    payloads: script.payloads,
+    cost: script.cost,
+    ladder: script.ladder,
+    templateId: script.templateId,
+    probeId: `family-${String(script.id).replace(/_/g, '-')}`,
+    runnable: Number(script.payloads || 0) > 0,
+  };
+}
+
+app.get('/api/cve/library/facets', asyncRoute(async (req, res) => {
+  const result = await cveCatalog.facets();
+  const status = result.ok ? 200 : (result.error === 'CATALOG_MISSING' ? 409 : 400);
+  res.status(status).json(result);
+}));
+
+/* The unified library read: filter by year / type / id / severity / KEV and
+   "can this repo probe it", with the probe attached to every row so the row
+   can expand in place instead of opening a second library. */
+app.get('/api/cve/library/rows', asyncRoute(async (req, res) => {
+  const result = await cveCatalog.select({
+    years: req.query.years,
+    family: req.query.family,
+    severity: req.query.severity,
+    kevOnly: req.query.kevOnly === '1' || req.query.kevOnly === 'true',
+    scannableOnly: req.query.scannable === '1' || req.query.scannable === 'true',
+    q: req.query.q,
+    limit: req.query.limit,
+    offset: req.query.offset,
+  });
+  if (result.ok) {
+    result.rows = result.rows.map((row) => ({ ...row, probe: cveProbeFor(row.family) }));
+  }
+  const status = result.ok ? 200 : (result.error === 'CATALOG_MISSING' ? 409 : 400);
+  res.status(status).json(result);
+}));
+
+app.get('/api/cve/library/row/:id', asyncRoute(async (req, res) => {
+  const found = await cveCatalog.lookup(req.params.id);
+  if (!found.ok) {
+    return res.status(found.error === 'CATALOG_MISSING' ? 409 : 404).json(found);
+  }
+  /* The NVD index carries the human-readable half (summary, CVSS metadata,
+     CPE count). A missing index is not a failed lookup: the catalog row and
+     the probe still answer the question. */
+  let reference = null;
+  try {
+    reference = cveRef.lookup(found.id);
+  } catch (err) {
+    reference = { ok: false, error: 'REFERENCE_UNAVAILABLE', detail: String(err.message || err).slice(0, 200) };
+  }
+  const probe = cveProbeFor(found.row.family);
+  res.json({
+    ok: true,
+    cve: {
+      ...found.row,
+      summary: reference?.cve?.summary || '',
+      published: reference?.cve?.published || '',
+      modified: reference?.cve?.modified || '',
+    },
+    kev: reference?.kev || null,
+    reference: reference?.ok
+      ? {
+        primitive: reference.primitive,
+        classifiedVia: reference.classifiedVia,
+        proof: reference.proof,
+        shapeNote: reference.shapeNote,
+        probeHint: reference.probeHint,
+      }
+      : reference,
+    probe,
+    runnable: Boolean(probe && probe.runnable),
+    catalogTotal: found.catalogTotal,
+    catalogKev: found.catalogKev,
+  });
+}));
+
+app.get('/api/cve/library/select', asyncRoute(async (req, res) => {
+  const result = await cveCatalog.select({
+    years: req.query.years,
+    family: req.query.family,
+    severity: req.query.severity,
+    kevOnly: req.query.kevOnly === '1' || req.query.kevOnly === 'true',
+    scannableOnly: req.query.scannable === '1' || req.query.scannable === 'true',
+    q: req.query.q,
+    limit: req.query.limit,
+    offset: req.query.offset,
+  });
+  const status = result.ok ? 200 : (result.error === 'CATALOG_MISSING' ? 409 : 400);
+  res.status(status).json(result);
+}));
+
+app.get('/api/cve/library/representatives', asyncRoute(async (req, res) => {
+  const result = await cveCatalog.representatives({
+    years: req.query.years,
+    family: req.query.family,
+    severity: req.query.severity,
+    kevOnly: req.query.kevOnly === '1' || req.query.kevOnly === 'true',
+    scannableOnly: req.query.scannable === '1' || req.query.scannable === 'true',
+    maxFamilies: req.query.maxFamilies,
+    perFamily: req.query.perFamily,
+  });
+  const status = result.ok ? 200 : (result.error === 'CATALOG_MISSING' ? 409 : 400);
+  res.status(status).json(result);
+}));
+
+/* Rebuild on demand: the NVD index is rebuilt by tools/build-kb.py, and the
+   catalog has to be derived from it before a band can answer honestly. */
+app.post('/api/cve/library/build', asyncRoute(async (req, res) => {
+  const result = await cveCatalog.buildCatalog({ log: (line) => console.log(line) });
+  if (!result.ok) {
+    return res.status(result.error === 'INDEX_MISSING' ? 409 : 500).json(result);
+  }
+  res.json({ ok: true, catalog: result.catalog, manifest: cveCatalog.describe() });
+}));
 
 app.get('/api/cve/:id', (req, res) => {
   const row = cveFeed.lookup(req.params.id);
