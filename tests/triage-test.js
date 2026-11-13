@@ -141,6 +141,72 @@ const rows = store.findingsForTarget(target.id);
 assert('listFindings exposes confidence', rows.every((row) => 'confidence' in row));
 assert('listFindings exposes triage', rows.every((row) => 'triage' in row));
 
+/* ------------------------------------------------- edge responses (the real FPs) */
+/*
+ * Every case below is a shape taken from a real two-scan run where 11 findings
+ * were produced and roughly 8 were false. The gate must refuse to treat an edge
+ * response as evidence about the application, and must NOT over-close: a
+ * finding with no status and no blocking evidence keeps its confidence rules.
+ */
+
+const cfChallenge = '<!DOCTYPE html><html><head><title>Just a moment...</title></head><body></body></html>';
+
+const challenged = triage.triage({
+  severity: 'Critical', confidence: 'confirmed', endpoint: 'https://cf.test/a',
+  status: 403, evidence: { status: 403, sample: cfChallenge },
+}, { templateId: 'cmd-injection' });
+assert('a Cloudflare challenge body closes the finding', challenged.verdict === 'close', challenged.triage);
+assert('the triage names the challenge', String(challenged.triage).includes('challenge'), challenged.triage);
+
+const bare403 = triage.triage({
+  severity: 'High', confidence: 'confirmed', endpoint: 'https://w.test/a',
+  status: 403, evidence: { status: 403 },
+}, { templateId: 'ssrf-internal' });
+assert('a bare 403 closes the finding', bare403.verdict === 'close', bare403.triage);
+assert('a bare 403 is classed as a block', String(bare403.triage).includes('waf-block'), bare403.triage);
+
+const assessed404 = triage.triage({
+  severity: 'Low', confidence: 'confirmed', endpoint: 'https://n.test/',
+  status: 404, evidence: { status: 404 },
+}, { templateId: 'clickjacking' });
+assert('a finding measured on a 404 page closes', assessed404.verdict === 'close', assessed404.triage);
+assert('the 404 case is named', String(assessed404.triage).includes('not-found'), assessed404.triage);
+
+const real200 = triage.triage({
+  severity: 'High', confidence: 'confirmed', endpoint: 'https://ok.test/a',
+  status: 200, evidence: { status: 200, controlDiffers: true },
+}, { templateId: 'sqli-error' });
+assert('a real 200 with a control still stands', real200.verdict === 'keep' && real200.severity === 'High');
+
+const unstated = triage.triage({
+  severity: 'High', confidence: 'likely', endpoint: 'https://u.test/a',
+  evidence: { baselineMs: 404, payloadMs: 2629, deltaMs: 2225 },
+}, { templateId: 'sqli-time' });
+assert('a finding with no status is not closed as blocked', unstated.verdict === 'keep', unstated.triage);
+
+const expectOk = triage.triage({
+  severity: 'High', confidence: 'confirmed', endpoint: 'https://e.test/.env',
+  status: 200, expectStatus: 200, evidence: { status: 200, controlDiffers: true },
+}, { templateId: 'exposed-env-file' });
+assert('a check that expects a 200 is not closed for seeing one', expectOk.verdict === 'keep');
+
+/* ------------------------------------------------------- classifier units */
+
+const waf = require('../lib/waf-detect');
+assert('detects a Cloudflare interstitial', waf.classify({ status: 403, body: cfChallenge }).kind === 'challenge');
+const akamai = waf.classify({ status: 403, body: 'Access Denied. Reference #18.abc' });
+assert('an Akamai reference block is refused, not reached', akamai.reached === false, `${akamai.kind}:${akamai.id}`);
+assert('the edge response kind is one of the known gates', ['challenge', 'waf-block', 'not-found', 'error'].includes(akamai.kind), akamai.kind);
+assert('a normal 200 is reached', waf.classify({ status: 200, body: 'hello' }).reached === true);
+assert('a 500 counts as reached (payload may have caused it)', waf.classify({ status: 500, body: 'err' }).reached === true);
+assert('a transport error is not reached', waf.classify({ error: 'ECONNRESET', status: 0 }).reached === false);
+
+const timing = waf.allReached([
+  { status: 404, body: 'not found' },
+  { status: 200, body: 'ok' },
+]);
+assert('allReached flags a mixed run', timing.ok === false && timing.blocked.length === 1, timing.detail);
+
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) { /* temp */ }
 
 console.log(`\n  ${passed} passed, ${failed} failed\n`);

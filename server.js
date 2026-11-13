@@ -3469,10 +3469,22 @@ async function runPipeline(scan, target) {
         })
       );
 
+      /* A template that matched nothing extracted is a signature hit, not a
+         proof. On a real scan a CVE template matched /mcp_message that was
+         answering 403, with extracted:[] - it would have been filed Critical
+         with no evidence in it. Such a row is stored but labelled unproven so
+         it cannot be cited as a finding until someone reproduces it. A CVE
+         match with no extracted result and no response data proves the banner,
+         not the vulnerability. */
+      const extracted = Array.isArray(rec.extracted_results) ? rec.extracted_results : [];
+      const hasResponseData = Boolean(rec.response) || Boolean(rec['response-time']);
+      const matchTriage = (!extracted.length && !hasResponseData)
+        ? 'closed:signature-only'
+        : null;
       store.addFinding({
         targetId: target.id,
         scanId: scan.id,
-        severity,
+        severity: matchTriage ? 'Low' : severity,
         title: String(info.name || templateId).slice(0, 300),
         endpoint,
         verified: false,
@@ -3483,6 +3495,8 @@ async function runPipeline(scan, target) {
            matchers reports several distinct issues, and collapsing them would
            hide findings. */
         matcher: rec['matcher-name'] || '',
+        confidence: matchTriage ? 'heuristic' : 'likely',
+        triage: matchTriage,
       });
       inserted += 1;
             scan.counts.findings = inserted;
