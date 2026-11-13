@@ -242,6 +242,22 @@ merged into every scan of it; the path becomes a seed URL. Other schemes,
 credentials in a URL, wildcards, spaces, `..` and ports outside 1-65535 are
 rejected with a reason.
 
+Two ways to narrow that further, for programs that authorise a URL and nothing
+else:
+
+- **`scopeMode: "exact"`** — subfinder never runs, and every discovered host that
+  is not the submitted one is dropped. With a URL target, discovered paths must
+  stay under the submitted path. The run says so up front:
+  `[nexus] exact scope · www.example.com/en/stocks · subdomain enumeration disabled`.
+- **Imported program scope** — the Scope page takes a HackerOne scopes CSV
+  (`identifier,asset_type,…`). URL rows pin host **and** path prefix, wildcard
+  rows cover subdomains, `DOMAIN` rows do not, and store listings are recorded but
+  never scanned. With enforcement on, any target or discovered host outside the
+  list is rejected before a tool starts: `400 NOT_IN_IMPORTED_SCOPE`.
+
+Full matching rules, the asset-type table and the API live in
+[`docs/scope.md`](docs/scope.md).
+
 | Field | Default | Effect |
 |---|---|---|
 | `seedUrls[]` | none | extra in-scope URLs probed alongside subfinder |
@@ -253,6 +269,7 @@ rejected with a reason.
 | `katanaDepth` | `2` | crawl depth, 1-3 |
 | `katanaMaxPages` | `3000` | `katana -mdp`: pages crawled per host; stops one host from producing millions of URLs |
 | `maxEndpoints` | `40` | URLs handed to nuclei; selection reserves 60% for parameterised paths, 25% for other paths, 15% for one root per host |
+| `scopeMode` | `apex` | `exact` = only the submitted host: no subfinder, every other discovered host dropped, paths kept under the submitted path |
 | `skipStages[]` | none | `subfinder`, `dnsx`, `katana`, `nuclei` (httpx is required) |
 | `activeProbe` | `false` | run the payload injector over the discovered endpoints after nuclei |
 | `scriptStage` | `false` | run the 19 family scripts between katana and nuclei |
@@ -451,6 +468,10 @@ into connection failures against a single dead URL.
 |---|---|---|
 | GET | `/api/health` | tools, DB driver, guardrail config |
 | GET/POST | `/api/targets` | create + list; 400 `INVALID_TARGET` / `OUT_OF_SCOPE` / `BLOCKED_ADDRESS` |
+| GET | `/api/scope` | imported program scope: entries, counts, `enforced` flag, source file |
+| POST | `/api/scope/import` | `{ csv, source, enforced }` — parse and store a HackerOne scopes CSV (2 MB) |
+| POST | `/api/scope/enforce` | `{ enforced }` — make the imported list a hard gate |
+| DELETE | `/api/scope` | clear the list (enforcement off) |
 | POST | `/api/scan/start` | `{ targetId }` or `{ target }`, 202 + scanId |
 | GET | `/api/scans`, `/api/scans/:id` | status + persisted terminal history |
 | POST | `/api/scan/kill` | `{ scanId }` or `{ all: true }` |
