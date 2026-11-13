@@ -51,6 +51,7 @@ const cveCatalog = require('./lib/cve-catalog');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
 const { runLibraryStage, DEFAULT_TEMPLATES: LIBRARY_TEMPLATES } = require('./lib/library-stage');
+const reportTemplate = require('./lib/report-template');
 const scriptRegistry = require('./lib/scripts/registry');
 const scriptEngine = require('./lib/scripts/engine');
 const scriptRoles = require('./lib/scripts/roles');
@@ -1957,6 +1958,9 @@ const DEFAULT_SCAN_OPTIONS = {
         libraryScripts: [],
         libraryIntrusive: false,
         libraryBudget: 400,
+    /* Library categories ("known vuln classes") to run in the stage. Empty =
+       the default safe subset; a selection replaces it. */
+    libraryClasses: [],
         cveYears: '',
         cveFamily: '',
         cveKevOnly: false,
@@ -2175,6 +2179,17 @@ function normaliseScanOptions(raw) {
      `libraryScripts` is a comma list or an array of template ids. */
   options.libraryStage = body.libraryStage === true;
   options.libraryIntrusive = body.libraryIntrusive === true;
+  options.libraryClasses = [];
+  if (body.libraryClasses !== undefined) {
+    const raw = Array.isArray(body.libraryClasses)
+      ? body.libraryClasses
+      : String(body.libraryClasses || '').split(',');
+    const wanted = raw.map((value) => String(value || '').trim().toLowerCase()).filter(Boolean);
+    const known = new Map(scriptRegistry.categories().map((row) => [String(row.name).toLowerCase(), row.name]));
+    const bad = wanted.find((value) => !known.has(value));
+    if (bad) errors.push(`libraryClasses: "${bad}" is not a library category`);
+    else options.libraryClasses = [...new Set(wanted.map((value) => known.get(value)))].slice(0, 20);
+  }
   if (body.libraryScripts !== undefined) {
     const raw = Array.isArray(body.libraryScripts)
       ? body.libraryScripts
@@ -2570,12 +2585,17 @@ async function runPipeline(scan, target) {
     };
   };
 
-  /* Every HTTP-speaking tool gets the same exit. subfinder's -proxy only
-     documents HTTP, so a SOCKS URL is not passed there (it queries passive
-     sources, not the target); dnsx/httpx/katana/nuclei accept both. */
+  /* Every HTTP-speaking tool gets the same exit. Two exceptions:
+     - subfinder's -proxy only documents HTTP, so a SOCKS URL is not passed
+       there (it queries passive sources, not the target);
+     - dnsx's -proxy accepts SOCKS5 ONLY. Handing it `http://…` makes the
+       binary exit 1 with "unknown scheme: http", which is why the dnsx stage
+       failed on every scan that used an HTTP proxy. */
   const proxyArgsFor = (tool) => {
     if (!options.proxy) return [];
-    if (/^socks/i.test(options.proxy) && tool === 'subfinder') return [];
+    const socks = /^socks/i.test(options.proxy);
+    if (tool === 'subfinder') return [];
+    if (tool === 'dnsx' && !socks) return [];
     return ['-proxy', options.proxy];
   };
 
@@ -2725,7 +2745,33 @@ async function runPipeline(scan, target) {
 
   /* ---------------- 2. dnsx: resolution filter ---------------- */
   const dnsx = resolveTool('dnsx');
-  if (dnsx.ok && !skip.has('dnsx')) {
+  const dnsxInputs = readLines(subsFile);
+  /* dnsx answers "which of these names resolve". An IP literal is already an
+     answer and dnsx prints nothing for it, so a lab/IP target used to show a
+     scary "resolved 0 hosts" warning for a non-event. */
+  const literalOnly = dnsxInputs.length > 0 && dnsxInputs.every((h) => net.isIP(h));
+
+  if (literalOnly) {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'dnsx',
+      raw: false,
+      data: '[nexus] dnsx skipped · every in-scope host is an IP literal, nothing to resolve',
+      ts: new Date().toISOString(),
+    });
+    stageState(scan.id, 'dnsx', 'skipped', { reason: 'ip-target' });
+    fs.copyFileSync(subsFile, hostsFile);
+    for (const host of dnsxInputs) emitAsset('host', host);
+  } else if (dnsx.ok && !skip.has('dnsx')) {
+    if (options.proxy && !/^socks/i.test(options.proxy)) {
+      broadcast(scan.id, {
+        type: 'warn',
+        scanId: scan.id,
+        stage: 'dnsx',
+        data: 'dnsx runs without the proxy: its -proxy accepts socks5 only, so an http(s) proxy would make it exit 1. DNS queries leave from this host.',
+      });
+    }
     const out = path.join(LOG_DIR, `${scan.id}.dnsx.jsonl`);
     const result = await runStage(
       scan,
@@ -3803,9 +3849,20 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
   /* Script Library preflight. The safe subset is named before the scan starts,
      so the operator knows which advanced checks will run and which are held
      behind the intrusive opt-in. */
-  const libraryIds = Array.isArray(options.libraryScripts) && options.libraryScripts.length
-    ? options.libraryScripts
-    : LIBRARY_TEMPLATES;
+  /* Class selection expands to template ids here too, so the preflight line
+     counts what will actually run instead of naming the default subset. */
+  const classIds = (Array.isArray(options.libraryClasses) && options.libraryClasses.length)
+    ? scriptRegistry.list()
+      .filter((template) => options.libraryClasses
+        .some((name) => String(name).toLowerCase() === String(template.category || '').toLowerCase()))
+      .map((template) => template.id)
+    : [];
+  const libraryIds = [...new Set([
+    ...(Array.isArray(options.libraryScripts) && options.libraryScripts.length
+      ? options.libraryScripts
+      : (classIds.length ? [] : LIBRARY_TEMPLATES)),
+    ...classIds,
+  ])];
   broadcast(scanId, {
     type: 'log',
     scanId,
@@ -4540,6 +4597,29 @@ function recommendFor(finding, proof) {
     references: [],
   };
 }
+
+/* The nine-section bounty template for one finding. JSON by default; add
+   ?format=md to download the Markdown the CLI writes. */
+app.get('/api/findings/:id/template', asyncRoute(async (req, res) => {
+  const finding = store.getFinding(Number(req.params.id));
+  if (!finding) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
+  const target = finding.target_id ? store.getTarget(finding.target_id) : null;
+  const scan = finding.scan_id ? store.getScan(finding.scan_id) : null;
+  let cve = null;
+  const cveId = String(finding.template_id || '');
+  if (/^CVE-\d{4}-\d{4,}$/i.test(cveId)) {
+    try {
+      const row = await cveCatalog.lookup(cveId.toUpperCase());
+      if (row && row.ok) cve = row.row || row;
+    } catch (_) { /* render without it */ }
+  }
+  const doc = reportTemplate.renderFinding({ finding, target, scan, cve });
+  if (req.query.format === 'md') {
+    res.type('text/markdown').send(doc.markdown);
+    return;
+  }
+  res.json({ ok: true, markdown: doc.markdown, meta: doc.meta, sections: doc.sections });
+}));
 
 app.get('/api/findings/:id', (req, res) => {
   const id = Number(req.params.id);

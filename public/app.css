@@ -3764,3 +3764,13 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
   .scope-row > span:nth-child(4),
   .scope-row > span:nth-child(5) { display: none; }
 }
+
+
+/* --------------------------------------------------- library class picker */
+.class-chips { gap: 6px; }
+.class-chip { cursor: pointer; font-size: 11.5px; }
+.class-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}

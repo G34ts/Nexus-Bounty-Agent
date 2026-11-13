@@ -360,6 +360,11 @@
                         <input class="input" id="library-budget" type="number" min="20" max="5000" step="50" value="400" />
                       </div>
                     </div>
+                    <div class="field field--tight">
+                      <label>Vulnerability classes (library)</label>
+                      <div class="multi-row class-chips" id="library-classes" role="group" aria-label="Library vulnerability classes"></div>
+                      <p class="hint">Pick the classes to run their library templates in this scan. Empty = the default safe subset. Intrusive templates still need the opt-in below.</p>
+                    </div>
                     <label class="checkline checkline--compact" for="library-intrusive">
                       <input type="checkbox" id="library-intrusive" />
                       <span>Include intrusive library templates (state-changing; opt-in)</span>

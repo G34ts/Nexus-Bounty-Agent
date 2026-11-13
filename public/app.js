@@ -36,6 +36,7 @@
     assets: [],
     progress: { subdomains: 0, hosts: 0, urls: 0, endpoints: 0, findings: 0 },
     scope: { loaded: false, doc: null },
+    libraryClasses: [],
     progressLine: {},
     logBuffer: [],
     counts: { Critical: 0, High: 0, Med: 0, Low: 0 },
@@ -2261,6 +2262,41 @@ const PAGES = {
   }
 
   /* ------------------------------------------------------------ scope list */
+  /* ------------------------------------------------ library class picker */
+  const LIB_CLASSES = { loaded: false, rows: [] };
+  async function loadLibraryClasses() {
+    if (!$('library-classes') || LIB_CLASSES.loaded) return;
+    try {
+      const body = await api('/api/scripts');
+      LIB_CLASSES.rows = Array.isArray(body.categories) ? body.categories : [];
+      LIB_CLASSES.loaded = true;
+      renderLibraryClasses();
+    } catch (_) { /* the scan still runs the default subset without this list */ }
+  }
+
+  function renderLibraryClasses() {
+    const host = $('library-classes');
+    if (!host) return;
+    const selected = new Set(state.libraryClasses || []);
+    host.replaceChildren();
+    for (const row of LIB_CLASSES.rows) {
+      const name = String(row.name || '');
+      if (!name) continue;
+      host.append(h('button', {
+        type: 'button',
+        class: 'chip class-chip',
+        'aria-pressed': selected.has(name) ? 'true' : 'false',
+        title: `${row.count || 0} template(s) in this class`,
+        onclick: () => {
+          const next = new Set(state.libraryClasses || []);
+          if (next.has(name)) next.delete(name); else next.add(name);
+          state.libraryClasses = [...next];
+          renderLibraryClasses();
+        },
+      }, `${name} · ${row.count || 0}`));
+    }
+  }
+
   async function loadScope(force = false) {
     if (state.scope.loaded && !force) { renderScope(); return; }
     const body = await api('/api/scope');
@@ -4080,6 +4116,7 @@ const PAGES = {
       skipStages,
       activeProbe: Boolean($('active-probe')?.checked),
       scopeMode: $('scope-exact')?.checked ? 'exact' : 'apex',
+      libraryClasses: Array.isArray(state.libraryClasses) ? state.libraryClasses : [],
             scriptStage: Boolean($('script-stage')?.checked),
             libraryStage: Boolean($('library-stage')?.checked),
             libraryIntrusive: Boolean($('library-intrusive')?.checked),
@@ -4980,7 +5017,13 @@ const PAGES = {
     }
   });
 
-  $('preset').addEventListener('change', (event) => applyPreset(event.target.value));
+  $('preset').addEventListener('change', (event) => {
+    state.libraryClasses = [];
+    renderLibraryClasses();
+    applyPreset(event.target.value);
+  });
+
+  loadLibraryClasses();
 
   if ($('btn-scope-import')) {
     $('btn-scope-import').addEventListener('click', () => importScopeCsv());
