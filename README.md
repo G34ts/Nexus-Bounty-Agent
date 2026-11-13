@@ -1204,6 +1204,28 @@ two real scans over HTTP, diff routes, and a guard that
 `/api/findings/:id/history` is not shadowed by `/api/findings/:id`). Both run as
 part of `npm test`.
 
+### Critical report template (submission-ready draft)
+
+A critical is only worth what the report says about it. `scripts/report-template.js`
+renders one finding into the nine sections a program's triage team asks for —
+affected asset, description, impact (technical + business), steps, PoC, public
+knowledge, remediation, supporting evidence, methodology and scope — filled from
+the persisted finding, its scan, the CVE catalog and the KB:
+
+```bash
+node scripts/report-template.js --list --severity Critical
+node scripts/report-template.js --finding 100 --out reports/critical-100.md
+node scripts/report-template.js --latest --severity Critical
+GET /api/findings/100/template          # JSON · ?format=md for the Markdown
+```
+
+CVE-named templates get CWE and family from the catalog, and the class maps to
+MITRE D3FEND controls (SQL injection → `D3-DQSA` Database Query String Analysis).
+Everything the scanner cannot know is left as an explicit `<!-- TODO -->` — the
+business-impact sentences, negative controls, authorisation line — rather than
+invented. The written guide, with what a triager reads first and what gets a
+report closed, is [`docs/report-template-critical.md`](docs/report-template-critical.md).
+
 ### Program policy intake
 
 A pasted bug-bounty policy is a rules-of-engagement document, so it is parsed
