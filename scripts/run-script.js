@@ -36,6 +36,7 @@ Options:
   --roles-file <path>      JSON identities: [{ "name":"victim","cookie":"sid=…" }, …]
   --header <name:value>    extra header (repeatable)
   --insecure               accept self-signed TLS
+  --proxy <url>            http(s):// or socks5://host:port egress
   --confirm                required for intrusive templates
   --json                   print the raw result as JSON
   --list                   list templates
@@ -59,6 +60,7 @@ function parseArgs(argv) {
     else if (arg === '--json') out.json = true;
     else if (arg === '--confirm') out.confirm = true;
     else if (arg === '--insecure') out.insecure = true;
+    else if (arg === '--proxy') out.proxy = argv[++i];
     else if (arg === '--target') out.target = argv[++i];
     else if (arg === '--max') out.max = Number(argv[++i]);
     else if (arg === '--timeout') out.timeout = Number(argv[++i]);
@@ -158,6 +160,8 @@ ${template.name} · ${template.severity} · ${template.category}`);
     cookie: args.cookie,
     headers: args.headers,
     roles: args.rolesRaw,
+    proxy: args.proxy,
+    insecure: args.insecure,
     onEvent: args.json ? null : (event) => {
       if (event.type === 'log') console.log(`  · ${event.data.line}`);
       if (event.type === 'finding') console.log(`  HIT ${event.data.severity} ${event.data.title}`);

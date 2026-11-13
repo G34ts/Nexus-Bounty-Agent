@@ -300,10 +300,20 @@ consume more than 15% while real paths exist. The console logs the funnel:
 ### Egress proxy / VPN
 
 Put the scan behind an HTTP(S) or SOCKS5 proxy with `proxy` (UI: **Egress proxy
-/ VPN exit**) or `NEXUS_PROXY`. All five tools receive `-proxy`; the Node probe
-uses an undici dispatcher for HTTP(S) and `lib/socks5.js` (RFC 1928 CONNECT, with
-optional username/password) for SOCKS5, so the family probes use the same exit
-as the CLI tools instead of being skipped. Before the first target packet the server
+/ VPN exit**) or `NEXUS_PROXY`. Every request source uses it:
+
+- **CLI tools** — subfinder/httpx/katana/nuclei get `-proxy`. dnsx gets it only
+  for `socks5://`: its `-proxy` accepts SOCKS5 alone, and an `http://` value made
+  it exit 1 with `unknown scheme: http` (the stage now skips it for HTTP exits
+  and says DNS leaves direct).
+- **Node probe** — undici dispatcher for HTTP(S), `lib/socks5.js` (RFC 1928,
+  optional auth) for SOCKS5.
+- **Script engine** — `lib/proxy-dial.js` dials both schemes, including a CONNECT
+  tunnel for HTTP proxies, so the raw-socket and last-byte-burst paths sit on the
+  same exit; a refused proxy means the target sees zero requests, not a direct
+  fallback (`tests/proxy-dial-test.js`).
+- **Browser session** — Chromium launches with `proxy: { server }`, so the page
+  that solves a challenge does not reveal the host address. Before the first target packet the server
 checks the exit IP through the proxy - for both schemes - and refuses to start if the check fails, so
 a dead proxy cannot silently fall back to the host address. `socks4://` is rejected: it is a different protocol, not a spelling of SOCKS5.
 

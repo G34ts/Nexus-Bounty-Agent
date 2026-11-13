@@ -2861,11 +2861,11 @@ async function runPipeline(scan, target) {
       } else {
         say(`login failed · ${auth.code || ''} ${auth.reason || ''}`, true);
         say('falling back to an anonymous session', true);
-        session = await browserSession.harvest(bootHost);
+        session = await browserSession.harvest(bootHost, { proxy: options.proxy });
       }
     } else {
       say(`browser session · opening ${bootHost} to clear any JS challenge before probing`);
-      session = await browserSession.harvest(bootHost);
+      session = await browserSession.harvest(bootHost, { proxy: options.proxy });
     }
     if (!session.ok) {
       say(`browser session unavailable · ${session.reason}`, true);
@@ -3636,6 +3636,7 @@ async function executeScriptRun({ runId, template, target, params, options, targ
       roles: options.roles,
       userAgent: options.userAgent,
       delayMs: options.delayMs,
+      proxy: options.proxy,
       onEvent: emit,
     });
   } catch (err) {
