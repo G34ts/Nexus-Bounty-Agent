@@ -18,6 +18,8 @@ config/sessions.json
 config/waf-profile.json
 # local operator identity
 config/operator.json
+# imported program scope (HackerOne CSV): engagement data, not source
+config/scope-targets.json
 # saved program profiles: scope + policy for a live engagement
 config/programs/
 # local binary paths (see tools.example.json)

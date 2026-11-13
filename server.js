@@ -46,6 +46,7 @@ const cveFeed = require('./lib/cve');
 const kbIndex = require('./lib/kb-index');
 const cveRef = require('./lib/cve-reference');
 const proxyPool = require('./lib/proxy-pool');
+const scopeTargets = require('./lib/scope-targets');
 const cveCatalog = require('./lib/cve-catalog');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
@@ -608,6 +609,13 @@ async function vetTarget(rawTarget, opts = {}) {
     return { ok: false, code: 'OUT_OF_SCOPE', reason: `${domain} matches the out-of-scope list` };
   }
 
+  /* An imported program list is authoritative when enforcement is on: a target
+     that is not on it is rejected here, before any tool starts. */
+  const imported = scopeTargets.allows(opts.url || domain);
+  if (!imported.ok) {
+    return { ok: false, code: 'NOT_IN_IMPORTED_SCOPE', reason: `${imported.reason} (config/scope-targets.json)` };
+  }
+
   const stored = opts.targetRecord || store.getTargetByDomain(domain);
   const extraCidrs = [];
   if (stored?.blacklist_cidrs) {
@@ -645,8 +653,13 @@ function rewriteLabAlias(url, apex) {
   return String(url).replace(/\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?=[:/]|$)/i, `//${apex}`);
 }
 
-function validateDiscoveredHost(host, apex) {
+function validateDiscoveredHost(host, apex, exactHost = null) {
   const h = String(host || '').trim().toLowerCase();
+  /* Exact mode: one host, nothing else. Checked before the apex rule so the
+     rejection says why instead of "escapes apex scope". */
+  if (exactHost && h !== String(exactHost).toLowerCase()) {
+    return { ok: false, reason: `host is outside exact scope ${exactHost}` };
+  }
   const apexIsIp = net.isIPv4(String(apex || ''));
   if (net.isIPv4(h) || apexIsIp) {
     if (h !== String(apex || '').toLowerCase()) {
@@ -1948,6 +1961,9 @@ const DEFAULT_SCAN_OPTIONS = {
         cveFamily: '',
         cveKevOnly: false,
         cveMaxFamilies: 6,
+    /* 'apex' = apex plus discovered subdomains (the old behaviour);
+       'exact' = only the host the operator submitted. */
+    scopeMode: 'apex',
     /* Egress: 'off' direct, 'manual' one operator-supplied proxy, 'auto'
        scraped + verified public pool with rotation. Auto is opt-in per scan;
        the default stays direct so nothing changes for a scan that never asked. */
@@ -2140,6 +2156,13 @@ function normaliseScanOptions(raw) {
   /* Optional payload-injector pass after nuclei. Off by default: it turns a
      passive recon run into an active one, and the operator should choose that. */
   options.activeProbe = body.activeProbe === true;
+
+  /* Scope shape for this scan. 'exact' disables subdomain enumeration and
+     rejects any discovered host that is not the one submitted, which is what a
+     program that lists a single URL expects. */
+  const scopeMode = String(body.scopeMode || 'apex').toLowerCase();
+  if (!['apex', 'exact'].includes(scopeMode)) errors.push('scopeMode: apex or exact');
+  else options.scopeMode = scopeMode;
 
   /* Optional family-script stage between katana and nuclei. It turns the
      passive endpoint list into an active one before the template scan, so a
@@ -2469,6 +2492,56 @@ async function runPipeline(scan, target) {
   };
 
   const options = scan.options || DEFAULT_SCAN_OPTIONS;
+  /* Scope shape for this scan.
+     exact   - one host, the one the operator named; subfinder never runs and
+               any other host the tools return is dropped.
+     imported- a HackerOne CSV was imported and enforcement is on, so every URL
+               must match an entry (host, plus the listed path for URL rows). */
+  const exactScope = options.scopeMode === 'exact';
+  const exactHost = (() => {
+    if (!exactScope) return null;
+    try {
+      return new URL(options.seedUrls[0]).hostname.toLowerCase();
+    } catch (_) {
+      return String(apex || '').toLowerCase();
+    }
+  })();
+  const seedPath = (() => {
+    if (!exactScope || !options.seedUrls || !options.seedUrls[0]) return '';
+    try {
+      const pathname = new URL(options.seedUrls[0]).pathname.replace(/\/+$/, '');
+      return pathname === '' ? '' : pathname;
+    } catch (_) { return ''; }
+  })();
+  const importedScope = scopeTargets.enforced() ? scopeTargets.readDoc() : null;
+
+  /** URL-level gate. Hosts are checked by validateDiscoveredHost; this adds the
+      path prefix for a submitted URL and the imported list for everything. */
+  const allowUrl = (rawUrl) => {
+    let parsed;
+    try { parsed = new URL(String(rawUrl)); } catch (_) { return false; }
+    if (exactScope) {
+      if (parsed.hostname.toLowerCase() !== exactHost) return false;
+      if (seedPath) {
+        const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+        if (!(pathname === seedPath || pathname.startsWith(`${seedPath}/`))) return false;
+      }
+    }
+    if (importedScope && !scopeTargets.match(importedScope.entries, parsed.href)) return false;
+    return true;
+  };
+
+  if (exactScope) {
+    broadcast(scan.id, {
+      type: 'log',
+      scanId: scan.id,
+      stage: 'nexus',
+      raw: false,
+      data: `[nexus] exact scope · ${exactHost}${seedPath ? seedPath : ''} · subdomain enumeration disabled`,
+      ts: new Date().toISOString(),
+    });
+  }
+
   const skip = new Set(options.skipStages);
   /* Budget is wall-clock for the whole scan, not per stage. The old code gave
      every stage the full timeout, so subfinder 15m + katana 15m + nuclei 15m
@@ -2585,16 +2658,18 @@ async function runPipeline(scan, target) {
   const accepted = wildcard ? [] : [apex];
   let rejected = 0;
 
-  if (skip.has('subfinder')) {
+  if (skip.has('subfinder') || exactScope) {
     broadcast(scan.id, {
       type: 'log',
       scanId: scan.id,
       stage: 'subfinder',
       raw: false,
-      data: `[nexus] subfinder skipped by scan options - starting from ${seedHosts.length} seed host(s)`,
+      data: exactScope
+        ? `[nexus] subfinder skipped · exact scope keeps only ${exactHost}`
+        : `[nexus] subfinder skipped by scan options - starting from ${seedHosts.length} seed host(s)`,
       ts: new Date().toISOString(),
     });
-    stageState(scan.id, 'subfinder', 'skipped', { reason: 'skipStages' });
+    stageState(scan.id, 'subfinder', 'skipped', { reason: exactScope ? 'exact-scope' : 'skipStages' });
   } else if (!subfinder.ok) {
     broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'subfinder', data: subfinder.reason });
     stageState(scan.id, 'subfinder', 'failed', { reason: subfinder.reason });
@@ -2612,7 +2687,7 @@ async function runPipeline(scan, target) {
     if (scan.killed) return 'killed';
 
     for (const host of readLines(out)) {
-      const check = validateDiscoveredHost(host, apex);
+      const check = validateDiscoveredHost(host, apex, exactHost);
       if (check.ok) accepted.push(check.host);
       else rejected += 1;
     }
@@ -2666,7 +2741,7 @@ async function runPipeline(scan, target) {
     for (const line of readLines(out)) {
       const record = parseDnsxRecord(line);
       if (!record) continue;
-      if (!validateDiscoveredHost(record.host, apex).ok) continue;
+      if (!validateDiscoveredHost(record.host, apex, exactHost).ok) continue;
       resolved.push(record.host);
       emitAsset('host', record.host, record.ip ? { ip: record.ip } : {});
     }
@@ -2793,7 +2868,8 @@ async function runPipeline(scan, target) {
       const url = typeof rec.url === 'string' ? rec.url : '';
       const parsed = httpUrl(url);
       if (!parsed) continue;
-      if (!validateDiscoveredHost(parsed.hostname, apex).ok) continue;
+      if (!validateDiscoveredHost(parsed.hostname, apex, exactHost).ok) continue;
+      if (!allowUrl(url)) { rejected += 1; continue; }
       const status = rec.status_code ?? rec.status ?? null;
       const title = String(rec.title || '').slice(0, 120);
       const verdict = detectChallenge(rec);
@@ -2803,6 +2879,18 @@ async function runPipeline(scan, target) {
       if (verdict.blocked) emitAsset('url', url, { status, blocked: true });
     } catch (_) {
       /* non-JSON line */
+    }
+  }
+
+  /* Exact mode means the submitted URL itself is the target. httpx normalises
+     a URL to scheme://host, which would drop the path the operator was
+     authorised for, so the seed is added back after the filter. */
+  if (exactScope) {
+    for (const seed of options.seedUrls) {
+      if (!allowUrl(seed)) continue;
+      if (live.some((entry) => entry.url === seed)) continue;
+      live.push({ url: seed, status: null, title: '', cdn: '', blocked: false, kind: null, seeded: true });
+      emitAsset('url', seed, { seeded: true });
     }
   }
 
@@ -2916,7 +3004,8 @@ async function runPipeline(scan, target) {
     for (const line of readLines(out)) {
       const parsed = httpUrl(rewriteLabAlias(line, apex));
       if (!parsed) continue;
-      if (!validateDiscoveredHost(parsed.hostname, apex).ok) continue;
+      if (!validateDiscoveredHost(parsed.hostname, apex, exactHost).ok) continue;
+      if (!allowUrl(parsed.href)) { rejected += 1; continue; }
       endpoints.push(parsed.href);
       emitAsset('endpoint', parsed.href);
     }
@@ -3900,6 +3989,70 @@ app.use(
   })
 );
 
+/* ------------------------------ imported scope ----------------------------- *
+ * The CSV import gets its own parser: a program with a few thousand rows is
+ * still small, but it is bigger than the 128 KB cap the rest of the API uses.
+ * Mounted before the global parser so that cap never applies to it.
+ * ------------------------------------------------------------------------- */
+const scopeBody = express.json({ limit: '2mb' });
+
+app.get('/api/scope', (req, res) => {
+  const doc = scopeTargets.readDoc();
+  const byType = doc.entries.reduce((acc, entry) => {
+    acc[entry.type] = (acc[entry.type] || 0) + 1;
+    return acc;
+  }, {});
+  res.json({
+    ok: true,
+    enforced: doc.enforced,
+    source: doc.source,
+    importedAt: doc.importedAt,
+    counts: {
+      entries: doc.entries.length,
+      scannable: doc.entries.filter((entry) => entry.scannable).length,
+      unscannable: doc.entries.filter((entry) => !entry.scannable).length,
+      byType,
+    },
+    entries: doc.entries,
+  });
+});
+
+app.post('/api/scope/import', scopeBody, (req, res) => {
+  const csv = typeof req.body?.csv === 'string' ? req.body.csv : '';
+  if (!csv.trim()) return res.status(400).json({ ok: false, error: 'EMPTY_CSV', detail: 'paste or upload a CSV first' });
+  const result = scopeTargets.importCsv(csv, {
+    source: typeof req.body?.source === 'string' ? req.body.source.slice(0, 200) : null,
+    enforced: req.body?.enforced !== false,
+    replace: req.body?.replace !== false,
+  });
+  if (!result.ok) return res.status(400).json(result);
+  try {
+    store.audit('scope.imported', {
+      source: result.doc.source,
+      entries: result.summary.entries,
+      scannable: result.summary.scannable,
+      rejected: result.summary.rejected,
+      enforced: result.doc.enforced,
+    });
+  } catch (_) { /* audit is best effort */ }
+  res.json({ ok: true, enforced: result.doc.enforced, source: result.doc.source, summary: result.summary, rejected: result.rejected, entries: result.doc.entries });
+});
+
+app.post('/api/scope/enforce', scopeBody, (req, res) => {
+  const doc = scopeTargets.readDoc();
+  if (!doc.entries.length) return res.status(409).json({ ok: false, error: 'NO_SCOPE_IMPORTED', detail: 'import a CSV before enforcing it' });
+  doc.enforced = req.body?.enforced !== false;
+  const saved = scopeTargets.writeDoc(doc);
+  try { store.audit('scope.enforced', { enforced: saved.enforced, entries: saved.entries.length }); } catch (_) { /* best effort */ }
+  res.json({ ok: true, enforced: saved.enforced });
+});
+
+app.delete('/api/scope', (req, res) => {
+  const saved = scopeTargets.clear();
+  try { store.audit('scope.cleared', { entries: 0 }); } catch (_) { /* best effort */ }
+  res.json({ ok: true, enforced: saved.enforced, entries: saved.entries.length });
+});
+
 app.use(express.json({ limit: '128kb' }));
 
 /* ---- load shedder (fixed window, per remote address) ---- */
@@ -3988,7 +4141,7 @@ app.post(
       return res.status(400).json({ ok: false, error: 'INVALID_TARGET', detail: parsed.reason });
     }
 
-    const vet = await vetTarget(parsed.host);
+    const vet = await vetTarget(parsed.host, { url: parsed.seeds[0] });
     if (!vet.ok) {
       store.audit('target.rejected', { input: String(target).slice(0, 200), code: vet.code, reason: vet.reason });
       return res.status(400).json({ ok: false, error: vet.code, detail: vet.reason });
@@ -4059,7 +4212,7 @@ app.post(
         store.audit('scan.rejected', { input: target.slice(0, 200), code: 'INVALID_TARGET', reason: parsed.reason });
         return res.status(400).json({ ok: false, error: 'INVALID_TARGET', detail: parsed.reason });
       }
-      const vet = await vetTarget(parsed.host);
+      const vet = await vetTarget(parsed.host, { url: parsed.seeds[0] });
       if (!vet.ok) {
         store.audit('scan.rejected', { input: target.slice(0, 200), code: vet.code, reason: vet.reason });
         return res.status(400).json({ ok: false, error: vet.code, detail: vet.reason });

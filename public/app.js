@@ -35,6 +35,7 @@
     page: 'console',
     assets: [],
     progress: { subdomains: 0, hosts: 0, urls: 0, endpoints: 0, findings: 0 },
+    scope: { loaded: false, doc: null },
     progressLine: {},
     logBuffer: [],
     counts: { Critical: 0, High: 0, Med: 0, Low: 0 },
@@ -809,6 +810,7 @@ const PAGES = {
     agent: { crumb: 'Agent', title: 'Agent pipeline' },
     burp: { crumb: 'Burp', title: 'Burp bridge' },
     report: { crumb: 'Report', title: 'Report builder' },
+    scope: { crumb: 'Scope', title: 'Imported scope' },
     profile: { crumb: 'Profile', title: 'Operator profile' },
   };
 
@@ -2258,6 +2260,109 @@ const PAGES = {
     $('burp-intruder-request').focus();
   }
 
+  /* ------------------------------------------------------------ scope list */
+  async function loadScope(force = false) {
+    if (state.scope.loaded && !force) { renderScope(); return; }
+    const body = await api('/api/scope');
+    state.scope.doc = body;
+    state.scope.loaded = true;
+    renderScope();
+  }
+
+  function renderScope() {
+    const doc = state.scope.doc || { entries: [], counts: {}, enforced: false };
+    const entries = Array.isArray(doc.entries) ? doc.entries : [];
+    const counts = doc.counts || {};
+    const scannable = Number.isFinite(counts.scannable)
+      ? counts.scannable
+      : entries.filter((entry) => entry.scannable).length;
+    if ($('scope-chip-count')) $('scope-chip-count').textContent = String(counts.entries ?? entries.length);
+    if ($('scope-chip-scannable')) $('scope-chip-scannable').textContent = String(scannable);
+    if ($('scope-dot')) $('scope-dot').hidden = !doc.enforced;
+    if ($('scope-source')) {
+      $('scope-source').textContent = doc.source
+        ? `${doc.source}${doc.importedAt ? ` · ${String(doc.importedAt).slice(0, 10)}` : ''}`
+        : 'no list imported';
+    }
+    /* Only mirror the saved flag once a list exists: on an empty page the HTML
+       default (checked) is what the next import should use, and overwriting it
+       with `false` made the first import silently non-enforcing. */
+    if ($('scope-enforce') && entries.length) $('scope-enforce').checked = Boolean(doc.enforced);
+    const rows = $('scope-rows');
+    if (!rows) return;
+    rows.replaceChildren();
+    if (!entries.length) {
+      rows.append(h('div', { class: 'scope-row scope-row--empty', text: 'No list imported. Upload the program CSV to pin the scan to it.' }));
+      return;
+    }
+    for (const entry of entries) {
+      rows.append(h('div', { class: `scope-row${entry.scannable ? '' : ' scope-row--muted'}` },
+        h('span', { class: 'scope-type', text: entry.type }),
+        h('span', { class: 'scope-asset', text: entry.host }),
+        h('span', { class: 'scope-path', text: entry.path || '/' }),
+        h('span', { class: 'scope-sev', text: entry.severity || '—' }),
+        h('span', { class: 'scope-bounty', text: entry.bounty ? 'yes' : 'no' }),
+        h('span', { class: 'scope-flag', text: entry.scannable ? 'scan' : 'record only' }),
+      ));
+    }
+  }
+
+  async function importScopeCsv() {
+    const input = $('scope-file');
+    const file = input?.files?.[0];
+    if (!file) return toast('Choose a CSV file first.', true);
+    if (file.size > 2_000_000) return toast('CSV is larger than 2 MB.', true);
+    let text;
+    try { text = await file.text(); } catch (err) { return toast(`Could not read the file: ${err.message}`, true); }
+    try {
+      const body = await api('/api/scope/import', {
+        method: 'POST',
+        body: JSON.stringify({ csv: text, source: file.name, enforced: $('scope-enforce')?.checked !== false }),
+      });
+      state.scope.doc = {
+        entries: body.entries || [],
+        enforced: Boolean(body.enforced),
+        source: body.source || file.name,
+        importedAt: new Date().toISOString(),
+        counts: {
+          entries: body.summary?.entries ?? 0,
+          scannable: body.summary?.scannable ?? 0,
+          unscannable: body.summary?.unscannable ?? 0,
+        },
+      };
+      renderScope();
+      const s = body.summary || {};
+      toast(`Imported ${s.entries || 0} asset(s) · ${s.scannable || 0} scannable · ${s.unscannable || 0} record-only.`);
+      if (input) input.value = '';
+    } catch (err) {
+      toast(`Import failed: ${err.message}`, true);
+    }
+  }
+
+  async function toggleScopeEnforcement() {
+    const wanted = Boolean($('scope-enforce')?.checked);
+    try {
+      const body = await api('/api/scope/enforce', { method: 'POST', body: JSON.stringify({ enforced: wanted }) });
+      if (state.scope.doc) state.scope.doc.enforced = body.enforced;
+      if ($('scope-dot')) $('scope-dot').hidden = !body.enforced;
+      toast(body.enforced ? 'Imported scope is enforced.' : 'Enforcement off — direct targets are allowed again.');
+    } catch (err) {
+      toast(`Could not change enforcement: ${err.message}`, true);
+      if (state.scope.doc && $('scope-enforce')) $('scope-enforce').checked = Boolean(state.scope.doc.enforced);
+    }
+  }
+
+  async function clearScope() {
+    try {
+      await api('/api/scope', { method: 'DELETE' });
+      state.scope.doc = { entries: [], counts: {}, enforced: false, source: null };
+      renderScope();
+      toast('Scope list cleared.');
+    } catch (err) {
+      toast(`Could not clear the list: ${err.message}`, true);
+    }
+  }
+
   function setPage(page, { push = false } = {}) {
     if (!PAGES[page]) page = 'console';
     state.page = page;
@@ -2280,6 +2385,7 @@ const PAGES = {
     if (page === 'payloads') { ensurePayloads().catch(() => toast('Payload library unavailable.', true)); loadProbeScans().catch(() => {}); }
     if (page === 'scripts') { loadScripts().catch((err) => toast(`Script library unavailable: ${err.message}`, true)); loadScriptRuns(); loadCveLibrary().then(() => { if (!state.cve.rows.length) searchCveLibrary(); }).catch(() => {}); }
     if (page === 'profile') loadProfile().catch(() => toast('Profile unavailable.', true));
+    if (page === 'scope') loadScope().catch((err) => toast(`Scope unavailable: ${err.message}`, true));
     if (page === 'console') {
       replayLog();
       const view = $(`view-${state.view}`);
@@ -3973,6 +4079,7 @@ const PAGES = {
       timeoutMinutes: num('timeout'),
       skipStages,
       activeProbe: Boolean($('active-probe')?.checked),
+      scopeMode: $('scope-exact')?.checked ? 'exact' : 'apex',
             scriptStage: Boolean($('script-stage')?.checked),
             libraryStage: Boolean($('library-stage')?.checked),
             libraryIntrusive: Boolean($('library-intrusive')?.checked),
@@ -4874,6 +4981,12 @@ const PAGES = {
   });
 
   $('preset').addEventListener('change', (event) => applyPreset(event.target.value));
+
+  if ($('btn-scope-import')) {
+    $('btn-scope-import').addEventListener('click', () => importScopeCsv());
+    $('btn-scope-clear').addEventListener('click', () => clearScope());
+    $('scope-enforce').addEventListener('change', () => toggleScopeEnforcement());
+  }
 
   $('btn-refresh').addEventListener('click', () => {
     loadFindings().then(() => toast('Findings refreshed.')).catch(() => toast('Refresh failed.', true));

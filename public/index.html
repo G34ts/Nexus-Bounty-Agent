@@ -67,6 +67,11 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg>
         <span class="nav-label">Report</span>
       </a>
+      <a href="#scope" data-view="scope" title="Imported scope">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/><path d="M8.5 11.5l2.5 2.5 4.5-4.5"/></svg>
+        <span class="nav-label">Scope</span>
+        <span class="navdot" id="scope-dot" hidden aria-label="scope enforced"></span>
+      </a>
       <a href="/docs.html" title="Documentation">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5V5.5z"/><path d="M8 7h8M8 11h6"/></svg>
         <span class="nav-label">Documentation</span>
@@ -320,6 +325,15 @@
                     <label class="checkline checkline--compact" for="skip-dnsx"><input type="checkbox" id="skip-dnsx" data-skip="dnsx" /> dnsx</label>
                     <label class="checkline checkline--compact" for="skip-katana"><input type="checkbox" id="skip-katana" data-skip="katana" /> katana</label>
                     <label class="checkline checkline--compact" for="skip-nuclei"><input type="checkbox" id="skip-nuclei" data-skip="nuclei" /> nuclei</label>
+                  </fieldset>
+
+                  <fieldset class="skipset">
+                    <legend>Scope shape</legend>
+                    <label class="checkline" for="scope-exact">
+                      <input type="checkbox" id="scope-exact" />
+                      <span>Exact host only — no subdomain enumeration, every other host dropped</span>
+                    </label>
+                    <p class="hint">Use this when the program lists one URL. When the target includes a path, discovered URLs must stay under it.</p>
                   </fieldset>
 
                   <fieldset class="skipset">
@@ -829,6 +843,60 @@ username=§admin§&password=password</textarea>
     </section>
 
     <!-- ======================================================== payloads -->
+    <!-- ========================================================== scope -->
+    <section class="view" id="view-scope" hidden aria-label="Imported scope">
+      <section class="intro">
+        <div>
+          <p class="eyebrow">Program scope</p>
+          <h2 class="display">Import the list. <span>Scan only that.</span></h2>
+          <p class="lede">
+            Upload the scopes CSV a program publishes (HackerOne → Scope → export).
+            URL rows pin a host and a path, wildcard rows cover the apex and its
+            subdomains, and non-HTTP assets (store listings, repositories) are kept
+            for the record but never scanned. With enforcement on, a target that is
+            not on the list is rejected before any tool starts.
+          </p>
+        </div>
+        <div class="chips">
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="scope-chip-count">0</b> assets</span>
+          <span class="chip ok"><i class="dot" aria-hidden="true"></i><b id="scope-chip-scannable">0</b> scannable</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h3>Scope list</h3>
+          <span class="hint" id="scope-source">no list imported</span>
+        </div>
+        <div class="scope-controls">
+          <div class="field field--tight">
+            <label for="scope-file">Scopes CSV</label>
+            <input class="input" type="file" id="scope-file" accept=".csv,text/csv" />
+          </div>
+          <label class="checkline checkline--compact" for="scope-enforce">
+            <input type="checkbox" id="scope-enforce" checked />
+            <span>Enforce this list — reject targets and discovered hosts outside it</span>
+          </label>
+          <div class="multi-row">
+            <button class="btn primary sm" id="btn-scope-import" type="button">Import CSV</button>
+            <button class="btn ghost sm" id="btn-scope-clear" type="button">Clear list</button>
+          </div>
+        </div>
+        <p class="hint" id="scope-note">
+          A DOMAIN row covers that host only — a program that also wants subdomains
+          lists a WILDCARD row. Paths are compared as prefixes, so
+          <code>/en/stocks</code> covers <code>/en/stocks/aapl</code> but not
+          <code>/en/stocksx</code>.
+        </p>
+        <div class="scope-table" id="scope-table">
+          <div class="scope-row scope-row--head">
+            <span>Type</span><span>Asset</span><span>Path</span><span>Max sev</span><span>Bounty</span><span>Use</span>
+          </div>
+          <div id="scope-rows"></div>
+        </div>
+      </section>
+    </section>
+
     <section class="view" id="view-payloads" hidden aria-label="Payloads">
       <section class="intro">
         <div>
