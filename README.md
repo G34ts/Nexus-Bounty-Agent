@@ -62,7 +62,7 @@ The CVE explorer returns **409 CATALOG_MISSING** until the last one exists, and
 absent, not a code defect.
 
 ```bash
-python tools/build-kb.py --only cves --cve-index   # NVD feeds -> 404,827-row index (~270 MB)
+python tools/build-kb.py --only cves --cve-index   # NVD feeds -> 405,469-row index (~270 MB)
 npm run cve:catalog                                 # index -> catalog + manifest (~19 MB, 7 s)
 npm run cve:catalog:verify                          # bands must sum to the total
 ```
@@ -966,12 +966,12 @@ defaults to `critical,high`: a CVE the scanner would never select is noise in a
 file that gets committed. `--days` sets the window (default 7).
 
 **The number worth reading is the coverage gap.** A CVE sweep is only as good as
-the template corpus, and on the 2026-11-06 feed the corpus can see 508 of 1,769
-known-exploited CVEs — 71% blind, including 23 of the 25 most recently added:
+the template corpus, and on the 2026-11-13 feed the corpus can see 519 of 1,779
+known-exploited CVEs — 71% blind, including 20 of the 25 most recently added:
 
 ```
-coverage: 1769 KEV · 508 with a template · 1261 without · 29% covered
-recent sample: 25 · 23 of them have no template at all
+coverage: 1779 KEV · 519 with a template · 1260 without · 29% covered
+recent sample: 25 · 20 of them have no template at all
 ```
 
 So `GET /api/cve` reports `sweep` alongside the data, and the report says what a
@@ -1014,7 +1014,7 @@ range — plus family, severity, KEV, free text and "has a probe". Range specs
 (`2020-2025`, `>=2018`, `2021,2023`) remain parseable for the API and the CLI,
 but the console never asks the operator to subtract years in their head.
 `representatives()` collapses the selection to one probe per family — KEV
-first, then CVSS. On the 404,827-row index that is 19 probes, not 145k runs;
+first, then CVSS. On the 405,469-row index that is 19 probes, not 145k runs;
 writing modules is still available per id (`--id CVE-2021-44228 --write`), just
 not for the corpus.
 

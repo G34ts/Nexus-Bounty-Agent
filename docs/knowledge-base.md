@@ -36,12 +36,19 @@ GET /api/kb/cve/CVE-2021-44228/template    the generated module source
 | `config/kb/attack.json` | ATT&CK Enterprise STIX | 867 techniques, 15 tactics, 268 mitigations | tactic → technique, mitigation edges |
 | `config/kb/d3fend.json` | D3FEND ontology CSV | 271 techniques, 7 tactics | defensive technique + definition |
 | `config/kb/owasp.json` | OWASP Top 10 repo | 10 categories × edition | id → title |
-| `config/.cache/cve-index.jsonl` | derived from the NVD feeds | 404,827 rows / 282 MB | one JSON record per CVE, gitignored |
+| `config/.cache/cve-index.jsonl` | derived from the NVD feeds | 405,469 rows / 270 MB | one JSON record per CVE, gitignored |
 
-`cve-index.jsonl` is the full corpus. It is **not committed** — it is 282 MB and
+`cve-index.jsonl` is the full corpus. It is **not committed** — it is 270 MB and
 rebuilt deterministically by one command — and every module that needs it
 (`lib/cve-reference.js`) says `indexBuilt: false` and refuses to guess when it
 is absent.
+
+A cached year feed is checked against NVD's `.meta` (published `gzSize` and
+`lastModifiedDate`) before it is used, so a stale `nvdcve-2.0-<year>.json.gz`
+is re-fetched instead of silently rebuilding yesterday's counts. `--offline`
+skips the check and trusts the cache, for a build with no network. NVD's own
+`.meta` sha256 does not always match the bytes it serves, so the digest is
+confirmation rather than the gate.
 
 ## Derived artifacts (gitignored — build once per machine)
 
@@ -55,11 +62,11 @@ A fresh clone has none of these, and the CVE explorer answers **409
 | `config/.cache/cve-catalog.manifest.json` | same | small | `--verify` and `--stats` refuse |
 
 `cve-catalog.js` streams the index, so the catalog build is a 7-second pass
-over 404,827 rows and never loads the 270 MB file into memory.
+over 405,469 rows and never loads the 270 MB file into memory.
 
 ## The one number that matters
 
-On the 2026-11-11 build: **404,827 CVE records, 1,779 known-exploited, 604 of
+On the 2026-11-13 build: **405,469 CVE records, 1,779 known-exploited, 604 of
 those (34%) map to a probe this repo can actually run.** The rest are a real
 gap and the coverage block prints it rather than rounding it away:
 

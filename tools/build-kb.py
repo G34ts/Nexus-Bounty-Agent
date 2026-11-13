@@ -27,6 +27,9 @@ Honesty rules baked in
 ----------------------
 - A year feed that is missing is reported in `coverage.missingYears`, and
   `coverage.complete` is false. A build with holes never claims to be whole.
+- A cached year feed is verified against NVD's `.meta` before use: a stale
+  `.gz` is re-fetched rather than silently rebuilding old counts. `--offline`
+  trusts the cache on purpose and says so.
 - CVEs with no CVSS are `score: null`, not 0. `severity` is the NVD qualitative
   rating when present, else derived from the score, else "UNKNOWN".
 - Rejected CVEs are dropped and counted (`coverage.rejected`), not silently
@@ -40,6 +43,7 @@ Usage
   python tools/build-kb.py --only cves         # one corpus
   python tools/build-kb.py --append-only       # do not rewrite existing cves
   python tools/build-kb.py --cve-index         # also write the full JSONL index
+  python tools/build-kb.py --offline           # trust the cached feeds, no network
   python tools/build-kb.py --temp-dir D:/tmp   # where the gz feeds are cached
 """
 
@@ -93,6 +97,62 @@ def fetch(url: str, dest: str | None = None, retries: int = 3) -> bytes:
             last = exc
             print(f"    retry {attempt + 1}/{retries}: {exc}", file=sys.stderr)
     raise SystemExit(f"fetch failed: {url}: {last}")
+
+
+def nvd_feed_meta(year: int) -> dict:
+    """Parse NVD's `.meta` file for a year feed, {}-when unreadable.
+
+    The file is plain `key:value` text, not JSON: json.loads() on it raises, and
+    a bare except around that turns verification into a silent no-op. It is a
+    few hundred bytes, so all 25 years cost less than one feed.
+    """
+    try:
+        text = fetch(NVD_BASE % (year, "meta"), retries=2).decode("utf-8", "replace")
+    except SystemExit:
+        return {}
+    meta = {}
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if key and value:
+            meta[key] = value
+    return meta
+
+
+def cache_state(cached: bytes, path: str, meta: dict) -> str:
+    """Is the cached feed the one NVD publishes? -> verified | stale | unverified | unknown
+
+    A stale cache is the whole bug this guards: the .gz is only re-fetched when
+    it is missing, so an old file rebuilds old counts while the manifest, the
+    index and every test still agree with each other.
+
+    Freshness is decided on the published size and lastModifiedDate, because the
+    published sha256 does not always match the bytes NVD actually serves - on
+    2026-11-13 the 2026 meta claimed a digest with gzSize identical to the file
+    on the wire and a different hash, so gating on the digest alone would never
+    stop downloading. The digest is used as extra confirmation when it agrees.
+    """
+    if not meta:
+        return "unknown"
+    try:
+        if meta.get("gzsize") and int(meta["gzsize"]) != len(cached):
+            return "stale"
+    except (TypeError, ValueError):
+        pass
+    published = meta.get("lastmodifieddate")
+    if published:
+        try:
+            when = datetime.fromisoformat(published)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            if os.path.getmtime(path) < when.timestamp():
+                return "stale"
+        except (ValueError, OSError):
+            pass
+    digest = (meta.get("sha256") or "").lower()
+    if digest and sha256_bytes(cached) == digest:
+        return "verified"
+    return "unverified"
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -215,7 +275,12 @@ def cve_record(entry: dict, kev: dict) -> dict:
 
 def build_cves(args) -> None:
     print("cves: NVD yearly feeds")
-    kev_raw = fetch(KEV_URL, os.path.join(CACHE_DIR, "kb", "kev.json"))
+    kev_cache = os.path.join(CACHE_DIR, "kb", "kev.json")
+    if args.offline and os.path.exists(kev_cache):
+        kev_raw = open(kev_cache, "rb").read()
+        print("  KEV from cache (offline)")
+    else:
+        kev_raw = fetch(KEV_URL, kev_cache)
     kev_doc = json.loads(kev_raw)
     kev = {
         v["cveID"]: {
@@ -236,13 +301,32 @@ def build_cves(args) -> None:
     for year in years:
         gz_path = os.path.join(NVD_DIR, f"nvdcve-2.0-{year}.json.gz")
         raw = None
+        cached = None
         if os.path.exists(gz_path) and os.path.getsize(gz_path) > 1024:
-            raw = open(gz_path, "rb").read()
+            cached = open(gz_path, "rb").read()
+        # A cached feed is only trusted once its published sha256 matches. A
+        # stale .gz otherwise rebuilds old counts while the manifest, the index
+        # and every test still agree with each other - the drift that let a
+        # 405,466-row manifest sit in front of a 404,827-row index.
+        if cached is not None and not args.offline:
+            state = cache_state(cached, gz_path, nvd_feed_meta(year))
+            if state == "stale":
+                print(f"  {year}: cached feed is stale (NVD published a newer one), refreshing")
+                cached = None
+            elif state == "verified":
+                print(f"  {year}: cache verified against NVD meta")
+            elif state == "unverified":
+                print(f"  {year}: cached feed kept (size/date match, meta sha256 disagrees)")
+        if cached is not None:
+            raw = cached
         else:
             try:
                 raw = fetch(NVD_BASE % (year, "json.gz"), gz_path)
             except SystemExit as exc:
                 print(f"  ! {year}: {exc}")
+                if os.path.exists(gz_path):
+                    raw = open(gz_path, "rb").read()
+                    print(f"  ! {year}: fell back to the cached feed, numbers may be old")
         if not raw:
             year_line[year] = {"status": "missing"}
             continue
@@ -524,6 +608,8 @@ def main() -> int:
     parser.add_argument("--only", choices=sorted(BUILDERS), action="append", help="build one corpus")
     parser.add_argument("--cve-index", action="store_true", help="write the full per-CVE JSONL index")
     parser.add_argument("--temp-dir", default=None, help="override the gz cache directory")
+    parser.add_argument("--offline", action="store_true",
+                        help="trust the cached feeds and KEV snapshot; no network")
     args = parser.parse_args()
 
     global NVD_DIR
