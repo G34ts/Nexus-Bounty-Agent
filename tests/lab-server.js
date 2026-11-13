@@ -1100,7 +1100,17 @@ route('GET', '/api/reports/:id', (req, res, id) => {
   const token = String(req.headers.authorization || '');
   if (!token) return reply(res, 401, JSON.stringify({ ok: false, error: 'auth required' }));
   const owned = token.includes('alice') ? ['1', '2'] : token.includes('bob') ? ['3'] : [];
-  /* The bug: no ownership check against the token at all. */
+  /* The bug: no ownership check against the token at all - alice's token reads
+     object 3, which belongs to bob.
+     The fixture must still 404 an id that does not exist, because that is what
+     makes the cross-account read provable: a route that answers 200 to every
+     id is a catch-all router, and the writeups corpus names that as the reject
+     condition for this class. Without the 404 the template's fabricated-id
+     control (correctly) refuses to call it IDOR. */
+  const known = new Set(['1', '2', '3', '999']);
+  if (!known.has(String(id))) {
+    return reply(res, 404, JSON.stringify({ ok: false, error: 'report not found' }), { 'Content-Type': 'application/json' });
+  }
   return reply(res, 200, JSON.stringify({ ok: true, id, owner: id === '3' ? 'bob' : 'alice', body: `report ${id} contents` }), { 'Content-Type': 'application/json' });
 });
 
