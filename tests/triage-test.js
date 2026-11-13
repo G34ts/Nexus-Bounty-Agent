@@ -1,0 +1,147 @@
+'use strict';
+
+/**
+ * NEXUS-BOUNTY :: triage gate test
+ * ---------------------------------------------------------------------------
+ * The gate exists because the scan path stored every finding, so the 24
+ * false-positive classes in the writeups KB never influenced what reached the
+ * table. Each assertion here is a way that failure could come back:
+ *
+ *   - a heuristic guess must not keep a Critical rating;
+ *   - a hardening-only class must be closed, not reported as a bug;
+ *   - a class that needs a chain must stand when the chain is proven;
+ *   - nothing may be silently discarded - closed rows are still returned;
+ *   - confidence must survive the round-trip into SQLite.
+ *
+ * Run: node tests/triage-test.js
+ */
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-triage-'));
+process.env.NEXUS_DB_PATH = path.join(TMP, 'triage.db');
+
+const triage = require('../lib/triage');
+const store = require('../database/db');
+
+let passed = 0;
+let failed = 0;
+function assert(name, cond, detail = '') {
+  if (cond) { passed += 1; console.log(`  PASS  ${name}${detail ? `  (${detail})` : ''}`); }
+  else { failed += 1; console.log(`  FAIL  ${name}${detail ? `  (${detail})` : ''}`); }
+}
+
+console.log('triage gate');
+
+/* ------------------------------------------------------------- verdicts */
+
+const heuristic = triage.triage({
+  severity: 'Critical', confidence: 'heuristic', endpoint: 'https://t/a', evidence: {},
+});
+assert('a heuristic with no control is capped at Low', heuristic.severity === 'Low', heuristic.severity);
+assert('a heuristic with no control is labelled unproven', heuristic.triage === 'unproven', heuristic.triage);
+assert('a heuristic is kept, not dropped', heuristic.verdict === 'keep');
+
+const capped = triage.triage({
+  severity: 'High', confidence: 'heuristic', endpoint: 'https://t/a', evidence: {},
+});
+assert('capping never promotes (High -> Low, not High)', capped.severity === 'Low', capped.severity);
+
+const confirmed = triage.triage({
+  severity: 'High', confidence: 'confirmed', endpoint: 'https://t/a',
+  evidence: { controlDiffers: true },
+});
+assert('a confirmed differential keeps its severity', confirmed.severity === 'High', confirmed.severity);
+assert('a confirmed differential is not triaged', confirmed.triage === null);
+
+const headers = triage.triage(
+  { severity: 'Low', confidence: 'confirmed', endpoint: 'https://t/a', evidence: {} },
+  { templateId: 'security-headers' },
+);
+assert('missing headers close as informative', headers.verdict === 'close', headers.triage);
+assert('the closed class is named', String(headers.triage).includes('missing-headers'), headers.triage);
+
+const tls = triage.triage(
+  { severity: 'Low', confidence: 'confirmed', endpoint: 'https://t/a', evidence: {} },
+  { templateId: 'tls-certificate-audit' },
+);
+assert('a TLS config finding closes', tls.verdict === 'close', tls.triage);
+
+const redirectAlone = triage.triage(
+  { severity: 'Low', confidence: 'confirmed', endpoint: 'https://t/a', evidence: {} },
+  { templateId: 'open-redirect' },
+);
+assert('open redirect alone closes', redirectAlone.verdict === 'close', redirectAlone.triage);
+
+const redirectChained = triage.triage(
+  { severity: 'Low', confidence: 'confirmed', endpoint: 'https://t/a', evidence: { controlDiffers: true } },
+  { templateId: 'open-redirect' },
+);
+assert('open redirect with a chain stands', redirectChained.verdict === 'keep');
+
+const sqli = triage.triage(
+  { severity: 'Critical', confidence: 'confirmed', endpoint: 'https://t/a', evidence: { dbError: 'SQL syntax' } },
+  { templateId: 'sqli-error' },
+);
+assert('a proven SQL injection is never closed', sqli.verdict === 'keep' && sqli.severity === 'Critical');
+
+const noEndpoint = triage.triage({ severity: 'Med', confidence: 'confirmed', evidence: {} });
+assert('a finding with no endpoint is dropped', noEndpoint.verdict === 'drop');
+
+/* ---------------------------------------------------------------- batch */
+
+const batch = triage.triageAll([
+  { severity: 'Low', confidence: 'confirmed', endpoint: 'https://t/a', evidence: {}, title: 'headers' },
+  { severity: 'Critical', confidence: 'heuristic', endpoint: 'https://t/b', evidence: {}, title: 'guess' },
+  { severity: 'High', confidence: 'confirmed', endpoint: 'https://t/c', evidence: { controlDiffers: true }, title: 'real' },
+], { templateId: 'security-headers' });
+
+assert('batch summary counts every input', batch.summary.in === 3, JSON.stringify(batch.summary));
+assert('closed rows are returned, not discarded', batch.closed.length >= 1, String(batch.closed.length));
+assert('kept + closed + dropped equals the input', batch.kept.length + batch.closed.length + batch.dropped.length === 3);
+assert('closed classes are listed for the log', Array.isArray(batch.summary.closedClasses));
+
+/* ------------------------------------------------------- persistence */
+
+const target = store.createTarget({ apexDomain: 'triage.test', wildcardScope: false });
+const stored = store.addFinding({
+  targetId: target.id,
+  severity: sqli.severity,
+  title: 'SQL injection',
+  endpoint: 'https://triage.test/a?id=1',
+  confidence: sqli.confidence,
+  triage: sqli.triage,
+  templateId: 'script:sqli-error',
+});
+assert('confidence survives into the row', stored.confidence === 'confirmed', String(stored.confidence));
+
+const storedClosed = store.addFinding({
+  targetId: target.id,
+  severity: headers.severity,
+  title: 'Missing security headers',
+  endpoint: 'https://triage.test/',
+  confidence: headers.confidence,
+  triage: headers.triage,
+  templateId: 'script:security-headers',
+});
+assert('the triage class survives into the row', String(storedClosed.triage).startsWith('closed:'), String(storedClosed.triage));
+
+const noConfidence = store.addFinding({
+  targetId: target.id,
+  severity: 'Med',
+  title: 'manual',
+  endpoint: 'https://triage.test/manual',
+  templateId: 'script:manual',
+});
+assert('a caller that supplies no confidence stores null, not a fake', noConfidence.confidence === null, String(noConfidence.confidence));
+
+const rows = store.findingsForTarget(target.id);
+assert('listFindings exposes confidence', rows.every((row) => 'confidence' in row));
+assert('listFindings exposes triage', rows.every((row) => 'triage' in row));
+
+try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) { /* temp */ }
+
+console.log(`\n  ${passed} passed, ${failed} failed\n`);
+process.exitCode = failed ? 1 : 0;

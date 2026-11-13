@@ -193,6 +193,24 @@ try {
   if (!columns.includes('last_seen_scan')) db.exec('ALTER TABLE findings ADD COLUMN last_seen_scan TEXT');
   if (!columns.includes('seen_count')) db.exec('ALTER TABLE findings ADD COLUMN seen_count INTEGER NOT NULL DEFAULT 1');
   if (!columns.includes('resolved_at')) db.exec('ALTER TABLE findings ADD COLUMN resolved_at DATETIME');
+
+  /* Confidence. The templates already label every finding confirmed / likely /
+     heuristic, and the probe stage then threw that label away: a `likely`
+     family hit and a `confirmed` differential stored identically. An operator
+     reading the table cannot tell a proof from a guess, which is the root of
+     most "the scan reported a false positive" complaints. Nullable so old rows
+     stay readable; the backfill marks them 'unknown' rather than inventing a
+     confidence they never had. */
+  if (!columns.includes('confidence')) {
+    db.exec("ALTER TABLE findings ADD COLUMN confidence TEXT");
+    db.exec("UPDATE findings SET confidence = 'unknown' WHERE confidence IS NULL");
+  }
+  /* Triage. A finding can be real and still not be a payable bug (self-XSS,
+     informative-only hardening). This column records the FP class that fired,
+     so the console can group "closed classes" instead of silently dropping
+     them - dropping a row loses the evidence that the check ran. */
+  if (!columns.includes('triage')) db.exec('ALTER TABLE findings ADD COLUMN triage TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_findings_confidence ON findings(confidence)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_findings_fingerprint ON findings(target_id, fingerprint)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_findings_lifecycle ON findings(lifecycle)');
 } catch (err) {
@@ -295,10 +313,10 @@ const q = {
   listTargets: db.prepare(`SELECT * FROM targets ORDER BY created_at DESC, id DESC`),
 
   insertFinding: db.prepare(
-      `INSERT INTO findings (target_id, scan_id, severity, title, endpoint, verified, raw_proof, template_id, tags,
-                             fingerprint, lifecycle, first_seen_scan, last_seen_scan, seen_count)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
-    ),
+        `INSERT INTO findings (target_id, scan_id, severity, title, endpoint, verified, raw_proof, template_id, tags,
+                               fingerprint, lifecycle, first_seen_scan, last_seen_scan, seen_count, confidence, triage)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
+      ),
     getFinding: db.prepare(`SELECT * FROM findings WHERE id = ?`),
     /* Lifecycle lookups. `findFingerprint` deliberately ignores the current scan:
        the row we want is the previous sighting, which by definition carries a
@@ -564,6 +582,8 @@ const api = {
     tags = null,
     fingerprint = null,
     matcher = '',
+    confidence = null,
+    triage = null,
   }) {
     /* The fingerprint is computed here when the caller did not supply one, so a
        direct POST /api/findings is fingerprinted exactly like a scanner hit.
@@ -601,7 +621,12 @@ const api = {
       state,
       prior?.first_seen_scan || sameScan,
       sameScan || prior?.last_seen_scan || null,
-      seenBefore ? (prior.seen_count || 1) + 1 : 1
+      seenBefore ? (prior.seen_count || 1) + 1 : 1,
+      /* Confidence is stored, not defaulted. A caller that does not supply one
+         gets null, which the console renders as "unstated" - inventing
+         'confirmed' here is exactly how a guess becomes a report claim. */
+      confidence ? String(confidence).slice(0, 20) : null,
+      triage ? String(triage).slice(0, 60) : null
     );
 
     /* The previous sighting is superseded, not resolved: the bug is still there,
