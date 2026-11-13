@@ -4599,8 +4599,21 @@ function recommendFor(finding, proof) {
   };
 }
 
-/* The nine-section bounty template for one finding. JSON by default; add
-   ?format=md to download the Markdown the CLI writes. */
+/* The finding report for one finding. JSON by default; ?format=md downloads the
+   Markdown the CLI writes.
+
+   ?profile=canonical|longform   canonical is the nine-section submission form.
+                                 longform is the narrative writeup: context,
+                                 recon, chain hop by hop, what did not work,
+                                 timeline. Same evidence, different shape.
+   ?images=a.png,b.png|JSON      screenshot manifest (paths or {path,caption,step}).
+                                 A path that does not exist renders as a TODO
+                                 row, never a broken image.
+   ?chain=JSON&attempts=JSON     attack-chain hops / ruled-out attempts, inline
+                                 JSON (the CLI reads sidecar files instead).
+
+   Everything is optional. The endpoint stays additive: an old client that sends
+   nothing gets exactly the nine sections it always got. */
 app.get('/api/findings/:id/template', asyncRoute(async (req, res) => {
   const finding = store.getFinding(Number(req.params.id));
   if (!finding) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
@@ -4614,12 +4627,63 @@ app.get('/api/findings/:id/template', asyncRoute(async (req, res) => {
       if (row && row.ok) cve = row.row || row;
     } catch (_) { /* render without it */ }
   }
-  const doc = reportTemplate.renderFinding({ finding, target, scan, cve });
+
+  /* Inline JSON query parameters are a convenience for the panel; a wrong value
+       is a 400 that says which parameter, never a silently ignored string. The
+       sentinel is returned instead of thrown so the route keeps one exit shape. */
+    const INVALID = Symbol('invalid');
+    const inlineJson = (name, fallback) => {
+      const raw = req.query[name];
+      if (raw === undefined || raw === '') return fallback;
+      if (typeof raw !== 'string') return INVALID;
+      try {
+        return JSON.parse(raw);
+      } catch (_) {
+        return INVALID;
+      }
+    };
+
+    const imagesRaw = req.query.images;
+    let images = [];
+    if (Array.isArray(imagesRaw)) {
+      images = imagesRaw.map(String);
+    } else if (typeof imagesRaw === 'string' && imagesRaw.trim()) {
+      const text = imagesRaw.trim();
+      images = text.startsWith('[') || text.startsWith('{') ? inlineJson('images', []) : text.split(',').map((p) => p.trim()).filter(Boolean);
+    }
+
+    const chain = inlineJson('chain', []);
+    const attempts = inlineJson('attempts', []);
+    const timeline = inlineJson('timeline', {});
+    const bad = [
+      ['images', images], ['chain', chain], ['attempts', attempts], ['timeline', timeline],
+    ].filter(([, value]) => value === INVALID).map(([name]) => name);
+    if (bad.length) {
+      return res.status(400).json({
+        ok: false,
+        error: 'INVALID_JSON_PARAMETER',
+        detail: `not valid JSON: ${bad.map((n) => `?${n}`).join(', ')}`,
+      });
+    }
+
+    const doc = reportTemplate.renderFinding({
+      finding,
+      target,
+      scan,
+      cve,
+      profile: req.query.profile === 'longform' ? 'longform' : 'canonical',
+      images: Array.isArray(images) ? images : [],
+      chain,
+      attempts,
+      timeline,
+      author: typeof req.query.author === 'string' ? req.query.author : null,
+      program: typeof req.query.program === 'string' ? { name: req.query.program } : null,
+    });
   if (req.query.format === 'md') {
     res.type('text/markdown').send(doc.markdown);
     return;
   }
-  res.json({ ok: true, markdown: doc.markdown, meta: doc.meta, sections: doc.sections });
+  res.json({ ok: true, markdown: doc.markdown, meta: doc.meta, sections: doc.sections, profile: doc.profile });
 }));
 
 app.get('/api/findings/:id', (req, res) => {

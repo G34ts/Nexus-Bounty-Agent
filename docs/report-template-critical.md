@@ -1,4 +1,4 @@
-# The critical-finding report template
+# The finding report: canonical and long form
 
 What a triager does with a critical report in the first ninety seconds: read the
 title, look for the affected URL, try to reproduce it, and decide whether the
@@ -6,16 +6,41 @@ impact is real. Anything that slows those four steps gets the report closed or
 downgraded — HackerOne's own quality guidance says the same thing in one line:
 *comprehensive yet concise, enough to verify without back-and-forth*.
 
-This template is the shape `node scripts/report-template.js --finding <id>`
-renders. The sections are fixed; the prose is yours. Every `<!-- TODO -->` in a
-generated draft is a question only the operator can answer, and none of them are
-optional for a critical.
+That is the **canonical** profile: nine sections, one finding, paste it into the
+form. A blog writeup has a different job — it teaches. That is the **longform**
+profile: context, reconnaissance, the chain hop by hop, what did not work, and a
+timeline. Same evidence model, two shapes.
 
 ```
-Title: <class> in <feature> allows <actor> to <outcome>
-Example: SQL injection in the coupon-validation endpoint allows an unauthenticated
-         user to read arbitrary rows from the orders database
+node scripts/report-template.js --finding 12                                  # canonical, stdout
+node scripts/report-template.js --finding 12 --out reports/f-12.md            # canonical, file
+node scripts/report-template.js --finding 12 --profile longform \
+     --images shots/ --chain chain.json --out reports/writeup.md              # blog draft
+GET /api/findings/12/template?profile=longform&format=md                      # same, over HTTP
 ```
+
+## What the paid writeups taught, and where it lives
+
+Twenty-five findings in a corpus of 6,421 writeups, sorted by payout, share a
+shape. The numbers below come from the `writeups.json` corpus itself: 6,421
+entries, 1,615 with a numeric bounty (25.2%), median $1,500, mean $6,755.
+
+| What they do | Why it matters | Where it is in the template |
+| --- | --- | --- |
+| Show **one request** carrying the payload, raw | A triager reproduces from the request, not from your prose | §5 Request |
+| Show **one signal** that cannot be coincidence | A marker you chose, an internal value, a callback | §5 Response + Evidence |
+| Show the **negative control** | Converts "a string came back" into "an injection" | §5 Negative control, §8 |
+| Show the **chain hop by hop**, one screenshot each | A $5k chain paid as a $500 bug is a one-screenshot report | §3.5, §10 in long form |
+| State the **boundary crossed** in one sentence | The sentence a non-engineer forwards to legal | §2 Trust boundary |
+| Say **what is not proven** | The line that separates a credible critical from an inflated one | §2 "does not claim", §8 long form |
+| **Score it properly** | "Critical" without a vector reads as a wish | §3.3 Why this severity |
+| Show **escalation they did not take** | Proves the ceiling was considered, not guessed | §3.4 Escalation path |
+| Pass the **class triage check** | Every class has one reason it gets closed as informational | §10 Preflight |
+
+Sam Curry's Apple engagement ($288,500) is the clearest case: hidden default
+password → `cs_login` → brute force a three-character username → `/admin;/` path
+bypass → RCE. Five hops, a screenshot each. The `chain` input exists for exactly
+that shape.
 
 ## 1. Affected target, feature, or URL
 
@@ -56,16 +81,20 @@ Then, explicitly:
 - **Variant analysis.** Other endpoints or parameters with the same pattern —
   tested and untested, listed separately.
 
+The draft fills the "does not claim" list from the class playbook
+(`lib/report-playbook.js`), so the overclaim this class invites is a checkbox the
+operator clears, not a sentence they forget to write.
+
 ## 3. Impact of the issue
 
 Split it. Triagers forward the business half to people who do not read HTTP.
 
-**Technical impact**
+### 3.1 Technical impact
 - What the attacker gains (data read, code execution, account takeover, state
   change), and under which preconditions.
 - Blast radius: one object, one user, one tenant, every user.
 
-**Business impact** — answer each or delete the line:
+### 3.2 Business impact — answer each or delete the line
 - **Data at risk:** name the class (PII, KYC documents, card data, API keys,
   balances, internal config). "Sensitive data" is not a data class.
 - **Users affected:** a number with its basis ("all 2.4M accounts", "accounts of
@@ -81,6 +110,34 @@ Split it. Triagers forward the business half to people who do not read HTTP.
 > Rule of thumb from the programs that publish guidance (GitHub, Goldman Sachs,
 > most large policies): one vulnerability per report, no stretched impact, and
 > the classification follows data exposed × privilege obtained × users affected.
+
+### 3.3 Why this severity — the vector, computed
+
+A band is not a score. The template computes **CVSS v3.1** from the real vector
+(`lib/cvss.js`, FIRST's arithmetic, unit-tested against the published reference
+values):
+
+```
+node -e "console.log(require('./lib/cvss').score('CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N'))"
+→ base 6.5, Med, impact 3.595, exploitability 2.835
+```
+
+Resolution order: an explicit vector on the finding wins; otherwise the class
+playbook's **minimal defensible** default; otherwise a TODO. If the finding says
+*Critical* and the vector computes 6.5, the report says so in a visible block
+instead of quietly picking one.
+
+### 3.4 Escalation path
+
+Each class playbook lists the hops that raise the score — SSRF to metadata
+credentials, XSS on an admin surface, IDOR PUT when GET is protected. A report
+that settles for the primitive when the chain is reachable is under-paid.
+
+### 3.5 Attack chain
+
+When the impact needs more than one request, the chain is a table here and a
+full section in long form. Each hop: title, request, result, and what it
+unlocked. Each hop needs its own screenshot.
 
 ## 4. Steps to reproduce
 
@@ -112,10 +169,30 @@ signal that makes it unambiguous.
 - Response excerpt containing the marker — the reflected value, the file
   content, the callback log line, the row count difference.
 - The payload in one line, quoted, with encoding preserved.
+- **The negative control**, stated with its response code and the one-line
+  difference.
 - Screenshot or short recording with tokens, PII and out-of-scope data blurred.
+
+The class playbook adds a **per-class PoC standard** — the checklist a triager in
+that class applies — and the **screenshots to capture**, phrased so the operator
+knows what must be visible in frame.
 
 **Different from "supporting evidence":** the PoC is the *demonstration*; the
 evidence section is the *provenance*. Do not merge them.
+
+### Screenshots
+
+`--images` takes a directory (every image, natural sort, filename becomes the
+caption and the leading number the step) or a JSON manifest:
+
+```json
+["shots/01-request.png", {"path": "shots/02-response.png", "caption": "B's tenant returned", "step": 3}]
+```
+
+A path that does not exist on disk renders as a TODO row, **never** as a broken
+`![]()`. A draft must not claim an artefact it cannot see, and `--out` makes the
+paths relative to the output directory so the links work when the Markdown is
+opened from where it was written.
 
 ## 6. Is knowledge of this issue currently public?
 
@@ -173,24 +250,86 @@ Three horizons, then the control mapping:
   test ran.
 - Data handling and retention.
 
-## Before you submit
+## 10. Preflight — clear every box before submitting
 
-1. Reproduce it once more from the steps, on a clean session.
-2. Re-read the impact section as the program's engineer: would you pay for this?
-3. Confirm the asset is in scope *today* (scope lists change).
-4. Search for a duplicate.
-5. Redact tokens, cookies, PII, and anything outside the finding.
-6. Attach the PoC and the evidence list; keep one vulnerability per report.
+1. Reproduced once more from section 4, on a clean session.
+2. Severity and CVSS vector agree, every metric justified.
+3. Re-read the impact section as the program's engineer: would you pay for this?
+4. Confirm the asset is in scope *today* (scope lists change).
+5. Search for a duplicate.
+6. Redact tokens, cookies, PII, and anything outside the finding.
+7. Attach the PoC and the evidence list; keep one vulnerability per report.
+8. Clear the **class-specific triage check** — the playbook lists the reasons
+   this class gets closed as informational, as things that must *not* apply.
 
-## Generating the draft
+---
 
-```bash
-node scripts/report-template.js --finding 100                 # Markdown to stdout
-node scripts/report-template.js --finding 100 --out reports/critical-100.md
-node scripts/report-template.js --latest --severity Critical  # newest critical
-node scripts/report-template.js --list --severity Critical    # pick an id
+# Long form (blog writeup)
+
+Eleven sections. The order is a teaching order, not a form order: a reader
+decides in the summary whether to read on, and a reader who reproduces the bug
+wants the context before the payload.
+
+| # | Section | What it must contain |
+| --- | --- | --- |
+| 1 | Summary | four sentences: service, bug, what an attacker gets, impact |
+| 2 | Context | what the product does, for someone who has never used it |
+| 3 | Reconnaissance | the tool and the output that led to this endpoint |
+| 4 | The vulnerability | the observation, the hypothesis, the confirmation |
+| 5 | Proof of Concept | request, response, steps, screenshots |
+| 6 | The attack chain | hop by hop, each with request, result, screenshot, and what it unlocked |
+| 7 | Impact | as an attacker, as the business, what makes it worse, what makes it better |
+| 8 | What did not work | not proven + ruled out — the section most writers skip |
+| 9 | Remediation | root cause, stop-gap, verification, detection, what the vendor did |
+| 10 | Timeline | found / reported / triaged / fixed / disclosed, and the reward |
+| 11 | Appendix | scan provenance, negative control, raw evidence record |
+
+The sidecars are plain JSON so they can be written by hand:
+
+```json
+// chain.json
+[{"title": "Leak the reset token", "request": "GET /api/reset?email=victim",
+  "result": "200 with the token in the body", "image": "shots/03.png",
+  "unlocked": "the token is not bound to the session"}]
 ```
 
-Generated from the persisted finding, so the CVE/CWE/D3FEND lines come from the
-catalog and the KB, and the TODO markers are exactly the parts a scanner must not
-invent: business impact, negative controls, remediation wording, authorisation.
+```json
+// attempts.json
+[{"tried": "double-encoded traversal", "result": "403 from the WAF"}]
+```
+
+```json
+// timeline.json
+{"found": "2026-11-10", "reported": "2026-11-12", "triaged": "2026-11-13"}
+```
+
+A hop's screenshot is matched to the manifest **by file name**, so `shots/03.png`
+in `chain.json` finds `assets/shots/03.png` in the manifest without the operator
+having to keep two paths in sync.
+
+## The playbook
+
+`lib/report-playbook.js` holds one entry per class, and every entry answers the
+same five questions:
+
+- `proof[]` — the artefacts a complete PoC needs, in submission order.
+- `screenshot[]` — exactly which screens to capture, and what must be visible.
+- `notProven[]` — the overclaim this class invites, as a question to answer.
+- `escalate[]` — the hop that turns the primitive into the payout.
+- `triage[]` — why this class gets closed as informational, as a check to clear.
+- `cvss` — the minimal defensible default vector.
+- `cwe` — the weakness ids the class maps to, used when the probe supplies none.
+
+Classes covered: sqli, xss, ssrf, idor, account_takeover, auth_bypass, authz,
+logic, info_disclosure, ssrf_cloud, takeovers, race, file_upload, deser, oauth,
+graphql, cmdi, lfi, csrf. A class with no entry degrades to TODOs — it never
+invents a proof standard it does not have.
+
+## Tests
+
+```
+node tests/report-template-test.js            # the nine sections, backwards compatible
+node tests/report-template-longform-test.js   # cvss, playbook, images, chain, overclaims
+```
+
+Both run inside `npm test`.
