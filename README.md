@@ -1028,11 +1028,33 @@ the per-year and per-family counts, `/rows` the filtered table and
 
 The KEV preset (`KEV + 19 family probes`) arms all nineteen `family-*`
 templates against the whole catalog with `cveKevOnly` and `cveMaxFamilies: 19`.
-The arithmetic is bounded: 19 probes × the stage's 12-request ceiling ≈ 228
-requests, while `libraryBudget` is set to 2000 (8.7× headroom) and the rate is
+The arithmetic is bounded: 19 probes × the stage's 60-request ceiling = 1140
+requests, while `libraryBudget` is set to 2000 (1.75× headroom) and the rate is
 10 req/s because the programs that publish KEV lists also exclude DoS and
 rate-limit reports. The library-stage budget, not the endpoint count, is the
 only number that can run out.
+
+**A band is families, not CVEs — and the intrusive gate is the usual reason
+"nothing ran".** 2026 + KEV only is 207 KEV rows: 78 have a verifier, spread
+over 12 families, and 129 have no probe at all. The default `cveMaxFamilies: 6`
+takes the first six families (68 of the 78), and 8 of those 12 families are
+intrusive, so with `libraryIntrusive` off only bypass-403, graphql, jwt and xss
+(8 KEV) execute — every other family logs
+`skipped · intrusive (enable "Include intrusive templates")`. To test every KEV
+this repo can: `cveMaxFamilies: 19`, `libraryIntrusive: true`,
+`libraryBudget: 2000`. Prove the plan first with `cve-inventory`, which sends
+zero requests:
+
+```bash
+node scripts/run-script.js cve-inventory --target https://target.example \
+  --param years=2026 --param kevOnly=true --param maxFamilies=19
+# cve band 2026 · 207 CVE(s) · 78 testable · 129 unclassified · 207 KEV
+# family-cmdi · 20 CVE(s) · 20 KEV · Command injection
+```
+
+The per-family config table, the log signatures that prove a family ran, and
+why a clean family is not "no CVE" live in
+[`docs/knowledge-base.md`](docs/knowledge-base.md#what-a-cve-band-actually-runs--and-what-all-kev-means).
 
 The Scripts runner still exposes the two templates: `cve-inventory` (zero
 requests — it only maps a year to probes) and `cve-sweep` (runs the

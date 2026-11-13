@@ -74,6 +74,98 @@ gap and the coverage block prints it rather than rounding it away:
 kevTotal 1779 · kevMappedToProbe 604 · kevUnmapped 1175
 ```
 
+## What a CVE band actually runs — and what "all KEV" means
+
+A band never becomes one run per CVE. `representatives()` collapses it to **one
+probe per exploitation family**, capped by `maxFamilies`, and the probe proves
+the primitive, not the CVE. The honest question is therefore not "did all 207
+KEV run" but "which families did the band select, and did they execute".
+
+Worked example — **2026 + KEV only**, on the 2026-11-13 corpus:
+
+| number | value | meaning |
+| --- | --- | --- |
+| CVE rows in band, KEV only | **207** | every 2026 CVE on the KEV list |
+| testable | **78** | rows a family verifier can stand in for |
+| unclassified | **129** | no probe exists; `cve-inventory` lists them, `cve-sweep` cannot run them |
+| families | **12** | cmdi 20 · ssti 13 · lfi 11 · sqli 9 · deser 8 · ssrf 7 · bypass-403 3 · graphql 2 · jwt 2 · proto 1 · xss 1 · xxe 1 |
+| default `cveMaxFamilies` | **6** | first six families → 68 of the 78 testable KEV |
+| `cveMaxFamilies: 19` | **12** | every family with a member · `truncatedFamilies: 0` |
+
+Then the gate that usually explains "nothing happened": **8 of those 12 families
+are intrusive** — cmdi, ssti, lfi, sqli, deser, ssrf, proto, xxe, which carry 70
+of the 78 testable KEV. With `libraryIntrusive` off they are skipped, one
+explicit log line each:
+
+```
+family-cmdi · skipped · intrusive (enable "Include intrusive templates")
+```
+
+Only bypass-403, graphql, jwt and xss (8 KEV) run with the box unticked.
+
+### Config that applies every KEV this repo can test
+
+| field | value | why |
+| --- | --- | --- |
+| `cveYears` | `2026` (or `all`) | turns the library stage on by itself |
+| `cveKevOnly` | `true` | band = exploited-in-the-wild rows only |
+| `cveMaxFamilies` | `19` | no truncation; 12 families for 2026 KEV, 19 for `all` |
+| `libraryStage` | `true` | the stage that runs the probes |
+| `libraryIntrusive` | `true` | **required** — the payload families live behind this gate |
+| `libraryBudget` | `2000` | 19 probes × the stage's 60-request ceiling = 1140 |
+| `libraryScripts` | the 19 `family-*` ids | the "KEV + 19 family probes" preset fills this |
+
+The console preset **"KEV + 19 family probes"** sets exactly that set
+(`cveYears: all`, `cveKevOnly`, `cveMaxFamilies: 19`, `libraryIntrusive`,
+`libraryBudget: 2000`, all nineteen family ids); change the band to a single
+year afterwards if you want the cost bounded to that year.
+
+### How to verify the band actually ran
+
+1. **Before spending a request** — run the inventory template, which sends
+   zero packets and prints the plan:
+
+   ```
+   node scripts/run-script.js cve-inventory --target https://target.example \
+     --param years=2026 --param kevOnly=true --param maxFamilies=19
+   ```
+
+   Expected first line: `cve band 2026 · 207 CVE(s) · 78 testable · 129
+   unclassified · 207 KEV`, then one line per family with its CVE and KEV
+   counts and the representative ids.
+
+2. **During the sweep** — every family logs its own result:
+
+   ```
+   family-cmdi · proven · 1 finding(s) · 27 request(s)
+   family-xxe · clean · 0 finding(s) · 12 request(s)
+   family-jwt · skipped · required-param
+   ```
+
+   `skipped` always carries a reason (`intrusive`, `required-param`,
+   `budget`, `no-endpoint`). A family that never appears in the log was never
+   selected — raise `cveMaxFamilies`.
+
+3. **In the audit trail** — `scan.library_stage` records
+   `cve: { years, cveTotal, families }` plus `byStatus`, so a run that skipped
+   everything is visible as `byStatus: { skipped: 19 }`.
+
+4. **In the finding** — `cveCandidates` lists the representative ids the probe
+   was standing in for, and `cveNote` says the probe proves the primitive, not
+   that a specific CVE was exploited. `perFamily` only controls how many ids are
+   cited; it never changes how many probes run.
+
+5. **A clean family is not "no CVE"** — it means the verifier for that
+   primitive found nothing on the endpoint it was pointed at. The sweep runs
+   against **one chosen endpoint per family**, not every URL.
+
+### Why a finding can be missing from the panel
+
+Nuclei results streamed to the panel live; family-probe and library findings
+were only written to SQLite, so a hit at minute 3 looked like no hit until the
+scan ended. Both stages now broadcast the same `finding` event nuclei does, so
+the panel, the counts and the report update as each finding is persisted.
+
 ## "A script for every CVE"
 
 `scripts/cve-scripts.js` generates a module per CVE whose primitive maps to a
