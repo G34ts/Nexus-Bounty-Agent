@@ -350,6 +350,23 @@
                       <input type="checkbox" id="library-stage" checked />
                                             <span>Run the safe Script Library checks during the scan (exposure, headers, SQLi/SSRF/LFI ladders)</span>
                     </label>
+                    <label class="checkline" for="xss-proof">
+                      <input type="checkbox" id="xss-proof" />
+                      <span>Prove XSS in a real browser and save a screenshot (a reflected payload that does not execute is downgraded, not shipped)</span>
+                    </label>
+                    <label class="checkline" for="param-mine">
+                      <input type="checkbox" id="param-mine" />
+                      <span>Discover hidden parameters before probing (finds routes that only key on ?redirect_uri= or ?order_id=)</span>
+                    </label>
+                    <label class="checkline" for="js-mine">
+                      <input type="checkbox" id="js-mine" checked />
+                      <span>Mine JavaScript bundles and source maps for endpoints the crawl cannot see</span>
+                    </label>
+                    <div class="field field--tight">
+                      <label for="oob-domain">Out-of-band callback host (optional)</label>
+                      <input class="input" id="oob-domain" type="text" placeholder="oob.yourdomain.tld" autocomplete="off" />
+                      <p class="hint">A hostname that resolves to this machine. Proves blind SSRF/XXE/CMDI/JNDI by making the target call back. Leave empty to keep those classes unproven.</p>
+                    </div>
                     <div class="grid-2">
                       <div class="field field--tight">
                         <label for="library-scripts">Library template ids (optional)</label>

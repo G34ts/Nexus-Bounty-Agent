@@ -2525,6 +2525,7 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options) {
   if (!scriptCandidates.length) return result;
 
   const seenPaths = new Set();
+  let lastError = '';
   const fetchText = async (url) => {
     try {
       const res = await fetch(url, {
@@ -2532,13 +2533,19 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options) {
         signal: AbortSignal.timeout(10000),
         headers: { 'User-Agent': DEFAULT_USER_AGENT },
       });
-      if (!res.ok) return '';
+      if (!res.ok) { lastError = `HTTP ${res.status}`; return ''; }
       const text = await res.text();
       /* A bundle bigger than 6 MB is not worth parsing for routes: it is a
          vendored library or a source map already found by another pass. */
-      if (text.length > 6_000_000) return '';
+      if (text.length > 6_000_000) { lastError = 'bundle above 6 MB'; return ''; }
       return text;
-    } catch (_) { return ''; }
+    } catch (err) {
+      /* A TLS fingerprint rejection surfaces only as "fetch failed". Record the
+         cause so the log can say why nothing was mined instead of staying
+         silent. */
+      lastError = String((err && (err.cause && err.cause.code)) || err.message || err).slice(0, 80);
+      return '';
+    }
   };
 
   const absorb = (text, baseUrl) => {
@@ -2589,6 +2596,7 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options) {
     if (result.scripts >= MINE_MAX_SCRIPTS) break;
   }
 
+  result.errors = lastError || '';
   return result;
 }
 
@@ -3324,8 +3332,14 @@ async function runPipeline(scan, target) {
             `· ${mined.paths.length} new endpoint(s) from ${mined.bytes} byte(s) of JavaScript`;
           broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'jsmine', raw: false, data: line, ts: new Date().toISOString() });
           try { store.addEvents(scan.id, 'jsmine', [{ stream: 'operator', line }]); } catch (_) {}
-        } else if (mined.scripts) {
-          const line = `[nexus] js mining · ${mined.scripts} script(s) read, no endpoint the crawler had missed`;
+        } else {
+          /* Say it ran even when it found nothing. Silence here is
+             indistinguishable from the stage never running, and an operator
+             cannot tell a blocked fetch from a clean page - which is exactly
+             what happened on the first live run against a WAF-fronted site. */
+          const line = mined.scripts
+            ? `[nexus] js mining · ${mined.scripts} script(s) read, no endpoint the crawler had missed`
+            : `[nexus] js mining · no script fetched (${mined.errors || 'the pages did not answer a plain fetch'}) - the crawl list is unchanged`;
           broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'jsmine', raw: false, data: line, ts: new Date().toISOString() });
           try { store.addEvents(scan.id, 'jsmine', [{ stream: 'operator', line }]); } catch (_) {}
         }

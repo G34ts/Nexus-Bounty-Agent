@@ -4119,6 +4119,12 @@ const PAGES = {
       timeoutMinutes: num('timeout'),
       skipStages,
       activeProbe: Boolean($('active-probe')?.checked),
+      /* New capabilities. Each is opt-in because each is expensive: a browser
+         launch, a parameter sweep, and a listener respectively. */
+      xssProof: Boolean($('xss-proof')?.checked),
+      paramMine: Boolean($('param-mine')?.checked),
+      jsMine: $('js-mine') ? Boolean($('js-mine').checked) : true,
+      oobDomain: $('oob-domain')?.value.trim() || undefined,
       scopeMode: $('scope-exact')?.checked ? 'exact' : 'apex',
       libraryClasses: Array.isArray(state.libraryClasses) ? state.libraryClasses : [],
             scriptStage: Boolean($('script-stage')?.checked),
@@ -4459,6 +4465,10 @@ const PAGES = {
     if ($('library-intrusive')) $('library-intrusive').checked = options.libraryIntrusive === true;
     if ($('script-stage')) $('script-stage').checked = options.scriptStage === true;
     if ($('active-probe')) $('active-probe').checked = options.activeProbe === true;
+    if ($('xss-proof')) $('xss-proof').checked = options.xssProof === true;
+    if ($('param-mine')) $('param-mine').checked = options.paramMine === true;
+    if ($('js-mine')) $('js-mine').checked = options.jsMine !== false;
+    if ($('oob-domain')) $('oob-domain').value = options.oobDomain || '';
     if ($('library-scripts')) $('library-scripts').value = (profile.config?.libraryScripts || []).join(',');
     state.program = profile;
     /* Only a saved profile can be attached to a report URL. Storing the slug of
