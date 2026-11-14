@@ -1952,6 +1952,14 @@ const DEFAULT_SCAN_OPTIONS = {
     skipStages: [],
     timeoutMinutes: 20,
     activeProbe: false,
+    /* Out-of-band listener. `oobDomain` is the public hostname a target can
+       reach; without it the listener can only be proven via a path token on an
+       address, which still proves the target fetched a URL we control but not
+       that it resolved a name. Empty = derive from NEXUS_OOB_DOMAIN. */
+    oob: true,
+    oobDomain: process.env.NEXUS_OOB_DOMAIN || '',
+    oobHost: process.env.NEXUS_OOB_HOST || '',
+    oobPort: Number(process.env.NEXUS_OOB_PORT || 0),
         scriptStage: false,
         scriptBudget: 600,
         libraryStage: false,
@@ -2160,6 +2168,21 @@ function normaliseScanOptions(raw) {
   /* Optional payload-injector pass after nuclei. Off by default: it turns a
      passive recon run into an active one, and the operator should choose that. */
   options.activeProbe = body.activeProbe === true;
+
+  /* Out-of-band listener controls. A domain is validated as a bare hostname -
+     a scheme or a path here would produce a callback URL the target cannot
+     parse, and the failure would look like "the target never called back". */
+  if (body.oob !== undefined) options.oob = body.oob !== false;
+  if (body.oobDomain !== undefined) {
+    const domain = String(body.oobDomain || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '').replace(/\.$/, '');
+    if (domain && !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(domain)) errors.push('oobDomain: a bare hostname, no scheme or path');
+    else options.oobDomain = domain;
+  }
+  if (body.oobPort !== undefined) {
+    const port = Number(body.oobPort);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) errors.push('oobPort: 0-65535');
+    else options.oobPort = port;
+  }
 
   /* Scope shape for this scan. 'exact' disables subdomain enumeration and
      rejects any discovered host that is not the one submitted, which is what a
