@@ -2507,6 +2507,12 @@ async function runPipeline(scan, target) {
     const v = String(value || '').trim();
     if (!v || seen[kind].has(v)) return;
     seen[kind].add(v);
+    /* Persist as well as broadcast. Assets used to exist only as WebSocket
+       frames, so a second scan had nothing to diff against and continuous
+       monitoring was impossible by construction, not by omission. */
+    try {
+      store.addAsset({ targetId: target.id, kind, value: v, scanId: scan.id, meta });
+    } catch (_) { /* a full or locked DB must not kill the pipeline */ }
     scan.counts.subdomains = seen.subdomain.size;
     scan.counts.hosts = seen.host.size;
     scan.counts.urls = seen.url.size;
@@ -4858,6 +4864,37 @@ app.get('/api/findings/:id', (req, res) => {
     proof,
     recommendation: recommendFor(finding, proof),
   });
+});
+
+/**
+ * Assets for a target, and what changed.
+ *
+ * `?scan=<id>` returns what that scan saw and what it saw for the first time -
+ * the delta that makes continuous monitoring useful rather than a second full
+ * report. Without a scan id it returns the whole inventory.
+ */
+app.get('/api/assets', (req, res) => {
+  const targetId = Number(req.query.targetId);
+  if (!Number.isInteger(targetId) || targetId < 1) {
+    return res.status(400).json({ ok: false, error: 'INVALID_TARGET_ID' });
+  }
+  if (!store.getTarget(targetId)) return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+  const scanId = typeof req.query.scan === 'string' && req.query.scan ? req.query.scan : '';
+  if (scanId) {
+    const delta = store.assetDelta(targetId, scanId);
+    return res.json({
+      ok: true,
+      scanId,
+      counts: store.assetCounts(targetId),
+      added: delta.added,
+      seen: delta.seen.length,
+      /* `added` is the part worth reading: assets this scan discovered that no
+         earlier scan had. `seen` is the full set it touched. */
+      addedCount: delta.added.length,
+    });
+  }
+  const assets = store.assetsForTarget(targetId);
+  res.json({ ok: true, assets, counts: store.assetCounts(targetId) });
 });
 
 app.get('/api/findings', (req, res) => {

@@ -139,6 +139,25 @@ CREATE TABLE IF NOT EXISTS scans (
   killed_by   TEXT
 );
 
+/* Assets were broadcast over the WebSocket and then forgotten: the console saw
+   them, SQLite never did. That made continuous delta monitoring impossible -
+   there was nothing to diff a second scan against. One row per (target, kind,
+   value), with first_seen/last_seen so a caller can answer "what appeared or
+   vanished since scan N" without keeping a second snapshot table. */
+CREATE TABLE IF NOT EXISTS assets (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_id   INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL,
+  value       TEXT NOT NULL,
+  meta        TEXT,
+  first_scan  TEXT,
+  last_scan   TEXT,
+  first_seen  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_seen   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (target_id, kind, value)
+);
+CREATE INDEX IF NOT EXISTS idx_assets_target_kind ON assets(target_id, kind);
+
 CREATE TABLE IF NOT EXISTS scan_events (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   scan_id    TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
@@ -312,6 +331,29 @@ const q = {
   getTargetById: db.prepare(`SELECT * FROM targets WHERE id = ?`),
   listTargets: db.prepare(`SELECT * FROM targets ORDER BY created_at DESC, id DESC`),
 
+  /* Insert-or-touch: the first sighting sets first_scan, every later scan moves
+     last_scan. `ON CONFLICT DO UPDATE` keeps the row count equal to distinct
+     (target, kind, value) without a read-modify-write race. */
+  upsertAsset: db.prepare(
+    `INSERT INTO assets (target_id, kind, value, meta, first_scan, last_scan)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(target_id, kind, value) DO UPDATE SET
+       last_scan = excluded.last_scan,
+       last_seen = CURRENT_TIMESTAMP,
+       meta = COALESCE(excluded.meta, assets.meta)`
+  ),
+  assetsForTarget: db.prepare(
+    `SELECT * FROM assets WHERE target_id = ? ORDER BY kind, value`
+  ),
+  assetsForScan: db.prepare(
+    `SELECT * FROM assets WHERE target_id = ? AND last_scan = ? ORDER BY kind, value`
+  ),
+  assetsFirstAgent: db.prepare(
+    `SELECT * FROM assets WHERE target_id = ? AND first_scan = ? ORDER BY kind, value`
+  ),
+  assetCounts: db.prepare(
+    `SELECT kind, COUNT(*) AS n FROM assets WHERE target_id = ? GROUP BY kind`
+  ),
   insertFinding: db.prepare(
         `INSERT INTO findings (target_id, scan_id, severity, title, endpoint, verified, raw_proof, template_id, tags,
                                fingerprint, lifecycle, first_seen_scan, last_seen_scan, seen_count, confidence, triage)
@@ -745,6 +787,37 @@ const api = {
 
   listFindings(limit = 200) {
     return q.listFindings.all(Number(limit)).map(withThreat);
+  },
+
+  /** Record one asset sighting for a scan. Idempotent per (target, kind, value). */
+  addAsset({ targetId, kind, value, scanId, meta = null } = {}) {
+    const k = String(kind || '').trim();
+    const v = String(value || '').trim().slice(0, 2048);
+    if (!k || !v) return false;
+    let metaText = null;
+    if (meta && typeof meta === 'object' && Object.keys(meta).length) {
+      try { metaText = JSON.stringify(meta).slice(0, 2000); } catch (_) { metaText = null; }
+    }
+    q.upsertAsset.run(Number(targetId), k, v, metaText, scanId ? String(scanId) : null, scanId ? String(scanId) : null);
+    return true;
+  },
+
+  assetsForTarget(targetId) {
+    return q.assetsForTarget.all(Number(targetId));
+  },
+
+  /** Assets this scan touched, and assets it saw for the first time. */
+  assetDelta(targetId, scanId) {
+    return {
+      seen: q.assetsForScan.all(Number(targetId), String(scanId)),
+      added: q.assetsFirstAgent.all(Number(targetId), String(scanId)),
+    };
+  },
+
+  assetCounts(targetId) {
+    const out = {};
+    for (const row of q.assetCounts.all(Number(targetId))) out[row.kind] = row.n;
+    return out;
   },
 
   /** How many rows the triage stage closed, so the console can say so. */
