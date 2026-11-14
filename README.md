@@ -280,6 +280,13 @@ Full matching rules, the asset-type table and the API live in
 | `libraryBudget` | `400` | request cap for the library stage, 20-5000 |
 | `proxy` | `NEXUS_PROXY` or none | `http://`, `https://` or `socks5://host:port` egress for every tool |
 | `timeoutMinutes` | `20` | wall-clock budget; partial results are kept when it expires |
+| `oob` | `true` | start the out-of-band listener for the probe stage; the only way a blind SSRF/XXE/CMDI/JNDI is *proven* rather than guessed |
+| `oobDomain` | `NEXUS_OOB_DOMAIN` | public hostname a target can resolve to this machine. Without it callbacks arrive on an address, which proves the fetch but not the DNS resolution |
+| `oobPort` | `0` | listener port; 0 picks a free one |
+| `xssProof` | `false` | load each reflected-XSS hit in a real browser; a payload that does not execute is **closed, not shipped** |
+| `paramMine` | `false` | discover hidden parameter names before probing (finds routes that only key on `?redirect_uri=` or `?order_id=`) |
+| `jsMine` | `true` | mine JS bundles and source maps for endpoints the crawler cannot see; a blocked fetch is reported, never silent |
+| `takeoverFetch` | `true` | one direct GET per provider-backed host so the takeover detector can read the body instead of grading a status code |
 
 Presets in the UI (`quick` / `standard` / `deep`) only pre-fill those fields.
 
@@ -433,6 +440,20 @@ contradicts the probed scheme is dropped and the drop is logged.
 On `scanme.nmap.org` this was worth a whole scan: the guessed `https://` seed
 sits on a host that only serves `http://`, and it sent 77% of nuclei's requests
 into connection failures against a single dead URL.
+
+## Proof mechanisms
+
+Five capabilities exist to turn claims into evidence: an out-of-band listener that
+proves blind SSRF/XXE/CMDI/JNDI, a subdomain-takeover detector, JS/source-map
+mining, hidden-parameter discovery, and role validation that refuses a
+cross-account check when both roles resolved to the same account. Plus rendered
+XSS proof and scan resume.
+
+See **[docs/proof-mechanisms.md](docs/proof-mechanisms.md)** for the rule each one
+follows, what it proves, what it does not, and how to configure it.
+
+The short version: **a class is reported at the strength its evidence can reach,
+and no higher.** A blind SSRF with no callback is a lead, not a Critical.
 
 ## Safety model
 
