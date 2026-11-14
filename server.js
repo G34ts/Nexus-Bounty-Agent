@@ -50,6 +50,7 @@ const scopeTargets = require('./lib/scope-targets');
 const cveCatalog = require('./lib/cve-catalog');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
+const takeover = require('./lib/takeover');
 const { runLibraryStage, DEFAULT_TEMPLATES: LIBRARY_TEMPLATES } = require('./lib/library-stage');
 const reportTemplate = require('./lib/report-template');
 const scriptRegistry = require('./lib/scripts/registry');
@@ -1387,7 +1388,16 @@ function parseDnsxRecord(line) {
       const host = String(rec.host || '').trim().toLowerCase();
       if (!host) return null;
       const ips = Array.isArray(rec.a) ? rec.a.map(String) : rec.a ? [String(rec.a)] : [];
-      return { host, ip: ips[0] || '', ips };
+      /* dnsx reports the chain under `cname` (an array). Carried through so the
+         takeover detector can grade the provider without re-reading the file.
+         Parsed inline rather than via lib/takeover: this function is exercised
+         in isolation by the dnsx parser test, and a module reference here would
+         make it depend on the whole server graph. */
+      const rawCnames = rec.cname || rec.cnames || rec.CNAME || [];
+      const cnames = (Array.isArray(rawCnames) ? rawCnames : String(rawCnames).split(/[,;\s]+/))
+        .map((c) => String(c || '').trim().toLowerCase().replace(/\.$/, ''))
+        .filter(Boolean);
+      return { host, ip: ips[0] || '', ips, cname: cnames[0] || '', cnames };
     } catch (_) {
       return null;
     }
@@ -2800,20 +2810,30 @@ async function runPipeline(scan, target) {
       scan,
       'dnsx',
       dnsx.cmd,
-      [...dnsx.baseArgs, '-l', subsFile, '-silent', '-json', '-a', ...proxyArgsFor('dnsx'), '-o', out],
+      /* -cname alongside -a: a takeover needs the CNAME chain, and dnsx will
+         not report one it was not asked for. Without this the detector has
+         nothing to grade and every dangling record stays invisible. */
+      [...dnsx.baseArgs, '-l', subsFile, '-silent', '-json', '-a', '-cname', ...proxyArgsFor('dnsx'), '-o', out],
       { ...stageArgs('dnsx'), progressFile: out, unit: 'resolving host(s)' }
     );
     reportDiagnosis(scan, 'dnsx', result, stageCtx('dnsx', result));
     if (scan.killed) return 'killed';
 
     const resolved = [];
+    /* CNAME chain per host, collected here because this is the only place the
+       DNS answer is read. A host that resolves through a provider is the whole
+       takeover hypothesis; the HTTP response only grades it. */
+    const cnameByHost = new Map();
     for (const line of readLines(out)) {
       const record = parseDnsxRecord(line);
       if (!record) continue;
       if (!validateDiscoveredHost(record.host, apex, exactHost).ok) continue;
       resolved.push(record.host);
+      if (record.cname) cnameByHost.set(record.host, record.cname);
       emitAsset('host', record.host, record.ip ? { ip: record.ip } : {});
+      if (record.cname) emitAsset('host', record.host, { cname: record.cname });
     }
+    scan.cnameByHost = cnameByHost;
     if (resolved.length) {
       fs.writeFileSync(hostsFile, [...new Set(resolved)].join('\n') + '\n', 'utf8');
     } else {
@@ -3006,6 +3026,105 @@ async function runPipeline(scan, target) {
   );
   sanitizeFile(httpxOut);
   progress('httpx');
+
+  /* ---------------- 3b. subdomain takeover ---------------- *
+   * Graded here because this is where both halves exist: the CNAME chain from
+   * dnsx and the HTTP response from httpx. A takeover needs both, so a pass
+   * that only has one of them cannot decide anything. */
+  if (scan.cnameByHost && scan.cnameByHost.size) {
+    const known = [...scan.cnameByHost.entries()].filter(([, cname]) => takeover.isKnownProvider(cname));
+    if (known.length) {
+      broadcast(scan.id, {
+        type: 'log',
+        scanId: scan.id,
+        stage: 'takeover',
+        raw: false,
+        data: `[nexus] takeover · ${known.length} host(s) resolve through a known provider · grading their responses`,
+        ts: new Date().toISOString(),
+      });
+      const byHostname = new Map();
+      for (const entry of live) {
+        try { byHostname.set(new URL(entry.url).hostname.toLowerCase(), entry); } catch (_) {}
+      }
+      let claimed = 0;
+      for (const [host, cname] of known) {
+        const entry = byHostname.get(String(host).toLowerCase());
+        if (!entry) continue;
+        const response = entry._body === undefined ? null : { status: entry.status, body: entry._body };
+        /* httpx's -json does not carry the body unless asked, so fall back to a
+           single direct GET. One request per provider-backed host is cheap and
+           the alternative is grading a status code, which is not evidence. */
+        let graded = response;
+        /* One direct GET per provider-backed host, because httpx's -json does
+           not carry the body and a status code alone is not evidence. Skipped
+           under mock tools (the hosts are fixtures, and reaching the real
+           network from a test run is exactly what the mock guard prevents) and
+           when the operator turned the extra request off. */
+        const canFetch = process.env.NEXUS_ALLOW_MOCK_TOOLS !== '1' && options.takeoverFetch !== false;
+        if (!graded && canFetch) {
+          try {
+            const probe = await fetch(entry.url, {
+              method: 'GET',
+              redirect: 'follow',
+              signal: AbortSignal.timeout(8000),
+              headers: { 'User-Agent': DEFAULT_USER_AGENT },
+            });
+            graded = { status: probe.status, body: (await probe.text()).slice(0, 100000) };
+          } catch (_) {
+            graded = { status: entry.status || 0, body: '' };
+          }
+        }
+        if (!graded) graded = { status: entry.status || 0, body: '' };
+        const hit = takeover.detect({ host, cname, response: graded });
+        if (!hit) continue;
+        claimed += 1;
+        try {
+          store.addFinding({
+            targetId: target.id,
+            scanId: scan.id,
+            severity: hit.severity,
+            title: hit.title,
+            endpoint: entry.url,
+            rawProof: JSON.stringify({ source: 'takeover', ...hit }),
+            templateId: 'takeover',
+            tags: 'takeover,dns',
+            matcher: hit.cname,
+            confidence: hit.confidence,
+          });
+          scan.counts.findings = (scan.counts.findings || 0) + 1;
+          broadcast(scan.id, {
+            type: 'finding',
+            scanId: scan.id,
+            data: {
+              severity: hit.severity,
+              title: hit.title,
+              endpoint: entry.url,
+              templateId: 'takeover',
+              families: ['takeover'],
+            },
+            ts: new Date().toISOString(),
+          });
+        } catch (err) {
+          broadcast(scan.id, {
+            type: 'warn',
+            scanId: scan.id,
+            stage: 'takeover',
+            data: `takeover finding could not be stored · ${String(err.message || err).slice(0, 160)}`,
+          });
+        }
+      }
+      broadcast(scan.id, {
+        type: 'log',
+        scanId: scan.id,
+        stage: 'takeover',
+        raw: false,
+        data: claimed
+          ? `[nexus] takeover · ${claimed} dangling record(s) confirmed - the provider answered that the resource does not exist`
+          : `[nexus] takeover · ${known.length} provider-backed host(s) checked, none dangling`,
+        ts: new Date().toISOString(),
+      });
+    }
+  }
 
   if (!live.length) return 'completed';
 

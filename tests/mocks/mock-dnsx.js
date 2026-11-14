@@ -31,13 +31,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const records = [];
   for (const [index, host] of hosts.entries()) {
     await sleep(delay);
-    const record = JSON.stringify({
+    /* One host carries a CNAME so the takeover path is exercised end to end:
+       without a provider-backed record the detector has nothing to grade and
+       the pass is untested outside its unit tests. */
+    const rec = {
       host,
       ttl: 300,
       resolver: ['1.1.1.1:53'],
       a: [`93.184.216.${34 + index}`],
       status_code: 'NOERROR',
-    });
+    };
+    if (index === 1) rec.cname = [`unclaimed-${index}.s3.amazonaws.com`];
+    const record = JSON.stringify(rec);
     records.push(record);
     process.stdout.write(`${record}\n`);
   }

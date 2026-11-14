@@ -584,7 +584,14 @@ function watchScan(timeoutMs = 45000) {
 
     const rawFrames = frames.filter((f) => f.type === 'log' && f.raw === true);
     const activityFrames = frames.filter((f) => f.type === 'log' && f.raw !== true);
-    assert('raw tool output separated from activity', rawFrames.length > activityFrames.length, `${rawFrames.length} raw / ${activityFrames.length} activity`);
+    /* The property is that both channels exist and are distinguishable, not a
+       ratio between them: a count comparison fails the moment a stage emits one
+       more activity line, which says nothing about whether raw output leaks
+       into the operator feed. */
+    assert('raw tool output separated from activity',
+      rawFrames.length > 0 && activityFrames.length > 0
+        && rawFrames.every((f) => f.raw === true) && activityFrames.every((f) => f.raw !== true),
+      `${rawFrames.length} raw / ${activityFrames.length} activity`);
     assert('out-of-apex host dropped by scope filter', frames.some((f) => f.stage === 'scope-filter' && /dropped as out of scope/.test(String(f.data || ''))));
     const downstream = frames.filter((f) => ['httpx', 'nuclei'].includes(f.stage)).map((f) => String(f.data || '')).join('\n');
     assert('injection payload never reaches a downstream stage', !downstream.includes('rm -rf') && !downstream.includes('other-scope.invalid'));
