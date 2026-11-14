@@ -51,6 +51,7 @@ const cveCatalog = require('./lib/cve-catalog');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
 const takeover = require('./lib/takeover');
+const jsMine = require('./lib/js-mine');
 const { runLibraryStage, DEFAULT_TEMPLATES: LIBRARY_TEMPLATES } = require('./lib/library-stage');
 const reportTemplate = require('./lib/report-template');
 const scriptRegistry = require('./lib/scripts/registry');
@@ -2492,6 +2493,103 @@ async function checkEgress(proxy) {
   }
 }
 
+/**
+ * Read the JavaScript a scan already fetched and pull routes out of it.
+ *
+ * Why this exists: `katana` returns linked URLs only, and a single-page app
+ * links nothing. The routes live as string literals in the bundle, so the
+ * endpoint list for a React/Vue app is one homepage and the probe stages have
+ * nothing to inject into. This closes that gap without a second crawler.
+ *
+ * Bounded on purpose - at most MINE_MAX_SCRIPTS bundles and one map per
+ * script. Mining is additive: it appends endpoints, it never removes the
+ * crawler's, and every failure is a warning rather than a stage failure.
+ */
+async function mineJsEndpoints(scan, live, apex, exactHost, options) {
+  const MINE_MAX_SCRIPTS = Math.max(1, Math.min(40, Number(options.jsMineScripts) || 12));
+  const result = { paths: [], scripts: 0, maps: 0, bytes: 0 };
+
+  const scriptCandidates = [];
+  for (const entry of live) {
+    if (scriptCandidates.length >= MINE_MAX_SCRIPTS) break;
+    /* Same-origin bundles only. A CDN script is a vendor library and its
+       'routes' are not this application's surface. */
+    try {
+      const host = new URL(entry.url).hostname.toLowerCase();
+      if (host !== String(apex).toLowerCase() && !validateDiscoveredHost(host, apex, exactHost).ok) continue;
+    } catch (_) { continue; }
+    scriptCandidates.push(entry.url);
+  }
+  if (!scriptCandidates.length) return result;
+
+  const seenPaths = new Set();
+  const fetchText = async (url) => {
+    try {
+      const res = await fetch(url, {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(10000),
+        headers: { 'User-Agent': DEFAULT_USER_AGENT },
+      });
+      if (!res.ok) return '';
+      const text = await res.text();
+      /* A bundle bigger than 6 MB is not worth parsing for routes: it is a
+         vendored library or a source map already found by another pass. */
+      if (text.length > 6_000_000) return '';
+      return text;
+    } catch (_) { return ''; }
+  };
+
+  const absorb = (text, baseUrl) => {
+    result.bytes += text.length;
+    for (const route of jsMine.extractPaths(text, { limit: 400 })) {
+      let absolute;
+      try { absolute = new URL(route, baseUrl).toString(); } catch (_) { continue; }
+      let parsed;
+      try { parsed = new URL(absolute); } catch (_) { continue; }
+      if (!validateDiscoveredHost(parsed.hostname, apex, exactHost)) continue;
+      if (!allowUrl(absolute)) continue;
+      if (seenPaths.has(absolute)) continue;
+      seenPaths.add(absolute);
+      result.paths.push(absolute);
+    }
+  };
+
+  /* The pages themselves first: inline scripts and a manifest live there. */
+  for (const entry of scriptCandidates.slice(0, 4)) {
+    const html = await fetchText(entry.url);
+    if (!html) continue;
+    result.scripts += 1;
+    absorb(html, entry.url);
+    for (const scriptUrl of jsMine.scriptUrls(html, entry.url).slice(0, 6)) {
+      let host;
+      try { host = new URL(scriptUrl).hostname; } catch (_) { continue; }
+      if (!validateDiscoveredHost(host, apex, exactHost).ok) continue;
+      const body = await fetchText(scriptUrl);
+      if (!body) continue;
+      result.scripts += 1;
+      absorb(body, scriptUrl);
+
+      /* Source map: un-minified original, and the richest source of routes. */
+      const mapUrl = jsMine.sourceMapFor(body, scriptUrl);
+      if (mapUrl) {
+        let mapHost;
+        try { mapHost = new URL(mapUrl).hostname; } catch (_) { mapHost = null; }
+        /* A map on a third-party CDN is that vendor's, not the target's. */
+        if (mapHost && !validateDiscoveredHost(mapHost, apex, exactHost).ok) continue;
+        const mapText = await fetchText(mapUrl);
+        if (!mapText || !jsMine.looksLikeMap(mapText)) continue;
+        result.maps += 1;
+        const { contents } = jsMine.sourcesFromMap(mapText);
+        absorb(contents.join('\n'), scriptUrl);
+      }
+      if (result.scripts >= MINE_MAX_SCRIPTS) break;
+    }
+    if (result.scripts >= MINE_MAX_SCRIPTS) break;
+  }
+
+  return result;
+}
+
 async function runPipeline(scan, target) {
   const apex = target.apex_domain;
   const wildcard = Boolean(target.wildcard_scope);
@@ -3203,6 +3301,43 @@ async function runPipeline(scan, target) {
       endpoints.push(parsed.href);
       emitAsset('endpoint', parsed.href);
     }
+    /* ---- JavaScript mining ----
+     * A crawler only finds linked URLs. An SPA puts its routes in a bundle, so
+     * a katana crawl of a React app returns the homepage and the API surface
+     * stays invisible. Mine the bundles and source maps for paths, then feed
+     * the plausible ones into the same endpoint pool the crawler writes to.
+     *
+     * Bounded: a handful of bundles, one map each, and a hard cap on requests -
+     * this stage must never become the scan's whole budget. */
+    if (options.jsMine !== false) {
+      try {
+        const mined = await mineJsEndpoints(scan, live, apex, exactHost, options);
+        if (mined.paths.length) {
+          for (const endpoint of mined.paths) {
+            endpoints.push(endpoint);
+            emitAsset('endpoint', endpoint);
+          }
+          const line =
+            `[nexus] js mining · ${mined.scripts} script(s), ${mined.maps} source map(s) ` +
+            `· ${mined.paths.length} new endpoint(s) from ${mined.bytes} byte(s) of JavaScript`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'jsmine', raw: false, data: line, ts: new Date().toISOString() });
+          try { store.addEvents(scan.id, 'jsmine', [{ stream: 'operator', line }]); } catch (_) {}
+        } else if (mined.scripts) {
+          const line = `[nexus] js mining · ${mined.scripts} script(s) read, no endpoint the crawler had missed`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'jsmine', raw: false, data: line, ts: new Date().toISOString() });
+          try { store.addEvents(scan.id, 'jsmine', [{ stream: 'operator', line }]); } catch (_) {}
+        }
+      } catch (err) {
+        /* Mining is additive: a failure must not remove the crawler's results. */
+        broadcast(scan.id, {
+          type: 'warn',
+          scanId: scan.id,
+          stage: 'jsmine',
+          data: `js mining skipped · ${String(err.message || err).slice(0, 160)}`,
+        });
+      }
+    }
+
     const combined = rankNucleiEndpoints(live.map((l) => l.url), endpoints, options.maxEndpoints);
     fs.writeFileSync(endpointFile, combined.join('\n') + (combined.length ? '\n' : ''), 'utf8');
     nucleiInput = endpointFile;
