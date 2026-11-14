@@ -53,6 +53,7 @@ const { runProbeStage } = require('./lib/probe-stage');
 const takeover = require('./lib/takeover');
 const jsMine = require('./lib/js-mine');
 const resume = require('./lib/resume');
+const triage = require('./lib/triage');
 const { runLibraryStage, DEFAULT_TEMPLATES: LIBRARY_TEMPLATES } = require('./lib/library-stage');
 const reportTemplate = require('./lib/report-template');
 const scriptRegistry = require('./lib/scripts/registry');
@@ -3717,7 +3718,9 @@ async function runPipeline(scan, target) {
       const rec = JSON.parse(line);
       const templateId = rec['template-id'] || rec.templateID || rec.template || 'unknown-template';
       const info = rec.info || {};
-      const severity = SEVERITY_MAP[String(info.severity || 'low').toLowerCase()] || 'Low';
+      /* `let`: the triage gate may cap it (a hardening-only nuclei template is
+         real but not payable at the reported severity). */
+      let severity = SEVERITY_MAP[String(info.severity || 'low').toLowerCase()] || 'Low';
       const endpoint = String(rec['matched-at'] || rec.host || rec.url || '').slice(0, 2048);
       if (!endpoint) continue;
 
@@ -3762,9 +3765,36 @@ async function runPipeline(scan, target) {
          not the vulnerability. */
       const extracted = Array.isArray(rec.extracted_results) ? rec.extracted_results : [];
       const hasResponseData = Boolean(rec.response) || Boolean(rec['response-time']);
-      const matchTriage = (!extracted.length && !hasResponseData)
+      let matchTriage = (!extracted.length && !hasResponseData)
         ? 'closed:signature-only'
         : null;
+
+      /* The 24 known false-positive classes lived in lib/writeups.js and were
+         consulted by the library and probe stages but never here, so a nuclei
+         template that hits a hardening-only class was stored as a real finding.
+         Route it through the same triage the other stages use, so one rule
+         governs every source.
+
+         Only classes the triage module already knows are applied - an unknown
+         template id keeps `null` rather than guessing, because a wrong
+         close-list entry buries a real finding. */
+      if (!matchTriage) {
+        try {
+          const decision = triage.triage({
+            severity,
+            confidence: 'likely',
+            family: '',
+            title: String(info.name || templateId),
+            endpoint,
+            evidence: { matched: extracted.join(' '), extracted },
+          }, { templateId });
+          if (decision && decision.verdict === 'close' && decision.triage) {
+            matchTriage = decision.triage;
+            if (decision.severity) severity = decision.severity;
+          }
+        } catch (_) { /* an ungraded template is stored unproven, not crashed */ }
+      }
+
       store.addFinding({
         targetId: target.id,
         scanId: scan.id,

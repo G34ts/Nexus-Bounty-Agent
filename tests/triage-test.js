@@ -207,6 +207,29 @@ const timing = waf.allReached([
 ]);
 assert('allReached flags a mixed run', timing.ok === false && timing.blocked.length === 1, timing.detail);
 
+/* ---- nuclei shares the same gate ----
+ * The library and probe stages consult triage; nuclei used to store whatever a
+ * template reported. These assertions pin the contract that makes one rule
+ * govern every source, including the two directions that matter: a hardening
+ * template closes, and an unknown template is capped rather than promoted. */
+
+const nucHardening = triage.triage(
+  { severity: 'High', confidence: 'likely', title: 'Missing headers', endpoint: 'https://x/', evidence: { matched: '' } },
+  { templateId: 'security-headers' }
+);
+assert('a nuclei hardening template is closed', nucHardening.verdict === 'close', nucHardening.verdict);
+assert('and capped to Low', nucHardening.severity === 'Low', nucHardening.severity);
+assert('with a closed: triage tag', /^closed:/.test(nucHardening.triage || ''), nucHardening.triage);
+
+const nucUnknown = triage.triage(
+  { severity: 'Critical', confidence: 'likely', title: 'Some CVE', endpoint: 'https://x/', evidence: { matched: 'x' } },
+  { templateId: 'CVE-2021-1234' }
+);
+assert('an unknown nuclei template is not closed by a guess',
+  nucUnknown.verdict !== 'close', nucUnknown.verdict);
+assert('an unknown nuclei template is capped to Med without a control',
+  nucUnknown.severity === 'Med', nucUnknown.severity);
+
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) { /* temp */ }
 
 console.log(`\n  ${passed} passed, ${failed} failed\n`);
