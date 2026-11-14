@@ -53,6 +53,25 @@ const env = {
   NEXUS_SCAN_TIMEOUT_MS: '120000',
   NEXUS_MOCK_DELAY_MS: '0',
   NEXUS_TICK_MS: '400',
+}
+
+/* A direct handle on the harness database, for assertions that need to set a
+   column the API does not expose (triage is written by the library stage, not
+   by POST /api/findings). Opened lazily so the server owns the file first. */
+let _db = null;
+function dbHandle() {
+  if (!_db) {
+    const Database = require('better-sqlite3');
+    _db = new Database(env.NEXUS_DB_PATH);
+    /* The harness removes its temp directory at the end. On Windows an open
+       SQLite handle keeps a lock on that tree, so rmSync fails with EPERM and
+       the suite exits 1 with every assertion passing - a cleanup bug that reads
+       like a test failure. */
+    process.on('exit', () => {
+      try { _db.close(); } catch (_) { /* already closed */ }
+    });
+  }
+  return _db;
 };
 
 const server = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
@@ -146,6 +165,27 @@ async function waitForScan(scanId) {
     check('every finding carries a fingerprint', rows1.every((r) => /^[0-9a-f]{16}$/.test(r.fingerprint || '')), rows1.map((r) => r.fingerprint).join(','));
     check('first scan findings are new', rows1.every((r) => r.lifecycle === 'new'), rows1.map((r) => r.lifecycle).join(','));
 
+    /* ---- triage-closed rows must not be returned by default ---- */
+    const closedTarget = rows1[0];
+    const marked = await req('/api/findings', {
+      method: 'POST',
+      body: { targetId, severity: 'Low', title: 'triage closed fixture', endpoint: 'https://fixture.example/closed', rawProof: 'x' },
+    });
+    check('closed-row fixture created', marked.status === 200 || marked.status === 201, `HTTP ${marked.status}`);
+    /* POST /api/findings has no triage field - stand the row in directly, which
+       is what the library stage does when it stores a closed hit. */
+    dbHandle().prepare("UPDATE findings SET triage = 'closed:open_redirect' WHERE title = 'triage closed fixture'").run();
+    const visible = await req(`/api/findings?targetId=${targetId}`);
+    check('a triage-closed row is not returned by default',
+      !(visible.body?.findings || []).some((r) => r.title === 'triage closed fixture'),
+      (visible.body?.findings || []).map((r) => r.title).join(','));
+    const withClosed = await req(`/api/findings?targetId=${targetId}&closed=1`);
+    check('?closed=1 returns the closed row',
+      (withClosed.body?.findings || []).some((r) => r.title === 'triage closed fixture'));
+    check('the response reports how many were closed', (visible.body?.closedCount || 0) >= 1, String(visible.body?.closedCount));
+    /* Remove it so the recurring-scan counts below stay unchanged. */
+    dbHandle().prepare("DELETE FROM findings WHERE title = 'triage closed fixture'").run();
+
     /* ---- scan 2: same mocks, same target -> everything recurring ---- */
     const s2 = await req('/api/scan/start', { method: 'POST', body: { targetId } });
     const scan2 = s2.body?.scanId;
@@ -231,6 +271,9 @@ async function waitForScan(scanId) {
     try {
       server.kill('SIGKILL');
     } catch (_) {}
+    /* Close our own handle before removing the tree: an open SQLite handle
+       keeps a lock on Windows and rmSync fails with EPERM even with force. */
+    try { if (_db) { _db.close(); _db = null; } } catch (_) {}
     fs.rmSync(TMP, { recursive: true, force: true });
     console.log(`\n  ${passed} passed, ${failures.length} failed`);
     if (failures.length) process.exit(1);

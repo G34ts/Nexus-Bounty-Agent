@@ -4726,8 +4726,19 @@ app.get('/api/findings', (req, res) => {
       return res.status(400).json({ ok: false, error: 'INVALID_TARGET_ID' });
     }
   }
-  const findings = targetId ? store.findingsForTarget(targetId) : store.listFindings(queryLimit(req.query.limit, 200, 5000));
-  res.json({ ok: true, findings, counts: store.severityCounts() });
+  /* `?closed=1` is the opt-in for reviewing what triage closed and why. The
+     default excludes it: a row the tool already judged unpayable is not a
+     finding the operator needs to read. */
+  const includeClosed = req.query.closed === '1' || req.query.closed === 'true';
+  const findings = targetId
+    ? store.findingsForTarget(targetId, { includeClosed })
+    : store.listFindings(queryLimit(req.query.limit, 200, 5000));
+  res.json({
+    ok: true,
+    findings,
+    closedCount: store.closedCount(targetId),
+    counts: store.severityCounts(),
+  });
 });
 
 app.post('/api/findings', (req, res) => {

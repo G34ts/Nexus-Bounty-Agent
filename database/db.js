@@ -412,7 +412,19 @@ const q = {
   scanCounts: db.prepare(
     `SELECT severity, COUNT(*) AS n FROM findings WHERE scan_id = ? GROUP BY severity`
   ),
+  /* Triage-closed rows are excluded by default. The triage stage exists to stop
+     a finding reaching the operator's report, and it was storing its verdict
+     without any query consulting it - so a class the tool had already decided
+     was not payable still appeared in the console as a finding. `includeClosed`
+     is the escape hatch for reviewing what was closed and why. */
   findingsByTarget: db.prepare(
+    `SELECT * FROM findings
+      WHERE target_id = ? AND (triage IS NULL OR triage NOT LIKE 'closed:%')
+      ORDER BY
+       CASE severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Med' THEN 2 ELSE 3 END,
+       id DESC`
+  ),
+  findingsByTargetAll: db.prepare(
     `SELECT * FROM findings WHERE target_id = ? ORDER BY
        CASE severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Med' THEN 2 ELSE 3 END,
        id DESC`
@@ -420,6 +432,7 @@ const q = {
   listFindings: db.prepare(
     `SELECT f.*, t.apex_domain FROM findings f
        JOIN targets t ON t.id = f.target_id
+      WHERE (f.triage IS NULL OR f.triage NOT LIKE 'closed:%')
       ORDER BY CASE f.severity
                  WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Med' THEN 2 ELSE 3 END,
                f.id DESC
@@ -725,12 +738,21 @@ const api = {
     return withThreat(q.getFinding.get(Number(id)));
   },
 
-  findingsForTarget(targetId) {
-    return q.findingsByTarget.all(Number(targetId)).map(withThreat);
+  findingsForTarget(targetId, { includeClosed = false } = {}) {
+    const stmt = includeClosed ? q.findingsByTargetAll : q.findingsByTarget;
+    return stmt.all(Number(targetId)).map(withThreat);
   },
 
   listFindings(limit = 200) {
     return q.listFindings.all(Number(limit)).map(withThreat);
+  },
+
+  /** How many rows the triage stage closed, so the console can say so. */
+  closedCount(targetId = null) {
+    const row = targetId
+      ? db.prepare("SELECT COUNT(*) AS n FROM findings WHERE target_id = ? AND triage LIKE 'closed:%'").get(Number(targetId))
+      : db.prepare("SELECT COUNT(*) AS n FROM findings WHERE triage LIKE 'closed:%'").get();
+    return row ? row.n : 0;
   },
 
   setVerified(id, value) {
