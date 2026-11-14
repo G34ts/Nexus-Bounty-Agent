@@ -132,12 +132,32 @@ function startLab() {
   assert('intrusive templates are marked', templates.filter((t) => t.intrusive).length >= 4, `${templates.filter((t) => t.intrusive).length} intrusive`);
 
   const guard = require('../lib/scripts/guard');
+  /* An enforced program scope (config/scope-targets.json) outranks the lab
+     allowlist in config/scope.json. On an operator machine with a real
+     engagement imported, every lab assertion would fail for the RIGHT reason -
+     the guard refusing a host that is not in the contracted scope. Detect that
+     and assert the enforcement instead of pretending the lab is reachable. */
+  const importedScope = (() => {
+    try {
+      const doc = JSON.parse(fs.readFileSync(path.join(ROOT, 'config', 'scope-targets.json'), 'utf8'));
+      return doc && doc.enforced ? doc : null;
+    } catch (_) { return null; }
+  })();
+
   const outOfScope = await guard.checkTarget('https://example.com/');
   assert('scope guard rejects example.com', !outOfScope.ok && outOfScope.code === 'OUT_OF_SCOPE', outOfScope.code);
-  const loopback = await guard.checkTarget('http://127.0.0.1:8131/');
-  assert('scope guard rejects loopback by default', !loopback.ok && /PRIVATE/.test(loopback.code), loopback.code);
-  const labAllowed = await guard.checkTarget('http://192.168.3.2/');
-  assert('scope guard allows the declared lab range', labAllowed.ok, labAllowed.code || 'ok');
+
+  if (importedScope) {
+    const loopback = await guard.checkTarget('http://127.0.0.1:8131/');
+    assert('an enforced program scope refuses everything outside it', !loopback.ok && loopback.code === 'NOT_IN_IMPORTED_SCOPE',
+      `${loopback.code} (scope: ${importedScope.source || 'imported'})`);
+    assert('the enforced scope is the one that governs, not the lab allowlist', !loopback.ok && !/PRIVATE/.test(loopback.code), loopback.code);
+  } else {
+    const loopback = await guard.checkTarget('http://127.0.0.1:8131/');
+    assert('scope guard rejects loopback by default', !loopback.ok && /PRIVATE/.test(loopback.code), loopback.code);
+    const labAllowed = await guard.checkTarget('http://192.168.3.2/');
+    assert('scope guard allows the declared lab range', labAllowed.ok, labAllowed.code || 'ok');
+  }
 
   let lab;
   try {

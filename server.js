@@ -5422,6 +5422,14 @@ app.post('/api/program/intake', (req, res) => {
   res.json(parsed);
 });
 
+/* The full exclusion catalogue, so the intake UI can offer every class the
+   parser knows about instead of only the ones a given policy text happened to
+   trigger. Read-only and static. */
+app.get('/api/program/classes', (req, res) => {
+  const classes = (programPolicy.EXCLUSION_RULES || []).map((row) => ({ id: row.id, label: row.label }));
+  res.json({ ok: true, classes, count: classes.length });
+});
+
 app.get('/api/program/profiles', (req, res) => {
   res.json({ ok: true, profiles: programPolicy.list(), dir: 'config/programs' });
 });

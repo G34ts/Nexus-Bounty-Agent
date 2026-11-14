@@ -110,9 +110,26 @@ async function waitForScan(scanId) {
     const health = await waitForBoot();
     check('server boots with lifecycle feature', health.ok === true, `v${health.version}`);
 
+    /* An enforced program scope (config/scope-targets.json) refuses any host
+       that is not in the imported engagement - including the fake
+       `target.nexus.invalid` this harness used to rely on. That is the guard
+       working, not a harness bug, so the fixture picks a host from the imported
+       scope when one is enforced and only falls back to the fake host when the
+       machine has no engagement loaded. */
+    const importedScope = (() => {
+      try {
+        const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+        if (!doc || !doc.enforced) return null;
+        const entry = (doc.entries || []).find((row) => row.scannable && row.host && !row.wildcard);
+        return entry ? entry.host : null;
+      } catch (_) { return null; }
+    })();
+    const fixtureTarget = importedScope || 'target.nexus.invalid';
+    if (importedScope) console.log(`  note  using an in-scope fixture host: ${fixtureTarget}`);
+
     const target = await req('/api/targets', {
       method: 'POST',
-      body: { target: 'target.nexus.invalid', wildcardScope: true },
+      body: { target: fixtureTarget, wildcardScope: true },
     });
     check('target created', target.status === 201 || target.status === 200, `HTTP ${target.status}`);
     const targetId = target.body?.target?.id;

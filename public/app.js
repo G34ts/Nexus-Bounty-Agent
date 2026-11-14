@@ -37,6 +37,10 @@
     progress: { subdomains: 0, hosts: 0, urls: 0, endpoints: 0, findings: 0 },
     scope: { loaded: false, doc: null },
     libraryClasses: [],
+    /* Program intake: the whole exclusion catalogue (fetched once) plus the
+       operator's own ticks, kept apart from the parser's detections so a
+       re-parse never silently discards a manual choice. */
+    program: { profile: null, classCatalog: null, selectedClasses: [] },
     progressLine: {},
     logBuffer: [],
     counts: { Critical: 0, High: 0, Med: 0, Low: 0 },
@@ -4291,6 +4295,10 @@ const PAGES = {
   }
 
   function renderProgram(data) {
+    if (data && data.profile) {
+      state.program.profile = data.profile;
+      state.program.selectedClasses = (data.profile.exclusions || []).map((row) => row.id);
+    }
     const host = $('program-out');
     if (!host) return;
     host.replaceChildren();
@@ -4326,7 +4334,15 @@ const PAGES = {
         ? h('ul', { class: 'program-list' }, ...profile.prohibitions.map((row) => h('li', { text: row.label })))
         : h('p', { text: 'No explicit prohibition detected; defaults stay conservative.' })));
     grid.append(h('div', { class: 'program-block' },
-      h('h4', { text: 'Out-of-scope classes' }),
+      h('div', { class: 'program-block-head' },
+        h('h4', { text: 'Out-of-scope classes' }),
+        h('button', {
+          class: 'btn ghost sm',
+          type: 'button',
+          id: 'btn-classes-pick',
+          title: 'Open the full class list and choose which ones this programme excludes',
+          onclick: () => pickerOpen('classes'),
+        }, `Choose classes${(profile.exclusions || []).length ? ` (${profile.exclusions.length})` : ''}`)),
       (profile.exclusions || []).length
         ? h('ul', { class: 'program-list' }, ...profile.exclusions.slice(0, 12).map((row) => h('li', { text: row.label })))
         : h('p', { text: 'None detected — the generic report gate applies.' }),
@@ -4765,6 +4781,7 @@ const PAGES = {
 
   function pickOptionList(kind) {
     if (kind === 'family') return cveFamilyList();
+    if (kind === 'classes') return state.program.classCatalog || [];
     /* cveYearOptions() is the existing accessor: it reads facets.options, which
        is an array of year strings. Reading facets.options.years (an object) is
        what returned zero options on the first pass. */
@@ -4773,6 +4790,7 @@ const PAGES = {
 
   async function pickerOpen(kind) {
     picker.kind = kind;
+    if (kind === 'classes') return classPickerOpen();
     /* The picker is often the first thing opened after a page load, before the
        CVE card has fetched its facets. Load them here so the list is never
        empty for a reason the operator cannot see. */
@@ -4809,6 +4827,39 @@ const PAGES = {
     pickerCount();
   }
 
+  /**
+   * The class picker. The out-of-scope class list used to be a read-only block
+   * of whatever the policy parser happened to detect, so an operator who knew
+   * their programme excluded clickjacking had no way to say so when the parser
+   * missed the phrase. Same modal as the CVE pickers, one checkbox per class,
+   * and the selection is written back into the profile as exclusions.
+   */
+  async function classPickerOpen() {
+    if (!state.program.classCatalog) {
+      try {
+        const doc = await api('/api/program/classes');
+        state.program.classCatalog = doc.classes || [];
+      } catch (_) { state.program.classCatalog = []; }
+    }
+    const grid = $('pick-grid');
+    const catalog = state.program.classCatalog || [];
+    const current = new Set((state.program.selectedClasses || []).map(String));
+    if (!catalog.length) {
+      grid.replaceChildren(h('p', { class: 'hint', text: 'The class catalogue has not loaded. Match a policy first, then reopen this picker.' }));
+    } else {
+      grid.replaceChildren(...catalog.map((row) => {
+        const input = h('input', { type: 'checkbox', value: row.id });
+        input.checked = current.has(row.id);
+        return h('label', { class: 'pick-item' }, input, h('span', { text: row.label }));
+      }));
+    }
+    $('pick-title').textContent = 'Out-of-scope classes';
+    $('pick-hint').textContent = 'Tick the classes this programme excludes. A ticked class is suppressed from the report even if a probe proves it, because reporting it would be out of scope.';
+    $('pick-modal').hidden = false;
+    document.body.classList.add('modal-open');
+    pickerCount();
+  }
+
   function pickerCount() {
     const checked = [...document.querySelectorAll('#pick-grid input:checked')].length;
     $('pick-count').textContent = `${checked} selected`;
@@ -4822,6 +4873,38 @@ const PAGES = {
 
   function pickerApply() {
     const values = [...document.querySelectorAll('#pick-grid input:checked')].map((input) => input.value);
+    if (picker.kind === 'classes') {
+      state.program.selectedClasses = values;
+      const catalog = state.program.classCatalog || [];
+      const labels = values.map((id) => (catalog.find((row) => row.id === id) || {}).label || id);
+      /* Merge into the parsed profile rather than replacing it: the parser's
+         detections are evidence from the policy text, and the operator's ticks
+         are an addition. Replacing would silently drop what the text said. */
+      const profile = state.program.profile;
+      if (profile) {
+        /* The tick list is the operator's decision and it replaces the parsed
+           set outright. Merging only additions meant unticking a class the
+           parser had detected did nothing - the class stayed in the profile and
+           would still have suppressed a finding the operator wanted reported.
+           Classes the parser found are kept only when they are still ticked;
+           ones added by hand are tagged so the report can say where they came
+           from. */
+        const parsedIds = new Set((profile.parsedExclusions || profile.exclusions || [])
+          .filter((row) => row.source !== 'operator')
+          .map((row) => row.id));
+        profile.parsedExclusions = profile.parsedExclusions || (profile.exclusions || []).slice();
+        profile.exclusions = values.map((id) => ({
+          id,
+          label: labels[values.indexOf(id)],
+          source: parsedIds.has(id) ? 'policy' : 'operator',
+        }));
+      }
+      pickerClose();
+      if (typeof renderProgram === 'function' && state.program.profile) {
+        renderProgram({ ok: true, profile: state.program.profile, summary: programSummary(state.program.profile) });
+      }
+      return;
+    }
     if (picker.kind === 'family') {
       if ($('cve-family')) $('cve-family').value = values.join(',');
       const label = values.length === 0 ? 'Any family' : values.length <= 2 ? values.join(', ') : `${values.length} families`;

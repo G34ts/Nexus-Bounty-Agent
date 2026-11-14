@@ -23,6 +23,23 @@ const os = require('node:os');
 const path = require('node:path');
 const WebSocket = require('ws');
 
+/* The harness fixture picks its target from the enforced program scope when one
+   is imported (config/scope-targets.json), because that list is authoritative
+   and refuses anything else - including the .invalid host this test used to
+   hard-code. Without this the suite fails with NOT_IN_IMPORTED_SCOPE on an
+   operator machine that has a real engagement loaded, which looks like a
+   regression and is not one. */
+function fixtureHost() {
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+    if (doc && doc.enforced) {
+      const entry = (doc.entries || []).find((row) => row.scannable && row.host && !row.wildcard);
+      if (entry) return entry.host;
+    }
+  } catch (_) { /* no imported scope */ }
+  return null;
+}
+
 const ROOT = path.join(__dirname, '..');
 const PORT = Number(process.env.SCRIPT_STAGE_PORT || 3297);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -115,7 +132,7 @@ server.stderr.on('data', (d) => { serverLog += d; });
   console.log('\nNEXUS script stage wiring test\n');
   await waitForHealth();
 
-  const created = await req('/api/targets', { method: 'POST', body: { target: 'stage.nexus.invalid' } });
+  const created = await req('/api/targets', { method: 'POST', body: { target: fixtureHost() || 'stage.nexus.invalid' } });
   assert('target accepted', created.status === 201, `${created.status} ${created.body?.error || ''}`);
   const targetId = created.body?.target?.id;
   assert('target id present', Boolean(targetId), String(targetId));

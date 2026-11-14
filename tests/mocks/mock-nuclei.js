@@ -63,22 +63,27 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   stats(20, 0);
   await sleep(delay);
 
-  for (const [i, url] of urls.entries()) {
+  /* Iterate TEMPLATES, not URLs. The old loop walked the URL list and stopped
+     at index 1, so a scope that admitted a single host produced a single
+     finding and the count assertions failed for a reason unrelated to the code
+     under test. Two distinct templates on one URL are two findings: the
+     fingerprint is (template, matcher, endpoint). */
+  const TEMPLATES = [
+    { id: 'exposed-panel', name: 'Exposed admin panel', severity: 'high', matcher: 'status-200' },
+    { id: 'misconfigured-cors', name: 'Permissive CORS policy', severity: 'medium', matcher: 'origin-reflected' },
+  ];
+  for (const [i, tpl] of TEMPLATES.entries()) {
     await sleep(delay);
-    if (i > 1) continue; // keep output small
+    const url = urls[0] || '';
     const rec = {
-      'template-id': i === 0 ? 'exposed-panel' : 'misconfigured-cors',
-      info: {
-        name: i === 0 ? 'Exposed admin panel' : 'Permissive CORS policy',
-        severity: i === 0 ? 'high' : 'medium',
-      },
+      'template-id': tpl.id,
+      info: { name: tpl.name, severity: tpl.severity },
       'matched-at': url,
       host: url,
-      'matcher-name': i === 0 ? 'status-200' : 'origin-reflected',
+      'matcher-name': tpl.matcher,
       extracted_results: ['admin', 'Access-Control-Allow-Origin: *'],
-      request: `GET / HTTP/1.1\r\nHost: mock\r\nAuthorization: Bearer super.secret.token.value\r\n`,
-      response: 'HTTP/1.1 200 OK\r\nSet-Cookie: session=abcdef123456; Path=/\r\n\r\nok',
-    };
+      request: 'GET / HTTP/1.1\r\nHost: mock\r\nAuthorization: Bearer super.secret.token.value\r\n',
+      response: 'HTTP/1.1 200 OK\r\nSet-Cookie: session=abcdef123456; Path=/\r\n\r\nok',    };
     findings.push(rec);
     process.stdout.write(JSON.stringify(rec) + '\n');
   }

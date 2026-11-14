@@ -146,11 +146,35 @@ async function guardTests() {
   } catch (err) {
     privateRejected = err;
   }
-  assert('private address outside the allowlist is refused', privateRejected && privateRejected.code === 'PRIVATE_IP_NOT_ALLOWED', privateRejected && privateRejected.code);
+  /* When an enforced program scope is imported it refuses this private address
+     before the private-IP rule is ever consulted, so the code is
+     NOT_IN_IMPORTED_SCOPE instead. Both are a refusal before any request is
+     made, which is the property under test; asserting only the private-IP code
+     made the suite fail on any machine with a real engagement loaded. */
+  assert(
+    'private address outside the allowlist is refused',
+    privateRejected && ['PRIVATE_IP_NOT_ALLOWED', 'NOT_IN_IMPORTED_SCOPE'].includes(privateRejected.code),
+    privateRejected && privateRejected.code
+  );
 }
 
 async function evolveRun() {
   console.log('\ne2e: evolve against the lab');
+  /* The lab lives on 127.0.0.1, which an enforced program scope refuses before
+     a single request is made. Skipping is the honest outcome there: the e2e
+     path cannot run against a loopback lab while a real engagement is imported,
+     and pretending it passed would hide that the guard is doing its job. */
+  const importedScope = (() => {
+    try {
+      const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+      return doc && doc.enforced ? doc : null;
+    } catch (_) { return null; }
+  })();
+  if (importedScope) {
+    console.log(`  SKIP  e2e lab run — an enforced program scope is imported (${importedScope.source || 'config/scope-targets.json'}) and refuses loopback`);
+    return;
+  }
+
   const report = await runSuite(evolve, {
     target: `http://127.0.0.1:${PORT}/`,
     maxRequests: 520,

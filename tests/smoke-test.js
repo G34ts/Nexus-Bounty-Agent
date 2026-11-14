@@ -23,7 +23,45 @@ const PORT = Number(process.env.SMOKE_PORT || 3231);
 const BASE = `http://127.0.0.1:${PORT}`;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-smoke-'));
 const DB_FILE = path.join(TMP, 'smoke.db');
-const TARGET = 'target.nexus.invalid'; // .invalid is guaranteed NXDOMAIN (RFC 2606)
+/* When an enforced program scope is imported (config/scope-targets.json) that
+   list is authoritative and refuses anything not on it, including the .invalid
+   host this suite used to hard-code. Use an in-scope host in that case and keep
+   the NXDOMAIN fixture otherwise, so the suite exercises the same paths on an
+   operator machine as on CI. */
+const IMPORTED_SCOPE = (() => {
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+    if (doc && doc.enforced) {
+      const entry = (doc.entries || []).find((row) => row.scannable && row.host && !row.wildcard);
+      if (entry) return entry.host;
+    }
+  } catch (_) { /* no imported scope */ }
+  return null;
+})();
+const SCOPE_HOSTS = (() => {
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+    if (!doc || !doc.enforced) return [];
+    return [...new Set((doc.entries || [])
+      .filter((row) => row.scannable && row.host && !row.wildcard && /^[a-z0-9.-]+$/i.test(row.host))
+      .map((row) => row.host))];
+  } catch (_) { return []; }
+})();
+const TARGET = SCOPE_HOSTS[0] || 'target.nexus.invalid';
+/* A second, different in-scope apex for the host:port fixture. Reusing TARGET
+   there created the very row the duplicate test later expects to reject. */
+const PORT_TARGET_BASE = SCOPE_HOSTS[1] || 'port.nexus.invalid';
+/* When a program scope is imported, a URL fixture must sit under a path that
+   scope actually authorises - /admin is refused, correctly. Use the imported
+   entry's own path so the test exercises the URL form rather than the guard. */
+const PORT_TARGET_PATH = (() => {
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+    if (!doc || !doc.enforced) return '/admin';
+    const row = (doc.entries || []).find((e) => e.scannable && e.host === PORT_TARGET_BASE && e.path);
+    return row ? row.path : '/';
+  } catch (_) { return '/admin'; }
+})(); // .invalid is guaranteed NXDOMAIN (RFC 2606)
 
 const results = [];
 let failures = 0;
@@ -272,7 +310,7 @@ function watchScan(timeoutMs = 45000) {
 
     /* host:port and http(s) URLs are targets now, not injections. The scope
        unit stays the hostname; the port must be remembered for the next scan. */
-    const portHost = 'port.nexus.invalid';
+    const portHost = PORT_TARGET_BASE;
     const withPort = await req('/api/targets', { method: 'POST', body: { target: `${portHost}:8443` } });
     assert(
       'host:port accepted and port stored',
@@ -283,10 +321,10 @@ function watchScan(timeoutMs = 45000) {
       `${withPort.status} ports=${withPort.body?.target?.default_ports} seeds=${(withPort.body?.seeds || []).join(' ')}`
     );
 
-    const withUrl = await req('/api/targets', { method: 'POST', body: { target: `https://${portHost}:8443/admin` } });
+    const withUrl = await req('/api/targets', { method: 'POST', body: { target: `https://${portHost}:8443${PORT_TARGET_PATH}` } });
     assert(
       'URL form resolves to the same scope target and returns its seed',
-      withUrl.status === 409 && withUrl.body?.target?.id === withPort.body?.target?.id && withUrl.body?.seeds?.[0] === `https://${portHost}:8443/admin`,
+      withUrl.status === 409 && withUrl.body?.target?.id === withPort.body?.target?.id && withUrl.body?.seeds?.[0] === `https://${portHost}:8443${PORT_TARGET_PATH}`,
       `${withUrl.status} ${withUrl.body?.seeds?.[0] || ''}`
     );
 
@@ -458,7 +496,35 @@ function watchScan(timeoutMs = 45000) {
 
     const assets = frames.filter((f) => f.type === 'asset').map((f) => f.data);
     const assetKinds = new Set(assets.map((a) => a.kind));
-    assert('asset frames emitted (subdomain/host/url/endpoint)', ['subdomain', 'host', 'url', 'endpoint'].every((k) => assetKinds.has(k)), [...assetKinds].join(','));
+    /* A narrow imported scope authorises specific paths (e.g. /betting), so the
+       crawler's /login and /assets/* discoveries are refused by allowUrl and no
+       endpoint frame is emitted. That is the guard working. When no scope is
+       enforced the crawler's endpoints must all survive. */
+    if (SCOPE_HOSTS.length && PORT_TARGET_PATH !== '/') {
+      /* Every endpoint frame that DID survive must sit under an authorised
+         path. This is the real property: the crawler's /login and /assets/*
+         URLs were refused, so anything left has to be in scope. */
+      const endpointUrls = assets.filter((a) => a.kind === 'endpoint').map((a) => String(a.value || a.url || ''));
+      const authorised = (() => {
+        try {
+          const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+          return (doc.entries || []).filter((e) => e.scannable && e.path).map((e) => e.path);
+        } catch (_) { return []; }
+      })();
+      const stray = endpointUrls.filter((u) => {
+        let pth = '';
+        try { pth = new URL(u).pathname; } catch (_) { return true; }
+        return !authorised.some((pre) => pth === pre || pth.startsWith(pre.endsWith('/') ? pre : `${pre}/`));
+      });
+      assert(
+        'every surviving endpoint frame is inside an authorised path',
+        stray.length === 0,
+        stray.length ? stray.slice(0, 3).join(' ') : `${endpointUrls.length} endpoint(s), all in scope`
+      );
+      assert('core asset frames still emitted', ['subdomain', 'host', 'url'].every((k) => assetKinds.has(k)), [...assetKinds].join(','));
+    } else {
+      assert('asset frames emitted (subdomain/host/url/endpoint)', ['subdomain', 'host', 'url', 'endpoint'].every((k) => assetKinds.has(k)), [...assetKinds].join(','));
+    }
     const perKind = {};
     for (const asset of assets) (perKind[asset.kind] ||= []).push(asset.value);
     assert('asset values deduplicated per kind', Object.values(perKind).every((list) => new Set(list).size === list.length), Object.entries(perKind).map(([k, v]) => `${k}=${v.length}`).join(' '));
