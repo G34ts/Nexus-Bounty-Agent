@@ -52,6 +52,7 @@ const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_
 const { runProbeStage } = require('./lib/probe-stage');
 const takeover = require('./lib/takeover');
 const jsMine = require('./lib/js-mine');
+const resume = require('./lib/resume');
 const { runLibraryStage, DEFAULT_TEMPLATES: LIBRARY_TEMPLATES } = require('./lib/library-stage');
 const reportTemplate = require('./lib/report-template');
 const scriptRegistry = require('./lib/scripts/registry');
@@ -4638,6 +4639,30 @@ app.get('/api/scans', (req, res) => {
       status: s.status,
     })),
   });
+});
+
+/**
+ * What a resume of this scan would do, without doing it.
+ *
+ * The plan is computed from the recorded stage states, not from the files on
+ * disk - a truncated artifact from a killed stage must not be reused, and the
+ * only record of "this stage finished" is its status row.
+ */
+app.get('/api/scans/:id/resume-plan', (req, res) => {
+  const scan = store.getScan(req.params.id);
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  if (!resume.resumable(scan)) {
+    return res.status(409).json({
+      ok: false,
+      error: 'NOT_RESUMABLE',
+      detail: `a ${scan.status} scan has no partial work to reuse`,
+    });
+  }
+  const events = store.getEvents(req.params.id, 8000)
+    .filter((e) => e.stage)
+    .map((e) => ({ stage: e.stage, status: e.stream === 'stderr' ? 'failed' : (e.status || 'completed') }));
+  const plan = resume.plan({ scanId: scan.id, logDir: LOG_DIR, events, from: String(req.query.from || '') });
+  res.json({ ok: true, scan: scan.id, status: scan.status, plan });
 });
 
 app.get('/api/scans/:id', (req, res) => {
