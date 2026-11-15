@@ -2536,6 +2536,11 @@ const PAGES = {
         const label = families.map((id) => state.families[id]?.short || id).join('/');
         writeLine(`[${frame.data?.severity}] ${frame.data?.title} — ${frame.data?.endpoint}`, 'finding', 'nuclei');
         if (label) setProcessHit(`${label} · ${frame.data?.templateId || 'matched'}`);
+        /* Show it now, reconcile after. The frame carries enough to render a
+           row, so the panel updates even if the reload below fails - the old
+           code depended entirely on that reload, and a rejected fetch left the
+           findings tab empty while the terminal showed the hit. */
+        applyFindingFrame(frame.data);
         loadFindings();
         break;
       }
@@ -3950,13 +3955,76 @@ const PAGES = {
     renderStages();
   }
 
-  async function loadFindings() {
-    const { findings, counts } = await api('/api/findings');
-    state.findings = findings;
-    state.counts = counts;
+  /**
+   * Reload the findings panel.
+   *
+   * Called from the WebSocket frame handler, which is why it must not throw: an
+   * unhandled rejection there is invisible, and the panel silently keeps
+   * whatever it had. That is exactly how a finding that reached the activity log
+   * failed to reach the findings tab - the frame arrived, the reload threw, and
+   * nothing said so.
+   *
+   * Returns a boolean so a caller can react, and surfaces the reason once per
+   * failure burst instead of on every frame.
+   */
+  /**
+   * Merge one live finding frame into the panel immediately.
+   *
+   * The frame is the server's own view of the row it just stored, so rendering
+   * it is not a guess. `loadFindings()` then reconciles against the database and
+   * replaces this provisional row with the authoritative one (which carries the
+   * fingerprint, lifecycle and triage columns the frame does not).
+   */
+  function applyFindingFrame(data) {
+    if (!data || !data.title) return;
+    const endpoint = String(data.endpoint || '');
+    const templateId = String(data.templateId || '');
+    /* Dedupe on what the fingerprint uses: template, matcher and endpoint. A
+       second frame for the same match must not add a duplicate row. */
+    const key = `${templateId}|${endpoint}|${data.title}`;
+    if (!state.findingKeys) state.findingKeys = new Set();
+    if (state.findingKeys.has(key)) return;
+    state.findingKeys.add(key);
+    state.findings = [{
+      id: `live-${key}`,
+      severity: data.severity || 'Low',
+      title: data.title,
+      endpoint,
+      template_id: templateId,
+      tags: (data.families || []).join(','),
+      confidence: 'live',
+      triage: null,
+      lifecycle: 'new',
+      provisional: true,
+    }, ...state.findings];
     renderCounts();
     renderFindings();
-    renderReport();
+  }
+
+  let findingsErrorAt = 0;
+  async function loadFindings() {
+    try {
+      const { findings, counts } = await api('/api/findings');
+      state.findings = Array.isArray(findings) ? findings : [];
+      state.counts = counts || state.counts;
+      /* The server list is authoritative: drop the provisional dedupe keys so a
+         finding that legitimately reappears in a later scan can be added again.
+         Without this, a rescan of the same target would show nothing new. */
+      state.findingKeys = new Set();
+      renderCounts();
+      renderFindings();
+      renderReport();
+      return true;
+    } catch (err) {
+      /* Rate-limited: a scan emits many frames and a persistent failure would
+         otherwise fill the terminal with the same line. */
+      const now = Date.now();
+      if (now - findingsErrorAt > 5000) {
+        findingsErrorAt = now;
+        writeLine(`findings reload failed · ${String(err.message || err).slice(0, 140)}`, 'err', 'nexus');
+      }
+      return false;
+    }
   }
 
   async function loadScanHistory(scanId) {
