@@ -1,9 +1,116 @@
-# Handoff — the learning loop (planning complete, implementation not started)
+# Handoff — the learning loop (design under review; implementation not started)
 
-**Written:** 2026-11-15, end of session.
-**State:** `9e4dcc6`, clean tree, HEAD == origin/main, 63 suites / 1367 assertions / 0 failed.
-**Status of this plan:** designed and grounded in the code, **zero lines implemented**. Nothing
-in this document exists yet. Start at Phase 0.
+**Written:** 2026-11-15. **Reviewed after deeper proof audit.**
+**Repository at review:** `3a6cd18`, clean `main`; the learning-loop plan has not been implemented.
+
+> **IMPORTANT: The original plan below is historical, not an implementation specification.**
+> Do not start Phase 0/0.5/C/A/B as written. In particular, automatic suppressions
+> are NOT negative labels, recurrence is NOT a positive label, disappearance is NOT
+> remediation, and a callback alone does NOT establish the specific exploit primitive.
+> Use the revised design and acceptance gates in the next section instead.
+
+## Revised implementation recommendation (supersedes the phases below)
+
+### P0 — Proof-contract audit and isolated fixtures
+
+- Inventory every producer (family, Script Library, CVE sweep, nuclei) and trace
+  request → response/control → triage → storage → API → UI. Define class-specific
+  proof requirements; a status change, HTTP 200, echoed marker, or callback alone
+  must not assert SQLi, race, command execution, or takeover.
+- Correct the race contract: define the one-use invariant and compare sequential
+  with concurrent attempts **and resulting committed state**. Method or a nonempty
+  POST body is not proof.
+- Correct boolean SQLi: require stable repeated baseline/true/false/control
+  comparisons, with challenge/cache/validation changes excluded.
+- Correct OOB attribution: token per individual attempt, timestamp/expiry and a
+  control; distinguish DNS/HTTP observation from execution of a particular
+  primitive. The HTTP listener does not receive DNS or LDAP events.
+- Correct XSS review: only a payload-specific execution hook confirms. A dialog
+  or title change alone is not sufficient. Failed reproduction is inconclusive,
+  not automatically false positive.
+- Run tests against isolated local services and temporary scope, never an
+  imported live program host. Verify actual feature invocation, not merely that
+  a module or plan endpoint exists. Audit redirect, proxy, identity and budget
+  enforcement on every new request path.
+
+**Gate:** both genuine and lookalike-FP fixtures pass for every changed detector;
+no test sends requests to a live program host.
+
+### P1 — Review queue and independent human assessments
+
+- Expose triage-closed and catch-all-suppressed **candidates** for review without
+  presenting them as reportable findings. Persist why each was suppressed and
+  enough redacted evidence to replay the decision. An automated suppression is
+  a hypothesis, NOT a negative training label.
+- Separate `technical_assessment` (unreviewed/confirmed/refuted/inconclusive)
+  from `reporting_disposition` (eligible/excluded/duplicate/informational/not
+  assessed). Record reason, reviewer, evidence references, detector version,
+  timestamp, and an append-only review history. Never collapse “real but
+  excluded” into false positive, or “confirmed” into “payable.”
+- Add review controls in the drawer and an API with explicit validation;
+  retain the current `verified` field only for compatibility/migration.
+
+**Gate:** a reviewer can mark a suppressed candidate wrongly suppressed,
+can distinguish technically real/out-of-scope from refuted, and can read back
+an immutable review history. No inference silently overwrites human review.
+
+### P2 — Versioned experiment/evidence records
+
+Persist per-attempt context (exact scoped URL/parameter/method/content type,
+identity label, egress, detector/version, baseline/test/control references,
+response classification, timing, budget/timeout, redacted evidence). Keep
+credentials and raw sensitive bodies out of ordinary exports. Family counters
+are summaries, not independent observations. Record `untested`, `filtered`,
+`throttled`, `reached-app-no-signal`, `inconclusive`, and `proven` distinctly.
+
+**Gate:** a finding can be reconstructed from its experiment and its control;
+changing detector versions does not silently reinterpret old evidence.
+
+### P3 — Contextual host behaviour and backoff
+
+Store behaviour by host **and request context**, with scan/version and expiry.
+Classify application response vs auth denial vs challenge vs rate limit vs
+suspected security filtering vs transport failure vs unknown; retain supporting
+observations and uncertainty. Vendor identification is a hypothesis, not an
+assertion from a header. Honour bounded Retry-After/backoff and record throttling
+separately. Invalidate or expire learned preferences when context changes.
+
+**Gate:** a 429 is not learned as a SQLi/XSS signature block; a genuine
+application 403 remains usable as a protected-path baseline.
+
+### P4 — Shadow-mode strategy ranking, then bounded adaptation
+
+First use behaviour only to **recommend** the next test, recording why; do not
+silently suppress or mutate findings. Compare recommended vs existing strategy
+on controlled fixtures with equivalent request budgets. Only allow
+class/context-valid, semantics-preserving transformations. “Passed a WAF” is
+not proof of parsing or vulnerability; require the normal class-specific
+negative control. Reserve budget for untried classes and periodic reassessment
+so a learned preference cannot become a permanent blind spot.
+
+**Gate:** controlled fixtures show improved confirmed findings per request or
+analyst minute without increased false-positive rate or reduced coverage.
+
+### P5 — Learned ranking only after useful independent human labels
+
+No universal “50 labels” threshold. Assess diversity by host, class, detector,
+context and time; split evaluation by host/time to avoid leakage. Use a simple,
+inspectable scorer as a **review priority**, not a vulnerability oracle. Compare
+against deterministic baselines in shadow mode, monitor calibration and missed
+known cases, and retain a manual override and rollback.
+
+### Measurement and release rule
+
+Track reviewed precision, missed known vulnerabilities, duplicates, inconclusive
+rate, coverage, requests and analyst time per confirmed finding, and evidence
+reproducibility. A green unit suite or more WAF-passing payloads is not a
+success metric. Ship each phase only after positive and lookalike-negative
+local fixtures, an end-to-end readback of the exact target, and a clean full
+suite.
+
+---
+
+## Original discussion (historical; superseded where inconsistent above)
 
 Read `docs/proof-mechanisms.md` first if you have not — it explains the evidence model this
 plan builds on. This document assumes it.
@@ -389,7 +496,8 @@ Every phase needs, at minimum:
 
 ---
 
-## 10. First action
+## 11. Review status
 
-Phase 0. Read `lib/library-stage.js:680-700` and `public/app.js:3650` (`renderFindings`) and
-`server.js:5104` (`GET /api/findings`). Add the toggle, prove a `closed:` row is visible, commit.
+This document's revised section is a design recommendation only. No P0/P1/P2/P3/P4/P5
+implementation has begun. The repository is intentionally unchanged except for
+this handoff clarification.
