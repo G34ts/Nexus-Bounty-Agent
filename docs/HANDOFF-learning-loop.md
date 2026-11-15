@@ -402,13 +402,29 @@ with a bounded loop. Stop on: verified hit (success) / app answered without bloc
 **B3 — Record which rung worked.** `row.bypass` already exists. Store it in
 `host_behaviour.bypass_method` **with `bypass_count`**, and try that rung first next scan.
 
-**B4 — Use the operator's WAF exports here.** `config/waf-profile.json` (built by
-`tools/build-waf-profile.py` from F5 BIG-IP ASM + Imperva exports) is currently a **standalone
-viewer only** — the only two call sites are `server.js:6373` and `server.js:6383`, both inside
-the `GET /api/waf` route (`server.js:6372`). No scan path calls `waf.gaps()` or `waf.payloads()`.
-Map rule → payload pattern so the ladder substitutes *targeted* (`||` for `AND`) instead of
-guessing. Also `waf.js:gaps()` already finds `staging=true` rules — documented holes with
-derivable payloads.
+**B4 — Use the operator's WAF exports here.** The supplied exports were processed on
+2026-11-15 with `tools/build-waf-profile.py` into the local generated
+`config/waf-profile.json` (this path is gitignored; raw exports and generated profile are not
+committed):
+
+- F5 policy export: `f5-rules-20261019.csv`
+- F5 signature export: `f5-rules-20261019-signatures.csv`
+- Imperva workbook: `Imperva_Rule_Descriptions (1).xlsx`
+- 4 F5 policies / 31,740 signatures
+- 2 blocking F5 policies with 72 staged signatures each
+- 2 transparent policies with 7,791 staged signatures each and 0 blocking signatures
+- 210 Imperva rules: 100 disabled, 67 blocking, 43 detect-only
+
+The raw exports remain operator-supplied inputs and are not committed. The generated profile
+is **inventory evidence, not the target's live configuration**. It must not be used to claim
+that an unrelated target runs F5 or Imperva. Later, after the proof-contract and review phases,
+map rule → payload pattern so the ladder substitutes *targeted* (`||` for `AND`) instead of
+guessing. `waf.js:gaps()` already finds staging/disabled controls, but those gaps are only
+strategy hints until the target's own vendor and response behaviour corroborate them.
+
+The profile is currently a standalone viewer — the only two call sites are `server.js:6373`
+and `server.js:6383`, both inside the `GET /api/waf` route (`server.js:6372`). No scan path
+calls `waf.gaps()` or `waf.payloads()`.
 
 **Acceptance:** a target that blocks plain `AND 1=1` but passes `||` is proven through rung 2, and
 the next scan of that host tries rung 2 first.

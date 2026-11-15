@@ -30,6 +30,13 @@ test('profile file exists and parses', () => {
   assert.ok(data.sources.f5Policy, 'source names recorded');
 });
 
+test('profile records operator-export provenance', () => {
+  const data = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'waf-profile.json'), 'utf8'));
+  assert.strictEqual(data.synthetic, false, 'the committed profile must not be synthetic');
+  assert.strictEqual(data.sources.f5Policy, 'f5-rules-20261019.csv');
+  assert.strictEqual(data.sources.f5Signatures, 'f5-rules-20261019-signatures.csv');
+  assert.strictEqual(data.sources.imperva, 'Imperva_Rule_Descriptions (1).xlsx');
+});
 test('summary reflects the export, not a constant', () => {
   const s = waf.summary();
   assert.strictEqual(s.loaded, true);
