@@ -68,7 +68,11 @@ const CASES = [
   ['deserialization-detect', '/deser', {}],
   ['prototype-pollution', '/json/merge', {}],
   ['idor-numeric', '/api/reports/', {}],
-  ['race-condition', '/redeem', {}],
+  /* The race fixture must carry a real state-changing body: a POST with only
+     the marker creates nothing, so a burst proves nothing and the template now
+     refuses it (correctly - that refusal is what stopped a /register page being
+     reported as a 20/20 race). */
+  ['race-condition', '/redeem', { method: 'POST', body: '{"code":"NEXUS-RACE","email":"race@lab.test"}' }],
   ['default-creds', '/login', {}],
   ['cache-deception', '/account', {}],
   ['oauth-redirect', '/oauth/authorize', {}],

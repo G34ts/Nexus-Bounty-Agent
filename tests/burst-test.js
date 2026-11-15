@@ -24,7 +24,13 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 const PORT = Number(process.env.BURST_LAB_PORT || 8141);
 const BASE = `http://127.0.0.1:${PORT}`;
-const LAB = path.join(__dirname, 'lab-server.js');
+
+
+/* A race needs a state-changing body with real fields. A POST carrying only the
+   template's own marker creates nothing, so N successes prove nothing - the
+   template refuses that now, which is what stopped a /register page being
+   reported as a 20/20 race. */
+const RACE_PARAMS = { method: 'POST', body: '{"code":"NEXUS-RACE","email":"race@lab.test"}' };const LAB = path.join(__dirname, 'lab-server.js');
 
 const results = [];
 let failures = 0;
@@ -145,7 +151,7 @@ function startLab() {
     await sleep(200);
 
     const racy = await engine.runScript('race-condition', {
-      target: `${BASE}/redeem`, params: {}, maxRequests: 80, runTimeoutMs: 20000,
+      target: `${BASE}/redeem`, params: RACE_PARAMS, maxRequests: 80, runTimeoutMs: 20000,
     });
     assert('check-then-act endpoint is reported as racy',
       racy.ok && racy.findings.length === 1,
@@ -156,7 +162,7 @@ function startLab() {
 
     /* ---- 3. a strict endpoint is NOT reported -------------------------- */
     const strict = await engine.runScript('race-condition', {
-      target: `http://127.0.0.1:${fixture.port}/strict`, params: {}, maxRequests: 80, runTimeoutMs: 20000,
+      target: `http://127.0.0.1:${fixture.port}/strict`, params: RACE_PARAMS, maxRequests: 80, runTimeoutMs: 20000,
     });
     assert('strict commit endpoint is not reported as racy',
       strict.ok && strict.findings.length === 0,
@@ -164,7 +170,7 @@ function startLab() {
 
     /* ---- 4. a 200-to-everything stub is not reported -------------------- */
     const stub = await engine.runScript('race-condition', {
-      target: `http://127.0.0.1:${fixture.port}/stub`, params: {}, maxRequests: 80, runTimeoutMs: 20000,
+      target: `http://127.0.0.1:${fixture.port}/stub`, params: RACE_PARAMS, maxRequests: 80, runTimeoutMs: 20000,
     });
     assert('stub answering 200 to everything is not reported as racy',
       stub.ok && stub.findings.length === 0,

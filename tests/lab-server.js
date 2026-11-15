@@ -986,10 +986,16 @@ route('GET', '/admin', (req, res) => {
     return reply(res, 200, page('admin', '<h1 id="out">admin console</h1>'));
   }
   const raw = String(req.url || '').split('?')[0];
+  /* A plain /admin is the PROTECTED path: it must answer 403, or the fixture
+     has no baseline to bypass and every bypass payload looks like a success
+     against a page that was already public. The normalisation tricks below are
+     what reach the admin console. */
+  if (raw === '/admin' || raw === '/admin/') {
+    return reply(res, 403, page('forbidden', '<h1>403 Forbidden</h1>'));
+  }
   const normalised = raw
     .replace(/\/\.\.;/g, '')
     .replace(/\/+/g, '/')
-    .replace(/^\//, '/')
     .replace(/%2e/gi, '.')
     .replace(/%61/gi, 'a')
     .replace(/%20$/, '')
