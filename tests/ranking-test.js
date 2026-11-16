@@ -131,5 +131,20 @@ check('a refuted review becomes a no-signal label', derived.some((l) => l.detect
 check('an inconclusive review is not a label', !derived.some((l) => l.detector === 'ssrf'));
 check('the label carries the context the attempt ran in', derived[0].context === 'proxy');
 
+/* ------------------------- P4 bounded adaptation ------------------------ */
+const old = new Date(Date.now() - 40 * 86_400_000).toISOString();
+const fresh = new Date().toISOString();
+const staleRows = [
+  { detector: 'sqli', outcome: 'no-signal', response_class: 'app', created_at: old },
+  { detector: 'xss', outcome: 'no-signal', response_class: 'app', created_at: fresh },
+];
+const stalePlan = ranking.plan(['xss', 'sqli'], staleRows);
+check('a stale clean result is re-probed, not buried forever',
+  stalePlan[0].id === 'sqli' && /reassessment due/.test(stalePlan[0].reason),
+  stalePlan.map((e) => `${e.id}:${e.action}`).join(' '));
+check('a fresh clean result still sits behind it', stalePlan[1].id === 'xss'
+  && stalePlan[1].action === 'skip');
+check('adaptation keeps every detector', stalePlan.length === 2);
+
 console.log(`\n  ${passed} passed, ${failures.length} failed`);
 process.exit(failures.length ? 1 : 0);

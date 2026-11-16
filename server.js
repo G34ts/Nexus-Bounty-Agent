@@ -2215,6 +2215,9 @@ function normaliseScanOptions(raw) {
      `libraryScripts` is a comma list or an array of template ids. */
   options.libraryStage = body.libraryStage === true;
   options.libraryIntrusive = body.libraryIntrusive === true;
+  /* Bounded adaptation is opt-in: the ranking reorders family probes only, and
+     only when the operator asks for it. Shadow mode stays the default. */
+  options.adaptiveRanking = body.adaptiveRanking === true;
   options.libraryClasses = [];
   if (body.libraryClasses !== undefined) {
     const raw = Array.isArray(body.libraryClasses)
@@ -3809,7 +3812,7 @@ async function runPipeline(scan, target) {
         } catch (_) { /* an ungraded template is stored unproven, not crashed */ }
       }
 
-      store.addFinding({
+      const storedNuclei = store.addFinding({
         targetId: target.id,
         scanId: scan.id,
         severity: matchTriage ? 'Low' : severity,
@@ -3827,6 +3830,27 @@ async function runPipeline(scan, target) {
         triage: matchTriage,
       });
       inserted += 1;
+            /* Last producer to get a record. A nuclei match has no control
+               request of its own, so `controlRef` stays null and the
+               reconstruction says so instead of pretending completeness. */
+            try {
+              store.addExperiment({
+                scanId: scan.id,
+                targetId: target.id,
+                findingId: storedNuclei && storedNuclei.id ? storedNuclei.id : null,
+                stage: 'nuclei',
+                detector: `nuclei:${templateId}`,
+                detectorVersion: String(rec['template-version'] || (info && info['template-version']) || 'unknown').slice(0, 60),
+                endpoint,
+                method: 'GET',
+                responseClass: 'app',
+                outcome: 'proven',
+                reason: String(rec['matcher-name'] || matchTriage || 'matched').slice(0, 200),
+                testRef: storedNuclei && storedNuclei.id ? `finding:${storedNuclei.id}` : null,
+                baselineRef: `baseline:${String(endpoint || '').slice(0, 200)}`,
+                budget: { requests: 1 },
+              });
+            } catch (_) { /* the finding is stored; the record is best effort */ }
             scan.counts.findings = inserted;
 
             /* Queue the same finding into Burp as a Repeater tab. Fire-and-forget: the

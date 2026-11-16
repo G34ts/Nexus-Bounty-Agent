@@ -102,6 +102,13 @@ The probe stage computes the order and records `scan.shadow_ranking` with the
 movement count; the scan still runs in its authored order. `shadow()` reports
 what would have moved and by how much.
 
+**Bounded adaptation is opt-in.** With `adaptiveRanking: true` the probe stage
+*uses* the ranked order instead of only logging it; every family stays in the
+list and untested classes sort first, so a learned preference cannot become a
+blind spot. A learned "clean" also expires: after 14 days without an attempt the
+detector is re-probed (`reassessment due`). The UI toggle is not wired yet — the
+flag is API-only.
+
 **The gate is measured, not asserted** (`tests/ranking-eval-test.js`): the same
 loopback fixture, the same request budget, authored order versus ranked order.
 On that fixture the ranked order reaches the boolean SQLi in **11 requests**
