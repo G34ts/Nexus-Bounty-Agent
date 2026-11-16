@@ -5181,12 +5181,25 @@ const DISPOSITIONS = ['not_assessed', 'eligible', 'excluded', 'duplicate', 'info
 
 app.get('/api/reviews/queue', (req, res) => {
   const limit = queryLimit(req.query.limit, 200, 1000);
-  const candidates = store.reviewQueue(limit);
+  /* Backward compatible: a caller that only sends `limit` still gets the first
+     page. The Reviews page sends offset plus filters and reads `total` to draw
+     the pager, so the count it shows is the match count, not the page size. */
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  const severity = ['Critical', 'High', 'Med', 'Low'].includes(String(req.query.severity || ''))
+    ? String(req.query.severity) : null;
+  const reason = ['closed', 'review'].includes(String(req.query.reason || ''))
+    ? String(req.query.reason) : null;
+  const search = req.query.q ? String(req.query.q).slice(0, 120) : null;
+  const { total, rows } = store.reviewQueuePage({ limit, offset, severity, reason, search });
   res.json({
     ok: true,
-    count: candidates.length,
+    count: rows.length,
+    total,
+    offset,
+    limit,
+    hasMore: offset + rows.length < total,
     note: 'suppressed or inconclusive candidates for review - not reportable findings',
-    candidates,
+    candidates: rows,
   });
 });
 

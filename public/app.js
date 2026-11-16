@@ -37,6 +37,9 @@
     progress: { subdomains: 0, hosts: 0, urls: 0, endpoints: 0, findings: 0 },
     scope: { loaded: false, doc: null },
     review: { id: null, history: [] },
+    /* Reviews page: server-side paging + filters, so the count is the match
+       count and not the number of rows the client happened to fetch. */
+    reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', total: 0, rows: [], loading: false },
     libraryClasses: [],
     /* Program intake: the whole exclusion catalogue (fetched once) plus the
        operator's own ticks, kept apart from the parser's detections so a
@@ -811,6 +814,7 @@
 const PAGES = {
     console: { crumb: 'Console', title: 'Scan console' },
     scans: { crumb: 'Scans', title: 'Scan history' },
+    reviews: { crumb: 'Reviews', title: 'Review queue' },
     payloads: { crumb: 'Payloads', title: 'Payload forge' },
     scripts: { crumb: 'Scripts', title: 'Script library' },
     agent: { crumb: 'Agent', title: 'Agent pipeline' },
@@ -2423,6 +2427,7 @@ const PAGES = {
     if (page === 'burp') loadBurp().catch(() => {});
     if (page === 'report') { renderReport(); loadReportPage().catch(() => {}); }
     if (page === 'scans') renderScans(state.scans);
+    if (page === 'reviews') loadReviewPage().catch(() => {});
     if (page === 'payloads') { ensurePayloads().catch(() => toast('Payload library unavailable.', true)); loadProbeScans().catch(() => {}); }
     if (page === 'scripts') { loadScripts().catch((err) => toast(`Script library unavailable: ${err.message}`, true)); loadScriptRuns(); loadCveLibrary().then(() => { if (!state.cve.rows.length) searchCveLibrary(); }).catch(() => {}); }
     if (page === 'profile') loadProfile().catch(() => toast('Profile unavailable.', true));
@@ -3866,6 +3871,9 @@ async function saveReview(id) {
     renderDrawerBody();
     toast('Review saved.');
     loadFindings().catch(() => {});
+    /* The candidate just left the queue; refresh the page behind the drawer so
+       the count and pager stay honest without a manual reload. */
+    if (state.page === 'reviews') loadReviewPage({ quiet: true }).catch(() => {});
   } catch (err) {
     toast(`Review failed: ${err.message}`, true);
   }
@@ -5310,6 +5318,120 @@ function renderDrawerBody() {
       row.hidden = !(okSev && okWhy);
     });
   }
+
+  /* ------------------------------------------------------- reviews page */
+  /* The console panel is a quick look at the first 100 candidates. This page
+     is the working surface: server-side filters and paging, with the evidence
+     for each row one click away. Every verdict recorded here is a P5 label. */
+  function reviewRow(row) {
+    const sev = String(row.severity || 'Low');
+    return h('div', { class: 'review-row', 'data-sev': sev, 'data-why': /^closed:/.test(String(row.triage || '')) ? 'closed' : 'review' },
+      h('span', { class: `pill sev-${sev.toLowerCase()}`, text: sev }),
+      h('div', { class: 'review-main' },
+        h('button', { class: 'review-title', type: 'button', onclick: () => openFinding(row.id) }, row.title || '(untitled)'),
+        h('span', { class: 'review-endpoint', text: row.endpoint || '' })),
+      h('span', { class: 'review-host', text: row.apex_domain || '—' }),
+      h('code', { class: 'review-why', text: row.triage || 'unreviewed' }),
+      h('span', { class: 'review-age', text: when(row.created_at) || row.created_at || '—' }),
+      h('div', { class: 'review-actions' },
+        h('button', { class: 'btn ghost sm', type: 'button', onclick: () => openFinding(row.id) }, 'Review'),
+        h('a', {
+          class: 'btn ghost sm',
+          href: `/api/findings/${row.id}/reconstruct`,
+          target: '_blank',
+          rel: 'noopener',
+          title: 'Reconstruction: finding, attempts, missing refs',
+        }, 'Evidence')));
+  }
+
+  function renderReviewPage() {
+    const s = state.reviews;
+    const host = $('review-rows');
+    if (!host) return;
+    const from = s.total ? s.page * s.pageSize + 1 : 0;
+    const to = s.page * s.pageSize + s.rows.length;
+    $('review-page-label').textContent = `${from}–${to} of ${s.total}`;
+    $('review-page-note').textContent = s.total
+      ? `${s.total} candidate(s) · not reportable findings`
+      : 'nothing waiting for review';
+    $('btn-review-prev').disabled = s.page === 0;
+    $('btn-review-next').disabled = (s.page + 1) * s.pageSize >= s.total;
+    $('review-chip-total').textContent = String(s.total);
+    $('nav-reviews').textContent = String(s.total);
+    host.replaceChildren(...(s.rows.length
+      ? s.rows.map(reviewRow)
+      : [h('div', { class: 'empty' }, h('span', { text: s.total ? 'No row on this page.' : 'Nothing waiting for review.' }))]));
+  }
+
+  async function loadReviewPage({ quiet = false } = {}) {
+    const s = state.reviews;
+    if (s.loading) return;
+    s.loading = true;
+    if (!quiet) {
+      $('review-page-note').textContent = 'loading…';
+      $('review-rows').replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Loading…' })));
+    }
+    const params = new URLSearchParams({ limit: String(s.pageSize), offset: String(s.page * s.pageSize) });
+    if (s.severity) params.set('severity', s.severity);
+    if (s.reason) params.set('reason', s.reason);
+    if (s.q) params.set('q', s.q);
+    try {
+      const [body, metrics] = await Promise.all([
+        api(`/api/reviews/queue?${params.toString()}`),
+        api('/api/learning/metrics?days=365').catch(() => null),
+      ]);
+      s.total = Number(body.total) || 0;
+      s.rows = body.candidates || [];
+      /* A filtered page can be empty while total > 0 only if the offset ran
+         past the end (a row was reviewed elsewhere). Step back one page. */
+      if (!s.rows.length && s.total && s.page > 0) {
+        s.page = Math.max(0, Math.ceil(s.total / s.pageSize) - 1);
+        s.loading = false;
+        return loadReviewPage({ quiet });
+      }
+      renderReviewPage();
+      if (metrics) {
+        const gate = metrics.gate || {};
+        $('review-chip-judged').textContent = String(metrics.reviewed?.judged ?? 0);
+        $('review-chip-labels').textContent = String(metrics.labels ?? 0);
+        $('review-chip-gate').textContent = gate.ok ? 'open' : `${gate.labels || 0}/40`;
+        $('review-chip-gate-wrap').classList.toggle('ok', gate.ok === true);
+        $('review-chip-gate-wrap').title = gate.ok
+          ? 'the learned model is live for adaptive runs'
+          : `missing: ${(gate.missing || []).join(', ')}`;
+      }
+    } catch (err) {
+      $('review-page-note').textContent = `queue failed: ${err.message}`;
+      $('review-rows').replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Queue failed: ${err.message}` })));
+    } finally {
+      s.loading = false;
+    }
+  }
+
+  function setReviewFilter(mutate) {
+    const s = state.reviews;
+    mutate(s);
+    s.page = 0;
+    loadReviewPage().catch(() => {});
+  }
+
+  $('review-sev-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.severity = event.target.value; }));
+  $('review-why-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.reason = event.target.value; }));
+  $('review-page-size').addEventListener('change', (event) => setReviewFilter((s) => { s.pageSize = Number(event.target.value) || 25; }));
+  $('btn-review-refresh').addEventListener('click', () => loadReviewPage().catch(() => {}));
+  $('btn-review-prev').addEventListener('click', () => {
+    if (state.reviews.page > 0) { state.reviews.page -= 1; loadReviewPage().catch(() => {}); }
+  });
+  $('btn-review-next').addEventListener('click', () => {
+    const s = state.reviews;
+    if ((s.page + 1) * s.pageSize < s.total) { s.page += 1; loadReviewPage().catch(() => {}); }
+  });
+  let reviewSearchTimer = null;
+  $('review-search').addEventListener('input', (event) => {
+    clearTimeout(reviewSearchTimer);
+    const value = event.target.value;
+    reviewSearchTimer = setTimeout(() => setReviewFilter((s) => { s.q = value.trim(); }), 250);
+  });
 
   $('btn-refresh').addEventListener('click', () => {
     loadFindings().then(() => toast('Findings refreshed.')).catch(() => toast('Refresh failed.', true));

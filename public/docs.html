@@ -737,6 +737,34 @@ npm run rag:import         # load that snapshot on another machine</pre>
       <pre class="cmd"><span class="c"># finding + parsed proof + recommendation</span>
 curl -s http://localhost:3000/api/findings/42 | jq '{severity: .finding.severity, template: .proof.template, fix: .recommendation.summary}'</pre>
 
+      <h3>Review queue</h3>
+      <p>
+        The <b>Reviews</b> page is where a suppressed candidate becomes a decision.
+        It lists only rows triage closed or a proof gate held back — never a
+        reportable finding — and pages on the server so the count is the match
+        count, not the page size. Filters: severity, suppression reason, and a
+        search across host, title and endpoint. Each row has <b>Review</b> (opens
+        the finding drawer with the assessment selects) and an <b>Evidence</b>
+        link to <code>/api/findings/:id/reconstruct</code>, which returns the
+        finding, its attempts and the references that are missing.
+      </p>
+      <pre class="cmd"><span class="c"># page 2 of High candidates, 25 per page</span>
+curl -s 'http://localhost:3000/api/reviews/queue?severity=High&limit=25&offset=25' | jq '{total, count, hasMore}'
+
+<span class="c"># a verdict with a linked experiment becomes a P5 label</span>
+curl -s -X PATCH http://localhost:3000/api/findings/42/review -H 'content-type: application/json' \
+  -d '{"technical_assessment":"confirmed","reporting_disposition":"eligible","reason":"reproduced on staging"}'
+
+<span class="c"># labels and the gate, including what diversity is still missing</span>
+curl -s 'http://localhost:3000/api/learning/metrics?days=365' | jq '{judged: .reviewed.judged, labels, gate}'</pre>
+      <p>
+        A confirmed or refuted verdict on a finding with a linked experiment is a
+        training label. The learned ranking stays off until the gate reports
+        <code>ok: true</code> — 40 labels across two classes, two contexts and two
+        hosts — and even then it only reorders families inside an adaptive run;
+        coverage is not reduced.
+      </p>
+
       <h3>Stage telemetry</h3>
       <p>
         The runner announces a state for every binary — <code>pending</code>,

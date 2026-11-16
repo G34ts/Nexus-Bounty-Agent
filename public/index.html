@@ -43,6 +43,11 @@
         <span class="nav-label">Scans</span>
         <span class="navcount" id="nav-scans">0</span>
       </a>
+      <a href="#reviews" data-view="reviews" title="Review queue">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 11l2.5 2.5L16 9M8 17h8"/></svg>
+        <span class="nav-label">Reviews</span>
+        <span class="navcount" id="nav-reviews">0</span>
+      </a>
       <a href="#payloads" data-view="payloads" title="Payloads">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 8l-4 4 4 4M15 8l4 4-4 4"/></svg>
         <span class="nav-label">Payloads</span>
@@ -921,6 +926,73 @@ username=§admin§&password=password</textarea>
             <span>Type</span><span>Asset</span><span>Path</span><span>Max sev</span><span>Bounty</span><span>Use</span>
           </div>
           <div id="scope-rows"></div>
+        </div>
+      </section>
+    </section>
+
+    <section class="view" id="view-reviews" hidden aria-label="Review queue">
+      <section class="intro">
+        <div>
+          <p class="eyebrow">Human review</p>
+          <h2 class="display">Decide what is real. <span>Feed the learner.</span></h2>
+          <p class="lede">
+            Suppressed candidates only: closed by triage, or held back by a proof gate.
+            Nothing here is a reportable finding until a human says so. A confirmed or
+            refuted verdict on a finding with a linked experiment becomes a P5 label, and
+            the learned ranking opens at 40 labels across two hosts and two contexts.
+          </p>
+        </div>
+        <div class="chips">
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="review-chip-total">0</b> waiting</span>
+          <span class="chip ok"><i class="dot" aria-hidden="true"></i><b id="review-chip-judged">0</b> judged</span>
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="review-chip-labels">0</b> labels</span>
+          <span class="chip" id="review-chip-gate-wrap"><i class="dot" aria-hidden="true"></i><b id="review-chip-gate">0/40</b> gate</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h3>Queue</h3>
+          <span class="hint" id="review-page-note">loading…</span>
+        </div>
+        <div class="multi-row review-filters">
+          <label class="field field--tight">
+            <span>Severity</span>
+            <select class="input" id="review-sev-filter">
+              <option value="">any severity</option>
+              <option>Critical</option><option>High</option><option>Med</option><option>Low</option>
+            </select>
+          </label>
+          <label class="field field--tight">
+            <span>Suppressed by</span>
+            <select class="input" id="review-why-filter">
+              <option value="">any reason</option>
+              <option value="closed">closed (triage)</option>
+              <option value="review">inconclusive (proof)</option>
+            </select>
+          </label>
+          <label class="field field--tight review-search">
+            <span>Search</span>
+            <input class="input" id="review-search" type="search" placeholder="host, title or endpoint" />
+          </label>
+          <label class="field field--tight">
+            <span>Page size</span>
+            <select class="input" id="review-page-size">
+              <option>25</option><option>50</option><option>100</option>
+            </select>
+          </label>
+          <button class="btn ghost sm" id="btn-review-refresh" type="button">Refresh</button>
+        </div>
+        <div class="review-table" id="review-table">
+          <div class="review-row review-row--head" aria-hidden="true">
+            <span>Sev</span><span>Candidate</span><span>Host</span><span>Suppressed by</span><span>Detected</span><span>Evidence</span>
+          </div>
+          <div id="review-rows"></div>
+        </div>
+        <div class="review-pager">
+          <button class="btn ghost sm" id="btn-review-prev" type="button">← Prev</button>
+          <span class="hint" id="review-page-label">0 of 0</span>
+          <button class="btn ghost sm" id="btn-review-next" type="button">Next →</button>
         </div>
       </section>
     </section>

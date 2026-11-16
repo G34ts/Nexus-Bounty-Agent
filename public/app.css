@@ -3803,3 +3803,60 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 .queue-row:hover, .queue-row:focus-visible { border-color: var(--line, #2a2f3a); background: rgba(255,255,255,0.03); }
 .queue-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-why { font-size: 12px; opacity: 0.7; }
+
+/* Reviews page: a server-paged decision table. The console panel stays a quick
+   look; this is the surface where a verdict is recorded and evidence is read. */
+.review-filters {
+  grid-template-columns: 150px 180px minmax(220px, 1fr) 110px auto;
+  align-items: end;
+}
+.review-filters > .btn { justify-self: start; }
+.review-search { min-width: 220px; }
+.review-table { display: grid; gap: 2px; margin-top: 10px; }
+.review-row {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) 130px 150px 92px 168px;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line-2);
+}
+.review-row--head {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+  border-bottom-color: var(--line);
+}
+.review-row:hover:not(.review-row--head) { background: rgba(255, 255, 255, 0.025); }
+.review-main { display: grid; gap: 2px; min-width: 0; }
+.review-title {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-title:hover, .review-title:focus-visible { color: var(--accent); text-decoration: underline; }
+.review-endpoint, .review-host, .review-age {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-why { font-size: 11px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.review-pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 2px 0; }
+@media (max-width: 950px) {
+  .review-filters { grid-template-columns: 1fr 1fr; }
+  .review-row { grid-template-columns: 52px minmax(0, 1fr) 140px 160px; }
+  .review-row > .review-host, .review-row > .review-age { display: none; }
+  .review-row--head > :nth-child(3), .review-row--head > :nth-child(5) { display: none; }
+}

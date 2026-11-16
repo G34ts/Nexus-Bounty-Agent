@@ -1111,6 +1111,39 @@ const api = {
   reviewQueue(limit = 200) {
     return q.reviewQueue.all(Number(limit) || 200);
   },
+  /* Paged queue for the Reviews page. Same candidate definition as
+     reviewQueue(), with the filters the page offers applied in SQL so paging
+     counts are honest. `total` is what the pager shows; `rows` is one page. */
+  reviewQueuePage({ limit = 25, offset = 0, severity = null, reason = null, search = null } = {}) {
+    const clauses = [
+      "(f.triage LIKE 'closed:%' OR f.triage LIKE 'review:%')",
+      "(f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')",
+    ];
+    const args = [];
+    if (severity) {
+      clauses.push('f.severity = ?');
+      args.push(String(severity));
+    }
+    if (reason === 'closed') clauses.push("f.triage LIKE 'closed:%'");
+    else if (reason === 'review') clauses.push("f.triage LIKE 'review:%'");
+    if (search) {
+      clauses.push('(f.title LIKE ? OR f.endpoint LIKE ? OR t.apex_domain LIKE ?)');
+      const needle = `%${String(search).slice(0, 120)}%`;
+      args.push(needle, needle, needle);
+    }
+    const where = clauses.join(' AND ');
+    const total = db.prepare(
+      `SELECT COUNT(*) AS n FROM findings f JOIN targets t ON t.id = f.target_id WHERE ${where}`
+    ).get(...args).n || 0;
+    const rows = db.prepare(
+      `SELECT f.*, t.apex_domain FROM findings f
+         JOIN targets t ON t.id = f.target_id
+        WHERE ${where}
+        ORDER BY f.id DESC LIMIT ? OFFSET ?`
+    ).all(...args, Math.max(1, Number(limit) || 25), Math.max(0, Number(offset) || 0));
+    return { total, rows };
+  },
+
 
   severityCounts() {
     const out = { Critical: 0, High: 0, Med: 0, Low: 0 };
