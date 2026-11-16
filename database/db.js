@@ -278,6 +278,18 @@ try {
     budget_json      TEXT,
     created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`);
+  /* Columns added after the first experiments rows existed in the field:
+     content type, timings, explicit baseline/test/control references and the
+     redaction flag. A reviewer needs the first four to reconstruct the attempt;
+     the last one says the blob was cleaned before it was stored. */
+  const experimentColumns = db.prepare('PRAGMA table_info(experiments)').all().map((col) => col.name);
+  if (!experimentColumns.includes('content_type')) db.exec('ALTER TABLE experiments ADD COLUMN content_type TEXT');
+  if (!experimentColumns.includes('timing_ms')) db.exec('ALTER TABLE experiments ADD COLUMN timing_ms INTEGER');
+  if (!experimentColumns.includes('timeout_ms')) db.exec('ALTER TABLE experiments ADD COLUMN timeout_ms INTEGER');
+  if (!experimentColumns.includes('baseline_ref')) db.exec('ALTER TABLE experiments ADD COLUMN baseline_ref TEXT');
+  if (!experimentColumns.includes('test_ref')) db.exec('ALTER TABLE experiments ADD COLUMN test_ref TEXT');
+  if (!experimentColumns.includes('control_ref')) db.exec('ALTER TABLE experiments ADD COLUMN control_ref TEXT');
+  if (!experimentColumns.includes('redacted')) db.exec('ALTER TABLE experiments ADD COLUMN redacted INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_finding ON experiments(finding_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_scan ON experiments(scan_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_target ON experiments(target_id, detector)');
@@ -531,8 +543,8 @@ const q = {
   ),
   markVerified: db.prepare(`UPDATE findings SET verified = ? WHERE id = ?`),
   insertExperiment: db.prepare(
-    `INSERT INTO experiments (scan_id, target_id, finding_id, stage, detector, detector_version, endpoint, method, param, identity, egress, response_class, outcome, reason, evidence_json, budget_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
+    `INSERT INTO experiments (scan_id, target_id, finding_id, stage, detector, detector_version, endpoint, method, param, identity, egress, response_class, outcome, reason, evidence_json, budget_json, content_type, timing_ms, timeout_ms, baseline_ref, test_ref, control_ref, redacted)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
   ),
   experimentsByFinding: db.prepare(`SELECT * FROM experiments WHERE finding_id = ? ORDER BY id DESC LIMIT ?`),
   experimentsByScan: db.prepare(`SELECT * FROM experiments WHERE scan_id = ? ORDER BY id ASC LIMIT ?`),
@@ -947,7 +959,10 @@ const api = {
     if (!input.target_id && !input.targetId) {
       throw Object.assign(new Error('target_id is required'), { code: 'TARGET_REQUIRED' });
     }
-    const evidence = input.evidence ? JSON.stringify(input.evidence).slice(0, 20000) : null;
+    /* Evidence is redacted on the way in, not on the way out: a credential that
+       reaches the table has already been copied to every backup and export. */
+    const cleaned = input.evidence ? require('../lib/redact').evidence(input.evidence) : null;
+    const evidence = cleaned ? JSON.stringify(cleaned.evidence).slice(0, 20000) : null;
     const budget = input.budget ? JSON.stringify(input.budget).slice(0, 4000) : null;
     const res = q.insertExperiment.get(
       input.scanId || input.scan_id || null,
@@ -965,7 +980,14 @@ const api = {
       outcome,
       input.reason ? String(input.reason).slice(0, 1000) : null,
       evidence,
-      budget
+      budget,
+      input.contentType || input.content_type || null,
+      Number.isFinite(Number(input.timingMs || input.timing_ms)) ? Number(input.timingMs || input.timing_ms) : null,
+      Number.isFinite(Number(input.timeoutMs || input.timeout_ms)) ? Number(input.timeoutMs || input.timeout_ms) : null,
+      input.baselineRef || input.baseline_ref || null,
+      input.testRef || input.test_ref || null,
+      input.controlRef || input.control_ref || null,
+      input.redacted || (cleaned && cleaned.removed && cleaned.removed.length) ? 1 : 0
     );
     return api.getExperiment(res.id);
   },
@@ -980,6 +1002,41 @@ const api = {
 
   experimentsForScan(scanId, limit = 500) {
     return q.experimentsByScan.all(String(scanId), Number(limit) || 500);
+  },
+
+  /* Rebuild what a reviewer needs from stored rows only: the claim, the attempt
+     that produced it, the control it was compared against, and what is missing.
+     `missing` is part of the answer - a record that cannot be reconstructed
+     should say so rather than look complete. */
+  reconstructFinding(id) {
+    const finding = api.getFinding(Number(id));
+    if (!finding) return null;
+    const parse = (json) => { try { return json ? JSON.parse(json) : null; } catch (_) { return null; } };
+    const experiments = api.experimentsForFinding(Number(id), 50).map((row) => ({ ...row, evidence: parse(row.evidence_json) }));
+    const primary = experiments.find((row) => row.outcome === 'proven') || experiments[0] || null;
+    const missing = [];
+    if (!primary) missing.push('no experiment record');
+    if (primary && !primary.baseline_ref) missing.push('baseline reference');
+    if (primary && !primary.test_ref) missing.push('test reference');
+    if (primary && !primary.control_ref) missing.push('control reference');
+    if (primary && !primary.content_type) missing.push('content type');
+    return {
+      finding: {
+        id: finding.id,
+        title: finding.title,
+        severity: finding.severity,
+        endpoint: finding.endpoint,
+        template_id: finding.template_id,
+        confidence: finding.confidence,
+        triage: finding.triage,
+        technical_assessment: finding.technical_assessment || 'unreviewed',
+        reporting_disposition: finding.reporting_disposition || 'not_assessed',
+      },
+      primary,
+      experiments,
+      reconstructable: missing.length === 0,
+      missing,
+    };
   },
 
   experimentsForTarget(targetId, detector, limit = 50) {

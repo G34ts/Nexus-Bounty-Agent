@@ -113,6 +113,12 @@ function fixture() {
   check('a throttled probe produces no finding', (result.findings || []).length === 0,
     `findings=${(result.findings || []).length}`);
 
+  /* P2 capture: the family row must carry the response shape, not just a verdict. */
+  const row = (result.scripts || [])[0] || {};
+  check('the attempt records the content type it was served',
+    /text\/html/.test(String(row._contentType || '')), String(row._contentType || 'none'));
+  check('the attempt records how long it took', Number(row._timingMs) > 0, `${row._timingMs}ms`);
+
   console.log(`\n  ${passed} passed, ${failures.length} failed`);
   process.exit(failures.length ? 1 : 0);
 })().catch((err) => { console.error(err); process.exit(1); });

@@ -5239,6 +5239,12 @@ app.get('/api/findings/:id/experiments', (req, res) => {
   res.json({ ok: true, experiments: store.experimentsForFinding(finding.id, limit) });
 });
 
+app.get('/api/findings/:id/reconstruct', (req, res) => {
+  const doc = store.reconstructFinding(Number(req.params.id));
+  if (!doc) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+  res.json({ ok: true, ...doc });
+});
+
 app.get('/api/scans/:id/experiments', (req, res) => {
   const scan = store.getScan(String(req.params.id));
   if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });

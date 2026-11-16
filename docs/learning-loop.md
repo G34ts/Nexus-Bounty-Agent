@@ -50,9 +50,14 @@ decisions.
 ## P2 — versioned attempts (done)
 
 `experiments` stores the attempt, not the finding: stage, detector,
-`detector_version`, endpoint, method, param, identity, egress, response class,
-outcome, reason, an evidence blob (baseline/test/control references) and the
-budget it cost.
+`detector_version`, endpoint, method, param, identity, egress, **content type**,
+**timing and timeout**, response class, outcome, reason, **explicit baseline /
+test / control references**, an evidence blob and the budget it cost.
+
+Evidence is redacted on the way in (`lib/redact.js`): credential headers become
+`[redacted]`, credential-shaped keys are dropped, bodies are truncated to 2 000
+characters, and the row is marked `redacted: 1` with the removed keys listed.
+A reviewer gets the shape of the exchange, not the session.
 
 Outcomes: `proven | refuted | inconclusive | no-signal | filtered | throttled |
 untested`. A clean miss and a skip are different rows on purpose — "not tested"
@@ -60,9 +65,14 @@ must never read as "tested and clean".
 
 ```text
 GET /api/findings/:id/experiments
+GET /api/findings/:id/reconstruct   → finding + primary attempt + missing[]
 GET /api/scans/:id/experiments
 GET /api/experiments?detector=sqli&targetId=12
 ```
+
+`reconstruct` is the P2 gate made checkable: it returns the claim, the attempt
+that produced it, its control reference and a `missing` list. A record that
+cannot be rebuilt says what it lacks instead of looking complete.
 
 Producers: family probes and the Script Library write one row per detector per
 run, including errors and skips. The CVE sweep rides the family probes, so it is

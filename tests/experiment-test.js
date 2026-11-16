@@ -113,5 +113,83 @@ try { store.addExperiment({ stage: 'family', detector: 'xss', outcome: 'proven' 
 catch (err) { noTarget = err; }
 check('an attempt without a target is refused', Boolean(noTarget) && noTarget.code === 'TARGET_REQUIRED');
 
+/* ------------------- P2 gate: context + reconstruction ------------------ */
+const finding = store.addFinding({
+  targetId: target.id,
+  scanId: null,
+  severity: 'High',
+  title: 'reconstructable finding',
+  endpoint: 'https://exp.example/item?id=1',
+  rawProof: '{}',
+  templateId: 'family:sqli',
+  tags: 'sqli',
+  confidence: 'confirmed',
+  triage: null,
+});
+
+const linked = store.addExperiment({
+  scanId: scan.id,
+  targetId: target.id,
+  findingId: finding.id,
+  stage: 'family',
+  detector: 'sqli',
+  detectorVersion: 'nexus/0.7.3',
+  endpoint: 'https://exp.example/item?id=1',
+  method: 'GET',
+  param: 'id',
+  identity: 'user-b',
+  egress: 'proxy',
+  contentType: 'application/json',
+  timingMs: 412,
+  timeoutMs: 8000,
+  baselineRef: 'baseline:https://exp.example/item?id=1',
+  testRef: `finding:${finding.id}`,
+  controlRef: 'control:benign-pair',
+  outcome: 'proven',
+  evidence: { baseline: { status: 200 }, test: { status: 200 }, control: { status: 200 } },
+  budget: { requests: 9 },
+});
+check('content type, identity and timings are stored', linked.content_type === 'application/json'
+  && linked.identity === 'user-b' && linked.timing_ms === 412 && linked.timeout_ms === 8000);
+check('baseline/test/control references are stored',
+  Boolean(linked.baseline_ref && linked.test_ref && linked.control_ref));
+
+const doc = store.reconstructFinding(finding.id);
+check('the finding is reconstructable from its experiment', doc.reconstructable === true,
+  doc.missing.join(', ') || 'nothing missing');
+check('reconstruction names the detector and its version', doc.primary.detector === 'sqli'
+  && doc.primary.detector_version === 'nexus/0.7.3');
+check('reconstruction carries the control reference', doc.primary.control_ref === 'control:benign-pair');
+
+const bare = store.addFinding({
+  targetId: target.id, scanId: null, severity: 'Med', title: 'bare finding',
+  endpoint: 'https://exp.example/y', rawProof: '{}', templateId: 't', tags: 't', confidence: 'likely', triage: null,
+});
+store.addExperiment({ scanId: scan.id, targetId: target.id, findingId: bare.id, stage: 'library', detector: 'x', outcome: 'no-signal' });
+const bareDoc = store.reconstructFinding(bare.id);
+check('a record that cannot be reconstructed says what is missing',
+  bareDoc.reconstructable === false && bareDoc.missing.includes('control reference'),
+  bareDoc.missing.join(', '));
+
+/* ----------------------------- redaction -------------------------------- */
+const secret = store.addExperiment({
+  scanId: scan.id,
+  targetId: target.id,
+  stage: 'family',
+  detector: 'auth',
+  detectorVersion: 'nexus/0.7.3',
+  outcome: 'no-signal',
+  evidence: {
+    request: { headers: { Cookie: 'session=abc123', Authorization: 'Bearer xyz' }, password: 'hunter2' },
+    body: 'x'.repeat(5000),
+  },
+});
+const stored = JSON.parse(secret.evidence_json || '{}');
+check('credentials never reach the evidence blob', !JSON.stringify(stored).includes('hunter2')
+  && !JSON.stringify(stored).includes('abc123') && !JSON.stringify(stored).includes('Bearer xyz'));
+check('the record is marked as redacted', secret.redacted === 1);
+check('a long body is truncated, not stored whole', JSON.stringify(stored).length < 4000,
+  `bytes=${JSON.stringify(stored).length}`);
+
 console.log(`\n  ${passed} passed, ${failures.length} failed`);
 process.exit(failures.length ? 1 : 0);
