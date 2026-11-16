@@ -1114,12 +1114,19 @@ const api = {
   /* Paged queue for the Reviews page. Same candidate definition as
      reviewQueue(), with the filters the page offers applied in SQL so paging
      counts are honest. `total` is what the pager shows; `rows` is one page. */
-  reviewQueuePage({ limit = 25, offset = 0, severity = null, reason = null, search = null } = {}) {
-    const clauses = [
-      "(f.triage LIKE 'closed:%' OR f.triage LIKE 'review:%')",
-      "(f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')",
-    ];
+  reviewQueuePage({ limit = 25, offset = 0, severity = null, reason = null, search = null, scope = 'queue', labelsOnly = false } = {}) {
+    /* `queue` is the original definition: suppressed candidates only. `all`
+       includes every unreviewed finding, which is where P5 labels actually
+       come from - a reportable finding with an experiment is label-eligible
+       even though it never belonged in the suppression queue. */
+    const clauses = scope === 'all'
+      ? ["(f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')"]
+      : [
+        "(f.triage LIKE 'closed:%' OR f.triage LIKE 'review:%')",
+        "(f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')",
+      ];
     const args = [];
+    if (labelsOnly) clauses.push('EXISTS (SELECT 1 FROM experiments e WHERE e.finding_id = f.id)');
     if (severity) {
       clauses.push('f.severity = ?');
       args.push(String(severity));

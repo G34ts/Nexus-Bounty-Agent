@@ -2486,12 +2486,11 @@ async function checkEgress(proxy) {
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const res = await fetch('https://api.ipify.org?format=json', { dispatcher, signal: controller.signal });
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-    const text = await res.text();
-    let ip = '';
-    try { ip = String(JSON.parse(text).ip || ''); } catch (_) { ip = text.trim(); }
-    if (!ip) return { ok: false, error: 'empty egress response' };
-    return { ok: true, ip };
+    const text = await res.text().catch(() => '');
+    /* A 429/5xx from the echo service is not a dead proxy: the request reached
+       it through the exit. The scan needs proof that egress works; the exit IP
+       is nice-to-have. See lib/egress.js for the policy. */
+    return require('./lib/egress').interpretEcho(res.status, text);
   } catch (err) {
     return { ok: false, error: err.name === 'AbortError' ? 'timeout' : err.message };
   } finally {
@@ -2788,7 +2787,7 @@ async function runPipeline(scan, target) {
     }
     const line = egress.ip
       ? `[nexus] egress · ${egress.ip} via ${proxyLabel(options.proxy)}`
-      : `[nexus] egress · ${proxyLabel(options.proxy)} (check ${egress.skipped || 'skipped'})`;
+      : `[nexus] egress · ${proxyLabel(options.proxy)} (exit IP unknown${egress.status ? ` · echo HTTP ${egress.status}` : ''}${egress.skipped ? ` · ${egress.skipped}` : ''})`;
     broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'nexus', raw: false, data: line, ts: new Date().toISOString() });
     try { store.addEvents(scan.id, 'nexus', [{ stream: 'operator', line }]); } catch (_) {}
   }
@@ -3843,6 +3842,10 @@ async function runPipeline(scan, target) {
           findingId: storedNuclei && storedNuclei.id ? storedNuclei.id : null,
           templateId,
           triage: matchTriage,
+          /* The label context is the exit the attempt used. Without this a
+             nuclei finding from a proxied scan is labelled "direct" and the
+             P5 context bucket is wrong. */
+          egress: options.proxy ? 'proxy' : 'direct',
         }));
       } catch (_) { /* the finding is stored; the record is best effort */ }
       scan.counts.findings = inserted;
@@ -5190,13 +5193,20 @@ app.get('/api/reviews/queue', (req, res) => {
   const reason = ['closed', 'review'].includes(String(req.query.reason || ''))
     ? String(req.query.reason) : null;
   const search = req.query.q ? String(req.query.q).slice(0, 120) : null;
-  const { total, rows } = store.reviewQueuePage({ limit, offset, severity, reason, search });
+  /* `scope=all` is the label workbench: every unreviewed finding, not just the
+     suppressed queue. `labelsOnly=1` keeps only rows that have an experiment,
+     because a review without one cannot become a training label. */
+  const scope = String(req.query.scope || '').toLowerCase() === 'all' ? 'all' : 'queue';
+  const labelsOnly = req.query.labelsOnly === '1' || req.query.labelsOnly === 'true';
+  const { total, rows } = store.reviewQueuePage({ limit, offset, severity, reason, search, scope, labelsOnly });
   res.json({
     ok: true,
     count: rows.length,
     total,
     offset,
     limit,
+    scope,
+    labelsOnly,
     hasMore: offset + rows.length < total,
     note: 'suppressed or inconclusive candidates for review - not reportable findings',
     candidates: rows,

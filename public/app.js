@@ -39,7 +39,7 @@
     review: { id: null, history: [] },
     /* Reviews page: server-side paging + filters, so the count is the match
        count and not the number of rows the client happened to fetch. */
-    reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', total: 0, rows: [], loading: false },
+    reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', scope: 'queue', labelsOnly: false, total: 0, rows: [], loading: false },
     libraryClasses: [],
     /* Program intake: the whole exclusion catalogue (fetched once) plus the
        operator's own ticks, kept apart from the parser's detections so a
@@ -5352,8 +5352,10 @@ function renderDrawerBody() {
     const to = s.page * s.pageSize + s.rows.length;
     $('review-page-label').textContent = `${from}–${to} of ${s.total}`;
     $('review-page-note').textContent = s.total
-      ? `${s.total} candidate(s) · not reportable findings`
-      : 'nothing waiting for review';
+      ? `${s.total} ${s.scope === 'all' ? 'unreviewed finding(s)' : 'candidate(s)'}`
+        + `${s.labelsOnly ? ' · label-eligible only' : ''}`
+        + `${s.scope === 'queue' ? ' · not reportable findings' : ''}`
+      : (s.scope === 'all' ? 'nothing unreviewed in this filter' : 'nothing waiting for review');
     $('btn-review-prev').disabled = s.page === 0;
     $('btn-review-next').disabled = (s.page + 1) * s.pageSize >= s.total;
     $('review-chip-total').textContent = String(s.total);
@@ -5375,6 +5377,8 @@ function renderDrawerBody() {
     if (s.severity) params.set('severity', s.severity);
     if (s.reason) params.set('reason', s.reason);
     if (s.q) params.set('q', s.q);
+    if (s.scope === 'all') params.set('scope', 'all');
+    if (s.labelsOnly) params.set('labelsOnly', '1');
     try {
       const [body, metrics] = await Promise.all([
         api(`/api/reviews/queue?${params.toString()}`),
@@ -5415,6 +5419,8 @@ function renderDrawerBody() {
     loadReviewPage().catch(() => {});
   }
 
+  $('review-scope-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.scope = event.target.value === 'all' ? 'all' : 'queue'; }));
+  $('review-labels-only').addEventListener('change', (event) => setReviewFilter((s) => { s.labelsOnly = event.target.checked === true; }));
   $('review-sev-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.severity = event.target.value; }));
   $('review-why-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.reason = event.target.value; }));
   $('review-page-size').addEventListener('change', (event) => setReviewFilter((s) => { s.pageSize = Number(event.target.value) || 25; }));

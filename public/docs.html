@@ -748,6 +748,14 @@ curl -s http://localhost:3000/api/findings/42 | jq '{severity: .finding.severity
         link to <code>/api/findings/:id/reconstruct</code>, which returns the
         finding, its attempts and the references that are missing.
       </p>
+      <p>
+        Two scopes: <b>suppressed candidates</b> (the queue above) and
+        <b>all unreviewed</b>. The second is the label workbench — a reportable
+        finding with a linked experiment is label-eligible even though it never
+        belonged in the suppression queue. Tick <b>only findings with an
+        experiment</b> to hide rows whose verdict could not train the model.
+        The API takes the same pair: <code>?scope=all&amp;labelsOnly=1</code>.
+      </p>
       <pre class="cmd"><span class="c"># page 2 of High candidates, 25 per page</span>
 curl -s 'http://localhost:3000/api/reviews/queue?severity=High&limit=25&offset=25' | jq '{total, count, hasMore}'
 

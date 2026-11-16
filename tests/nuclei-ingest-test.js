@@ -92,6 +92,10 @@ check('a nuclei match claims no control request',
 check('the budget records the one request nuclei made',
   /"requests":1/.test(String(row.budget_json)), String(row.budget_json));
 
+const proxied = nucleiIngest.experimentFor(RECORD, { targetId: target.id, egress: 'proxy', identity: 'operator' });
+check('the egress used by the attempt travels with the row', proxied.egress === 'proxy', String(proxied.egress));
+check('the identity used by the attempt travels with the row', proxied.identity === 'operator', String(proxied.identity));
+
 /* The point of the record: reconstruction must find it. Before this module the
    inline write could regress and every reference looked missing. */
 const doc = store.reconstructFinding(finding.id);

@@ -955,7 +955,14 @@ username=§admin§&password=password</textarea>
           <h3>Queue</h3>
           <span class="hint" id="review-page-note">loading…</span>
         </div>
-        <div class="multi-row review-filters">
+        <div class="review-filters">
+          <label class="field field--tight">
+            <span>Scope</span>
+            <select class="input" id="review-scope-filter">
+              <option value="queue">suppressed candidates</option>
+              <option value="all">all unreviewed</option>
+            </select>
+          </label>
           <label class="field field--tight">
             <span>Severity</span>
             <select class="input" id="review-sev-filter">
@@ -980,6 +987,10 @@ username=§admin§&password=password</textarea>
             <select class="input" id="review-page-size">
               <option>25</option><option>50</option><option>100</option>
             </select>
+          </label>
+          <label class="checkline checkline--compact" for="review-labels-only">
+            <input type="checkbox" id="review-labels-only" />
+            <span>only findings with an experiment</span>
           </label>
           <button class="btn ghost sm" id="btn-review-refresh" type="button">Refresh</button>
         </div>

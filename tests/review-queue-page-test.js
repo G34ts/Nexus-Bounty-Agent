@@ -69,6 +69,17 @@ for (let i = 1; i <= 2; i += 1) {
   ids.push(add({ triage: 'closed:hardening-only', severity: 'Low', title: `gamma closed ${i}`, host: targetB }).id);
 }
 const reportable = add({ triage: null, severity: 'Critical', title: 'reportable finding' });
+/* One reportable finding with an experiment: it is label-eligible but must
+   never appear in the suppression queue. */
+store.addExperiment({
+  scanId: null,
+  targetId: target.id,
+  findingId: reportable.id,
+  stage: 'family',
+  detector: 'sqli',
+  detectorVersion: 'test/1',
+  outcome: 'proven',
+});
 
 store.close();
 
@@ -163,6 +174,19 @@ async function waitForBoot(tries = 60) {
 
     const reportableSeen = (await req('/api/reviews/queue?limit=100')).body.candidates.some((r) => r.id === reportable.id);
     check('a reportable finding never enters the queue', reportableSeen === false);
+
+    /* The label workbench: every unreviewed finding, optionally only those
+       that can produce a P5 label (one with a linked experiment). */
+    const all = await req('/api/reviews/queue?scope=all&limit=100');
+    check('scope=all includes unreviewed reportable findings', all.body.total === 13,
+      `total=${all.body.total}`);
+    const eligible = await req('/api/reviews/queue?scope=all&labelsOnly=1&limit=100');
+    check('labelsOnly keeps only findings with an experiment',
+      eligible.body.total === 1 && eligible.body.candidates[0].id === reportable.id,
+      `total=${eligible.body.total}`);
+    const queueEligible = await req('/api/reviews/queue?labelsOnly=1&limit=100');
+    check('the suppression queue fixture has no label-eligible rows', queueEligible.body.total === 0,
+      `total=${queueEligible.body.total}`);
 
     /* Reviewing a candidate removes it from the next page fetch. */
     const patched = await req(`/api/findings/${ids[0]}/review`, {
