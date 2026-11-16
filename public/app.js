@@ -4258,6 +4258,7 @@ function renderDrawerBody() {
             scriptStage: Boolean($('script-stage')?.checked),
             libraryStage: Boolean($('library-stage')?.checked),
             libraryIntrusive: Boolean($('library-intrusive')?.checked),
+            adaptiveRanking: Boolean($('adaptive-ranking')?.checked),
             libraryScripts: $('library-scripts')?.value.trim() || undefined,
             libraryBudget: num('library-budget'),
             cveYears: (() => {
@@ -5270,9 +5271,22 @@ function renderDrawerBody() {
       }
       host.replaceChildren(
         h('p', { class: 'drawer-note', text: `${candidates.length} suppressed candidate(s) · not reportable findings` }),
+        h('div', { class: 'multi-row queue-filters' },
+          (() => {
+            const sev = h('select', { class: 'input', id: 'queue-sev-filter', onchange: () => applyQueueFilters() },
+              [h('option', { value: '', text: 'any severity' }), ...['Critical', 'High', 'Med', 'Low'].map((s) => h('option', { value: s, text: s }))]);
+            return sev;
+          })(),
+          (() => {
+            const why = h('select', { class: 'input', id: 'queue-why-filter', onchange: () => applyQueueFilters() },
+              [h('option', { value: '', text: 'any reason' }), ...['closed:', 'review:'].map((s) => h('option', { value: s, text: s === 'closed:' ? 'closed (triage)' : 'inconclusive (proof)' }))]);
+            return why;
+          })()),
         ...candidates.map((row) => h('button', {
           class: 'queue-row',
           type: 'button',
+          'data-sev': row.severity || '',
+          'data-why': /^closed:/.test(String(row.triage || '')) ? 'closed:' : 'review:',
           onclick: () => openFinding(row.id),
         },
         h('span', { class: `pill sev-${String(row.severity || 'med').toLowerCase()}`, text: row.severity || '—' }),
@@ -5283,6 +5297,19 @@ function renderDrawerBody() {
       host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Queue failed: ${err.message}` })));
     }
   });
+
+  /* Client-side filters over the queue list: the server already returned the
+     candidates, so filtering here costs no extra request and keeps the panel
+     responsive while the operator triages. */
+  function applyQueueFilters() {
+    const sev = ($('queue-sev-filter') || {}).value || '';
+    const why = ($('queue-why-filter') || {}).value || '';
+    document.querySelectorAll('#review-queue .queue-row').forEach((row) => {
+      const okSev = !sev || row.dataset.sev === sev;
+      const okWhy = !why || row.dataset.why === why;
+      row.hidden = !(okSev && okWhy);
+    });
+  }
 
   $('btn-refresh').addEventListener('click', () => {
     loadFindings().then(() => toast('Findings refreshed.')).catch(() => toast('Refresh failed.', true));
