@@ -36,6 +36,7 @@
     assets: [],
     progress: { subdomains: 0, hosts: 0, urls: 0, endpoints: 0, findings: 0 },
     scope: { loaded: false, doc: null },
+    review: { id: null, history: [] },
     libraryClasses: [],
     /* Program intake: the whole exclusion catalogue (fetched once) plus the
        operator's own ticks, kept apart from the parser's detections so a
@@ -3766,6 +3767,7 @@ const PAGES = {
     try {
       state.drawer = await api(`/api/findings/${id}`);
       renderDrawer();
+      loadReviews(id);
       $('drawer-copy').disabled = false;
       $('drawer-close').focus();
     } catch (err) {
@@ -3812,7 +3814,64 @@ const PAGES = {
     renderDrawerBody();
   }
 
-  function renderDrawerBody() {
+  /* Human review controls. Technical reality and reporting eligibility are two
+   selects on purpose: "real but excluded" must not be recordable as a false
+   positive, and a reason is required for the judgments that remove a finding. */
+function reviewSection(finding) {
+  const history = (state.review && state.review.id === finding.id && state.review.history) || [];
+  const select = (id, options, value) => h('select', { class: 'input', id },
+    options.map((opt) => h('option', { value: opt, selected: opt === value ? 'selected' : null, text: opt })));
+  return h('div', { class: 'drawer-section' },
+    h('h3', { text: 'Human review' }),
+    h('p', { class: 'drawer-note', text: 'Technical assessment and reporting disposition are separate: a real bug that is out of scope is excluded, not refuted.' }),
+    h('label', { class: 'field field--tight' },
+      h('span', { text: 'Technical assessment' }),
+      select('review-assessment', ['unreviewed', 'confirmed', 'refuted', 'inconclusive'], finding.technical_assessment || 'unreviewed')),
+    h('label', { class: 'field field--tight' },
+      h('span', { text: 'Reporting disposition' }),
+      select('review-disposition', ['not_assessed', 'eligible', 'excluded', 'duplicate', 'informational'], finding.reporting_disposition || 'not_assessed')),
+    h('label', { class: 'field field--tight' },
+      h('span', { text: 'Reason (required to refute or exclude)' }),
+      h('input', { class: 'input', id: 'review-reason', type: 'text', maxlength: '2000', value: finding.review_reason || '' })),
+    h('div', { class: 'multi-row' },
+      h('button', { class: 'btn primary sm', id: 'btn-review-save', type: 'button', onclick: () => saveReview(finding.id) }, 'Save review')),
+    history.length
+      ? h('ol', { class: 'drawer-steps' }, history.slice(0, 5).map((row) => h('li', {
+        text: `${when(row.created_at) || row.created_at} · ${row.technical_assessment}`
+          + `${row.reporting_disposition ? ` / ${row.reporting_disposition}` : ''}`
+          + `${row.reason ? ` — ${row.reason}` : ''} · ${row.reviewer || 'operator'}`,
+      })))
+      : h('p', { class: 'drawer-note', text: 'No review recorded yet.' })
+  );
+}
+
+async function loadReviews(id) {
+  try {
+    const body = await api(`/api/findings/${id}/reviews`);
+    state.review = { id, history: body.history || [] };
+    if (state.drawerId === id) renderDrawerBody();
+  } catch (_) { /* the drawer still works without history */ }
+}
+
+async function saveReview(id) {
+  const payload = {
+    technical_assessment: $('review-assessment')?.value || 'unreviewed',
+    reporting_disposition: $('review-disposition')?.value || 'not_assessed',
+    reason: $('review-reason')?.value || '',
+  };
+  try {
+    const body = await api(`/api/findings/${id}/review`, { method: 'PATCH', body: JSON.stringify(payload) });
+    state.review = { id, history: body.history || [] };
+    if (state.drawer) state.drawer.finding = body.finding;
+    renderDrawerBody();
+    toast('Review saved.');
+    loadFindings().catch(() => {});
+  } catch (err) {
+    toast(`Review failed: ${err.message}`, true);
+  }
+}
+
+function renderDrawerBody() {
     const host = $('drawer-body');
     const data = state.drawer;
     if (!host || !data) return;
@@ -3851,6 +3910,7 @@ const PAGES = {
           h('h3', { text: 'Extracted evidence' }),
           h('pre', { class: 'rawpre', text: proof.extracted.join('\n') })
         ) : null,
+        reviewSection(finding),
         h('p', { class: 'drawer-note', text: 'Findings are unverified until you reproduce them. Severity comes from the template, not from this host.' })
       );
       return;

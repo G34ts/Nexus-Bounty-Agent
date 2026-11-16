@@ -5151,6 +5151,111 @@ app.post('/api/findings', (req, res) => {
   res.status(201).json({ ok: true, finding, redacted: hits });
 });
 
+/* ------------------------------ review queue ----------------------------- *
+ * Two independent human decisions, never one:
+ *   technical_assessment  - is the finding technically real?
+ *   reporting_disposition - does it belong in a report?
+ * "Real but excluded" must never be recorded as a false positive, and no
+ * lifecycle or triage inference is allowed to write either column.
+ * ------------------------------------------------------------------------ */
+const ASSESSMENTS = ['unreviewed', 'confirmed', 'refuted', 'inconclusive'];
+const DISPOSITIONS = ['not_assessed', 'eligible', 'excluded', 'duplicate', 'informational'];
+
+app.get('/api/reviews/queue', (req, res) => {
+  const limit = queryLimit(req.query.limit, 200, 1000);
+  const candidates = store.reviewQueue(limit);
+  res.json({
+    ok: true,
+    count: candidates.length,
+    note: 'suppressed or inconclusive candidates for review - not reportable findings',
+    candidates,
+  });
+});
+
+app.get('/api/findings/:id/reviews', (req, res) => {
+  const finding = store.getFinding(Number(req.params.id));
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+  const limit = queryLimit(req.query.limit, 20, 200);
+  res.json({ ok: true, history: store.reviewsFor(finding.id, limit) });
+});
+
+app.patch('/api/findings/:id/review', (req, res) => {
+  const body = req.body || {};
+  const finding = store.getFinding(Number(req.params.id));
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+
+  const assessment = String(body.technical_assessment || '').toLowerCase();
+  if (!ASSESSMENTS.includes(assessment)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_ASSESSMENT', detail: `one of ${ASSESSMENTS.join(', ')}` });
+  }
+  const disposition = body.reporting_disposition === undefined || body.reporting_disposition === null
+    ? 'not_assessed'
+    : String(body.reporting_disposition).toLowerCase();
+  if (!DISPOSITIONS.includes(disposition)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_DISPOSITION', detail: `one of ${DISPOSITIONS.join(', ')}` });
+  }
+  const reason = body.reason ? String(body.reason).trim().slice(0, 2000) : '';
+  /* A refutation or an exclusion without a reason is a label with no evidence:
+     the next person cannot replay the decision, which is the point of P1. */
+  if ((assessment === 'refuted' || disposition === 'excluded' || disposition === 'duplicate') && !reason) {
+    return res.status(400).json({ ok: false, error: 'REASON_REQUIRED', detail: 'refuted/excluded/duplicate needs a reason' });
+  }
+
+  try {
+    const updated = store.setReview(finding.id, {
+      technical_assessment: assessment,
+      reporting_disposition: disposition,
+      reason,
+      reviewer: body.reviewer || 'operator',
+      evidence_refs: body.evidence_refs || null,
+      detector_version: body.detector_version || null,
+    });
+    store.audit('finding.review', {
+      id: finding.id,
+      technical_assessment: assessment,
+      reporting_disposition: disposition,
+      reviewer: String(body.reviewer || 'operator').slice(0, 80),
+    });
+    res.json({
+      ok: true,
+      finding: updated,
+      history: store.reviewsFor(finding.id, 20),
+    });
+  } catch (err) {
+    const code = err.code === 'NOT_FOUND' ? 404 : 400;
+    res.status(code).json({ ok: false, error: err.code || 'REVIEW_FAILED', detail: err.message });
+  }
+});
+
+/* ----------------------------- experiments ------------------------------- *
+ * The attempt, not the finding: what was sent, with what version of the
+ * detector, in which context, with what outcome. A reviewer reads this to
+ * decide whether a claim is reproducible without re-running the scan.
+ * ------------------------------------------------------------------------ */
+app.get('/api/findings/:id/experiments', (req, res) => {
+  const finding = store.getFinding(Number(req.params.id));
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+  const limit = queryLimit(req.query.limit, 50, 500);
+  res.json({ ok: true, experiments: store.experimentsForFinding(finding.id, limit) });
+});
+
+app.get('/api/scans/:id/experiments', (req, res) => {
+  const scan = store.getScan(String(req.params.id));
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  const limit = queryLimit(req.query.limit, 500, 2000);
+  res.json({ ok: true, experiments: store.experimentsForScan(scan.id, limit) });
+});
+
+app.get('/api/experiments', (req, res) => {
+  const detector = req.query.detector ? String(req.query.detector) : null;
+  const targetId = req.query.targetId ? Number(req.query.targetId) : null;
+  if (!detector || !targetId) {
+    return res.status(400).json({ ok: false, error: 'DETECTOR_AND_TARGET_REQUIRED' });
+  }
+  const limit = queryLimit(req.query.limit, 50, 500);
+  res.json({ ok: true, experiments: store.experimentsForTarget(targetId, detector, limit) });
+});
+
 app.patch('/api/findings/:id', (req, res) => {
   const finding = store.getFinding(Number(req.params.id));
   if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });

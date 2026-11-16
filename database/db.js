@@ -229,9 +229,58 @@ try {
      so the console can group "closed classes" instead of silently dropping
      them - dropping a row loses the evidence that the check ran. */
   if (!columns.includes('triage')) db.exec('ALTER TABLE findings ADD COLUMN triage TEXT');
+
+  /* Review. Two independent questions, deliberately separate columns: is the
+     finding technically real (technical_assessment), and does it belong in a
+     report (reporting_disposition). Collapsing them is how "real but excluded"
+     becomes a false positive in someone's training data. Only a human writes
+     these; no lifecycle or triage inference is allowed to touch them. */
+  if (!columns.includes('technical_assessment')) db.exec("ALTER TABLE findings ADD COLUMN technical_assessment TEXT");
+  if (!columns.includes('reporting_disposition')) db.exec('ALTER TABLE findings ADD COLUMN reporting_disposition TEXT');
+  if (!columns.includes('review_reason')) db.exec('ALTER TABLE findings ADD COLUMN review_reason TEXT');
+  if (!columns.includes('reviewed_by')) db.exec('ALTER TABLE findings ADD COLUMN reviewed_by TEXT');
+  if (!columns.includes('reviewed_at')) db.exec('ALTER TABLE findings ADD COLUMN reviewed_at DATETIME');
   db.exec('CREATE INDEX IF NOT EXISTS idx_findings_confidence ON findings(confidence)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_findings_fingerprint ON findings(target_id, fingerprint)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_findings_lifecycle ON findings(lifecycle)');
+  db.exec(`CREATE TABLE IF NOT EXISTS finding_reviews (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    finding_id            INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    technical_assessment  TEXT NOT NULL,
+    reporting_disposition TEXT,
+    reason                TEXT,
+    reviewer              TEXT,
+    evidence_refs         TEXT,
+    detector_version      TEXT,
+    created_at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_reviews_finding ON finding_reviews(finding_id)');
+  /* One row per attempt, whatever the outcome. A clean miss is data: it says the
+     class was tested in that context and found nothing, which is exactly what a
+     later reviewer cannot otherwise tell apart from "never ran". */
+  db.exec(`CREATE TABLE IF NOT EXISTS experiments (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id          TEXT,
+    target_id        INTEGER NOT NULL,
+    finding_id       INTEGER,
+    stage            TEXT NOT NULL,
+    detector         TEXT NOT NULL,
+    detector_version TEXT,
+    endpoint         TEXT,
+    method           TEXT,
+    param            TEXT,
+    identity         TEXT,
+    egress           TEXT,
+    response_class   TEXT,
+    outcome          TEXT NOT NULL,
+    reason           TEXT,
+    evidence_json    TEXT,
+    budget_json      TEXT,
+    created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_finding ON experiments(finding_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_scan ON experiments(scan_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_target ON experiments(target_id, detector)');
 } catch (err) {
   console.warn(`[db] could not add findings scan attribution: ${err.message}`);
 }
@@ -481,6 +530,31 @@ const q = {
       LIMIT ?`
   ),
   markVerified: db.prepare(`UPDATE findings SET verified = ? WHERE id = ?`),
+  insertExperiment: db.prepare(
+    `INSERT INTO experiments (scan_id, target_id, finding_id, stage, detector, detector_version, endpoint, method, param, identity, egress, response_class, outcome, reason, evidence_json, budget_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
+  ),
+  experimentsByFinding: db.prepare(`SELECT * FROM experiments WHERE finding_id = ? ORDER BY id DESC LIMIT ?`),
+  experimentsByScan: db.prepare(`SELECT * FROM experiments WHERE scan_id = ? ORDER BY id ASC LIMIT ?`),
+  experimentsByTarget: db.prepare(`SELECT * FROM experiments WHERE target_id = ? AND detector = ? ORDER BY id DESC LIMIT ?`),
+  insertFindingReview: db.prepare(
+    `INSERT INTO finding_reviews (finding_id, technical_assessment, reporting_disposition, reason, reviewer, evidence_refs, detector_version)
+     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`
+  ),
+  updateFindingReview: db.prepare(
+    `UPDATE findings SET technical_assessment = ?, reporting_disposition = ?, review_reason = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?`
+  ),
+  reviewsByFinding: db.prepare(`SELECT * FROM finding_reviews WHERE finding_id = ? ORDER BY id DESC LIMIT ?`),
+  experimentById: db.prepare(`SELECT * FROM experiments WHERE id = ?`),
+  /* Suppressed candidates, not reportable findings: closed by triage or kept as
+     inconclusive by a proof gate, and not yet given a human verdict. */
+  reviewQueue: db.prepare(
+    `SELECT f.*, t.apex_domain FROM findings f
+       JOIN targets t ON t.id = f.target_id
+      WHERE (f.triage LIKE 'closed:%' OR f.triage LIKE 'review:%')
+        AND (f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')
+      ORDER BY f.id DESC LIMIT ?`
+  ),
   findingCounts: db.prepare(`SELECT severity, COUNT(*) AS n FROM findings GROUP BY severity`),
 
   insertScan: db.prepare(`INSERT INTO scans (id, target_id, status) VALUES (?, ?, 'queued')`),
@@ -830,6 +904,94 @@ const api = {
 
   setVerified(id, value) {
     return q.markVerified.run(value ? 1 : 0, Number(id));
+  },
+
+  /* The only writer of technical_assessment / reporting_disposition. The route
+     validates the enums; this function refuses anything else so a future caller
+     cannot invent a state. History is append-only: the row is inserted before
+     the finding is updated, so a crash leaves the review recorded. */
+  setReview(id, input = {}) {
+    const ASSESSMENTS = ['unreviewed', 'confirmed', 'refuted', 'inconclusive'];
+    const DISPOSITIONS = ['not_assessed', 'eligible', 'excluded', 'duplicate', 'informational'];
+    const assessment = String(input.technical_assessment || '').toLowerCase();
+    if (!ASSESSMENTS.includes(assessment)) {
+      throw Object.assign(new Error(`technical_assessment must be one of ${ASSESSMENTS.join(', ')}`), { code: 'INVALID_ASSESSMENT' });
+    }
+    const disposition = input.reporting_disposition === undefined || input.reporting_disposition === null
+      ? 'not_assessed'
+      : String(input.reporting_disposition).toLowerCase();
+    if (!DISPOSITIONS.includes(disposition)) {
+      throw Object.assign(new Error(`reporting_disposition must be one of ${DISPOSITIONS.join(', ')}`), { code: 'INVALID_DISPOSITION' });
+    }
+    const row = api.getFinding(Number(id));
+    if (!row) throw Object.assign(new Error('finding not found'), { code: 'NOT_FOUND' });
+    const reason = input.reason ? String(input.reason).slice(0, 2000) : null;
+    const reviewer = String(input.reviewer || 'operator').slice(0, 80);
+    const evidenceRefs = input.evidence_refs ? JSON.stringify(input.evidence_refs).slice(0, 4000) : null;
+    const detectorVersion = String(input.detector_version || row.template_id || 'unknown').slice(0, 120);
+    q.insertFindingReview.run(Number(id), assessment, disposition, reason, reviewer, evidenceRefs, detectorVersion);
+    q.updateFindingReview.run(assessment, disposition, reason, reviewer, new Date().toISOString(), Number(id));
+    return api.getFinding(Number(id));
+  },
+
+  /* Versioned attempt record. `detector_version` must name the code that made
+     the claim, so a later change to a detector never silently reinterprets an
+     old result. Outcome is an enum; evidence is a JSON blob holding references
+     (baseline/test/control, statuses, timing), not a rendered report. */
+  addExperiment(input = {}) {
+    const OUTCOMES = ['proven', 'refuted', 'inconclusive', 'no-signal', 'filtered', 'throttled', 'untested'];
+    const outcome = String(input.outcome || '').toLowerCase();
+    if (!OUTCOMES.includes(outcome)) {
+      throw Object.assign(new Error(`outcome must be one of ${OUTCOMES.join(', ')}`), { code: 'INVALID_OUTCOME' });
+    }
+    if (!input.target_id && !input.targetId) {
+      throw Object.assign(new Error('target_id is required'), { code: 'TARGET_REQUIRED' });
+    }
+    const evidence = input.evidence ? JSON.stringify(input.evidence).slice(0, 20000) : null;
+    const budget = input.budget ? JSON.stringify(input.budget).slice(0, 4000) : null;
+    const res = q.insertExperiment.get(
+      input.scanId || input.scan_id || null,
+      Number(input.targetId || input.target_id),
+      input.findingId || input.finding_id ? Number(input.findingId || input.finding_id) : null,
+      String(input.stage || 'unknown').slice(0, 40),
+      String(input.detector || 'unknown').slice(0, 160),
+      input.detectorVersion || input.detector_version ? String(input.detectorVersion || input.detector_version).slice(0, 120) : null,
+      input.endpoint || null,
+      input.method || null,
+      input.param || null,
+      input.identity || null,
+      input.egress || null,
+      input.responseClass || input.response_class || null,
+      outcome,
+      input.reason ? String(input.reason).slice(0, 1000) : null,
+      evidence,
+      budget
+    );
+    return api.getExperiment(res.id);
+  },
+
+  getExperiment(id) {
+    return q.experimentById.get(Number(id));
+  },
+
+  experimentsForFinding(id, limit = 50) {
+    return q.experimentsByFinding.all(Number(id), Number(limit) || 50);
+  },
+
+  experimentsForScan(scanId, limit = 500) {
+    return q.experimentsByScan.all(String(scanId), Number(limit) || 500);
+  },
+
+  experimentsForTarget(targetId, detector, limit = 50) {
+    return q.experimentsByTarget.all(Number(targetId), String(detector), Number(limit) || 50);
+  },
+
+  reviewsFor(id, limit = 20) {
+    return q.reviewsByFinding.all(Number(id), Number(limit) || 20);
+  },
+
+  reviewQueue(limit = 200) {
+    return q.reviewQueue.all(Number(limit) || 200);
   },
 
   severityCounts() {
