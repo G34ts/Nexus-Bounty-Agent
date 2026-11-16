@@ -37,11 +37,21 @@ function close(server) {
 async function runRace(params, { burst } = {}) {
   const logs = [];
   const findings = [];
+  /* One-use semantics: the first use of a code succeeds, the second is refused.
+     The sequential control needs this to conclude the action is one-use; a mock
+     that answers 200 twice is correctly rejected as replayable. */
+  const used = new Set();
   const ctx = {
     params,
     log: (l) => logs.push(String(l)),
     marker: () => 'm1',
-    http: async () => ({ ok: true, status: 200, body: 'ok' }),
+    http: async (path, opts = {}) => {
+      const code = String((opts.body && opts.body.code) || '');
+      if (!code) return { ok: true, status: 200, body: '{"uses":1}' };
+      if (used.has(code)) return { ok: true, status: 409, body: 'used' };
+      used.add(code);
+      return { ok: true, status: 200, body: 'ok' };
+    },
     burst: burst || (async () => Array.from({ length: 20 }, () => ({ ok: true, status: 200, url: '/x', body: 'ok' }))),
     finding: (f) => findings.push(f),
   };

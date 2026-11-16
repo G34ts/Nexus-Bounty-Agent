@@ -449,7 +449,9 @@ mining, hidden-parameter discovery, and role validation that refuses a
 cross-account check when both roles resolved to the same account. Plus rendered
 XSS proof and scan resume.
 
-See **[docs/proof-mechanisms.md](docs/proof-mechanisms.md)** for the rule each one
+See **[docs/proof-contract.md](docs/proof-contract.md)** for what each detector
+is allowed to claim (and the lookalike fixtures that keep it honest), and
+**[docs/proof-mechanisms.md](docs/proof-mechanisms.md)** for the rule each one
 follows, what it proves, what it does not, and how to configure it.
 
 The short version: **a class is reported at the strength its evidence can reach,

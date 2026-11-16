@@ -161,8 +161,11 @@ the DOM is reported separately, so *inserted* and *executed* stay distinguishabl
 
 A hit that executes is upgraded with the proof and a screenshot (1280×800 — the
 default 800×600 crops an injected banner out of frame). A hit that does **not**
-execute is moved to `closed:not-executed` instead of being shipped, because that
-is exactly the report a triager closes.
+execute is kept as `review:inconclusive`, capped at Med — not closed. Failed
+reproduction can mean a victim-browser CSP, a different engine, or a payload that
+needs a stored value: those are review candidates, not false positives. Only the
+payload's own `window.__nxFired` hook confirms execution; a dialog or a title
+change is recorded as supporting evidence.
 
 Uses a system browser (Edge/Chrome) before the bundled build — playwright's
 chromium is a 150 MB download many machines do not have. The browser always closes

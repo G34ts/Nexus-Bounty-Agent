@@ -8,6 +8,11 @@
 > are NOT negative labels, recurrence is NOT a positive label, disappearance is NOT
 > remediation, and a callback alone does NOT establish the specific exploit primitive.
 > Use the revised design and acceptance gates in the next section instead.
+>
+> **P0 status (2026-11-16): done.** The audit and detector corrections live in
+> `docs/proof-contract.md`, with lookalike fixtures in
+> `tests/proof-contract-test.js`. P1 (review queue and independent human
+> assessments) is next; nothing below P0 has been started.
 
 ## Revised implementation recommendation (supersedes the phases below)
 
