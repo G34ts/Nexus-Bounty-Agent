@@ -5252,6 +5252,38 @@ function renderDrawerBody() {
     $('scope-enforce').addEventListener('change', () => toggleScopeEnforcement());
   }
 
+  /* Suppressed candidates are shown separately from findings on purpose: the
+     list is for deciding, not for reporting. */
+  $('btn-review-queue').addEventListener('click', async () => {
+    const host = $('review-queue');
+    const open = host.hidden;
+    host.hidden = !open;
+    $('btn-review-queue').setAttribute('aria-expanded', String(open));
+    if (!open) return;
+    host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Loading…' })));
+    try {
+      const body = await api('/api/reviews/queue?limit=100');
+      const candidates = body.candidates || [];
+      if (!candidates.length) {
+        host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Nothing waiting for review.' })));
+        return;
+      }
+      host.replaceChildren(
+        h('p', { class: 'drawer-note', text: `${candidates.length} suppressed candidate(s) · not reportable findings` }),
+        ...candidates.map((row) => h('button', {
+          class: 'queue-row',
+          type: 'button',
+          onclick: () => openFinding(row.id),
+        },
+        h('span', { class: `pill sev-${String(row.severity || 'med').toLowerCase()}`, text: row.severity || '—' }),
+        h('span', { class: 'queue-title', text: row.title || '(untitled)' }),
+        h('span', { class: 'queue-why', text: row.triage || 'unreviewed' })))
+      );
+    } catch (err) {
+      host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Queue failed: ${err.message}` })));
+    }
+  });
+
   $('btn-refresh').addEventListener('click', () => {
     loadFindings().then(() => toast('Findings refreshed.')).catch(() => toast('Refresh failed.', true));
   });
