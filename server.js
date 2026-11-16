@@ -31,6 +31,8 @@ const hunt = require('./lib/hunt');
 const checklist = require('./lib/checklist');
 const waf = require('./lib/waf');
 const browserSession = require('./lib/browser-session');
+const nucleiIngest = require('./lib/nuclei-ingest');
+const ranking = require('./lib/ranking');
 const reportExport = require('./lib/report-export');
 const { endpointHost } = require('./lib/endpoints');
 const lifecycleModule = require('./lib/lifecycle');
@@ -3011,7 +3013,7 @@ async function runPipeline(scan, target) {
     if (options.credentials) {
       const loginUrl = options.credentials.loginUrl || `${bootHost}/login.php`;
       say(`login · POSTing the form at ${loginUrl} as ${options.credentials.username}`);
-      const auth = await browserSession.login(loginUrl, options.credentials.username, options.credentials.password);
+      const auth = await browserSession.login(loginUrl, options.credentials.username, options.credentials.password, { proxy: options.proxy });
       if (auth.ok) {
         session = auth;
         say(`login ${auth.signedIn ? 'ok' : 'UNCERTAIN'} · ${(auth.cookies || []).length} cookie(s) · landed on ${auth.url}`);
@@ -3830,28 +3832,20 @@ async function runPipeline(scan, target) {
         triage: matchTriage,
       });
       inserted += 1;
-            /* Last producer to get a record. A nuclei match has no control
-               request of its own, so `controlRef` stays null and the
-               reconstruction says so instead of pretending completeness. */
-            try {
-              store.addExperiment({
-                scanId: scan.id,
-                targetId: target.id,
-                findingId: storedNuclei && storedNuclei.id ? storedNuclei.id : null,
-                stage: 'nuclei',
-                detector: `nuclei:${templateId}`,
-                detectorVersion: String(rec['template-version'] || (info && info['template-version']) || 'unknown').slice(0, 60),
-                endpoint,
-                method: 'GET',
-                responseClass: 'app',
-                outcome: 'proven',
-                reason: String(rec['matcher-name'] || matchTriage || 'matched').slice(0, 200),
-                testRef: storedNuclei && storedNuclei.id ? `finding:${storedNuclei.id}` : null,
-                baselineRef: `baseline:${String(endpoint || '').slice(0, 200)}`,
-                budget: { requests: 1 },
-              });
-            } catch (_) { /* the finding is stored; the record is best effort */ }
-            scan.counts.findings = inserted;
+      /* Last producer to get a record. A nuclei match has no control request
+         of its own, so `controlRef` stays null and the reconstruction says so
+         instead of pretending completeness. The row shape lives in
+         lib/nuclei-ingest.js so it can be tested without a real nuclei run. */
+      try {
+        store.addExperiment(nucleiIngest.experimentFor(rec, {
+          scanId: scan.id,
+          targetId: target.id,
+          findingId: storedNuclei && storedNuclei.id ? storedNuclei.id : null,
+          templateId,
+          triage: matchTriage,
+        }));
+      } catch (_) { /* the finding is stored; the record is best effort */ }
+      scan.counts.findings = inserted;
 
             /* Queue the same finding into Burp as a Repeater tab. Fire-and-forget: the
                mirror owns its own timeout, its own queue and its own failures, so a
@@ -5265,7 +5259,12 @@ app.get('/api/findings/:id/experiments', (req, res) => {
 
 app.get('/api/learning/metrics', (req, res) => {
   const days = queryLimit(req.query.days, 30, 365);
-  res.json({ ok: true, ...store.learningMetrics(days) });
+  /* The gate is part of the answer: "judged: 12" says nothing about whether a
+     model can be trained. `gate.missing` names the diversity still missing, so
+     an operator can see what reviewing more findings from the same host will
+     not fix. */
+  const training = ranking.labels(store.learningCorpus());
+  res.json({ ok: true, ...store.learningMetrics(days), labels: training.length, gate: ranking.eligible(training) });
 });
 
 app.get('/api/findings/:id/reconstruct', (req, res) => {

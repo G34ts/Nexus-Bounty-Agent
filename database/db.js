@@ -1075,6 +1075,31 @@ const api = {
     };
   },
 
+  /* The P5 training corpus: one label per judged finding, joined to the
+     experiment that produced it. `finding_reviews` is append-only history; the
+     latest verdict lives on the finding, so a finding reviewed twice is one
+     label. `host` comes from the target so the 2-host gate and the host
+     holdout can actually be evaluated. */
+  learningCorpus() {
+    const reviews = db.prepare(
+      `SELECT id AS finding_id, technical_assessment, reviewed_at AS created_at
+         FROM findings
+        WHERE technical_assessment IN ('confirmed','refuted')`
+    ).all();
+    const experiments = db.prepare(
+      `SELECT e.id, e.scan_id, e.target_id, e.finding_id, e.detector,
+              e.detector_version, e.identity, e.egress, e.created_at,
+              t.apex_domain AS host
+         FROM experiments e
+         JOIN targets t ON t.id = e.target_id
+         JOIN findings f ON f.id = e.finding_id
+        WHERE e.finding_id IS NOT NULL
+          AND f.technical_assessment IN ('confirmed','refuted')
+        ORDER BY e.id ASC`
+    ).all();
+    return { reviews, experiments };
+  },
+
   experimentsForTarget(targetId, detector, limit = 50) {
     return q.experimentsByTarget.all(Number(targetId), String(detector), Number(limit) || 50);
   },
