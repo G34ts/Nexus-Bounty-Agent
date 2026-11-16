@@ -5239,6 +5239,11 @@ app.get('/api/findings/:id/experiments', (req, res) => {
   res.json({ ok: true, experiments: store.experimentsForFinding(finding.id, limit) });
 });
 
+app.get('/api/learning/metrics', (req, res) => {
+  const days = queryLimit(req.query.days, 30, 365);
+  res.json({ ok: true, ...store.learningMetrics(days) });
+});
+
 app.get('/api/findings/:id/reconstruct', (req, res) => {
   const doc = store.reconstructFinding(Number(req.params.id));
   if (!doc) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });

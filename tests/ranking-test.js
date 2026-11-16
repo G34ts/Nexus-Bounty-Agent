@@ -47,11 +47,20 @@ check('shadow never drops an entry', delta.changes.length === detectors.length);
 
 /* -------------------------------- P5 gate -------------------------------- */
 const few = Array.from({ length: 10 }, (_, i) => ({
-  class: i % 2 ? 'xss' : 'sqli', context: 'anon', outcome: i % 3 ? 'no-signal' : 'proven',
+  class: i % 2 ? 'xss' : 'sqli', context: 'anon', host: i % 2 ? 'a.example' : 'b.example',
+  created_at: '2026-11-01', outcome: i % 3 ? 'no-signal' : 'proven', finding_id: i + 1,
 }));
 const refused = ranking.calibrate(few);
 check('below the label gate, training is refused', refused.ok === false);
 check('the refusal names what is missing', refused.gate.missing.length > 0, refused.gate.missing.join('; '));
+check('one host with many labels does not satisfy the gate', (() => {
+  const oneHost = Array.from({ length: 60 }, (_, i) => ({
+    class: i % 2 ? 'xss' : 'sqli', context: i % 4 < 2 ? 'anon' : 'user', host: 'only.example',
+    outcome: i % 7 === 0 ? 'proven' : 'no-signal', finding_id: 2000 + i,
+  }));
+  const verdict = ranking.eligible(oneHost);
+  return verdict.ok === false && verdict.missing.some((m) => /host/.test(m));
+})());
 
 const enough = [];
 for (let i = 0; i < 60; i += 1) {
@@ -59,7 +68,14 @@ for (let i = 0; i < 60; i += 1) {
   const context = i % 4 < 2 ? 'anon' : 'user';
   /* sqli pays off in `user`; xss almost never. */
   const proven = cls === 'sqli' ? (context === 'user' && i % 10 < 6) : (i % 20 === 0);
-  enough.push({ class: cls, context, outcome: proven ? 'proven' : 'no-signal' });
+  enough.push({
+    class: cls,
+    context,
+    host: i % 3 === 0 ? 'a.example' : i % 3 === 1 ? 'b.example' : 'c.example',
+    created_at: i % 2 ? '2026-10-15' : '2026-11-15',
+    finding_id: 1000 + i,
+    outcome: proven ? 'proven' : 'no-signal',
+  });
 }
 const model = ranking.calibrate(enough);
 check('at the gate, a model is produced', model.ok === true, `global=${model.globalRate}`);
@@ -72,6 +88,26 @@ const learned = ranking.rank(detectors, rows, model, 'user');
 check('learned ordering puts the paying class first', learned[0].id === 'sqli',
   learned.map((e) => `${e.id}:${e.weight}`).join(' '));
 check('every learned entry can explain itself', learned.every((e) => typeof e.because === 'string'));
+
+/* -------------------------- P5 holdout + rollback ----------------------- */
+const held = ranking.split(enough, { by: 'host', ratio: 0.34 });
+const trainHosts = new Set(held.train.map((l) => l.host));
+const leak = held.test.some((l) => trainHosts.has(l.host));
+check('a host split never leaks a host into both sides', leak === false,
+  `${held.train.length} train / ${held.test.length} test`);
+
+const evaluated = ranking.evaluate(enough, { by: 'host', ratio: 0.2 });
+check('the holdout is scored', evaluated.ok === true,
+  `predicted=${evaluated.predictedRate} observed=${evaluated.observedRate} known=${evaluated.known}`);
+check('missed known cases are counted and bounded',
+  Number.isInteger(evaluated.missedKnown) && evaluated.missedKnown <= evaluated.known);
+check('calibration reports what share of the holdout the model would try first',
+  evaluated.predictedRate > 0 && evaluated.predictedRate <= 1);
+
+/* Rollback is "do not pass the model": the authored order comes back unchanged. */
+const rolledBack = ranking.rank(detectors, rows, null, 'user');
+check('rollback returns the authored plan exactly',
+  rolledBack.map((e) => e.id).join() === ranking.plan(detectors, rows).map((e) => e.id).join());
 
 const noModel = ranking.rank(detectors, rows, null, 'user');
 check('without a model the P4 order is used unchanged',

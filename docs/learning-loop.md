@@ -100,7 +100,13 @@ budget, never coverage.
 
 The probe stage computes the order and records `scan.shadow_ranking` with the
 movement count; the scan still runs in its authored order. `shadow()` reports
-what would have moved and by how much, so a later run can compare outcomes.
+what would have moved and by how much.
+
+**The gate is measured, not asserted** (`tests/ranking-eval-test.js`): the same
+loopback fixture, the same request budget, authored order versus ranked order.
+On that fixture the ranked order reaches the boolean SQLi in **11 requests**
+against the baseline's **20**, with the same finding, no false positive, and
+every family still in the plan.
 
 ## P5 — learned ranking (done, gated)
 
@@ -109,8 +115,19 @@ that produced the finding, inheriting its context (identity/egress) and detector
 version. Weights are the Wilson lower bound of the hit rate per
 (class × context) minus the global rate — inspectable, not a black box.
 
-The gate refuses to train below 40 labels, 2 classes and 2 contexts, and says
-what is missing. Below the gate the P4 order stays authoritative.
+The gate refuses to train below 40 labels, 2 classes, 2 contexts and **2 hosts**
+- one host with sixty labels is one observation repeated. `split()` holds out
+whole hosts (or the newest time slice) so a model is never scored on the data it
+learned from, and `evaluate()` reports predicted vs observed rate plus
+`missedKnown` (proven findings the ranking would have buried). Rollback is "do
+not pass the model": the authored order comes back byte-identical.
+
+## Measurement
+
+`GET /api/learning/metrics?days=30` returns reviewed precision (judged only),
+excluded/duplicate counts, inconclusive rate, attempts by outcome, distinct
+detectors and requests per confirmed finding - the release rule's numbers, read
+from what the pipeline already stored.
 
 ## Open
 

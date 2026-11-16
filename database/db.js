@@ -1039,6 +1039,42 @@ const api = {
     };
   },
 
+  /* Release-rule metrics, read from what the pipeline already wrote. Precision
+     here means "of the findings a human judged, how many were real"; an
+     unreviewed finding is not counted as either. */
+  learningMetrics(days = 30) {
+    const since = new Date(Date.now() - Math.max(1, Number(days) || 30) * 86_400_000).toISOString();
+    const one = (sql, ...args) => {
+      const row = db.prepare(sql).get(...args);
+      return row ? Object.values(row)[0] || 0 : 0;
+    };
+    const outcomes = db.prepare(`SELECT outcome, COUNT(*) AS n FROM experiments WHERE created_at >= ? GROUP BY outcome`).all(since);
+    const byOutcome = Object.fromEntries(outcomes.map((row) => [row.outcome, row.n]));
+    const attempts = outcomes.reduce((sum, row) => sum + Number(row.n || 0), 0);
+    const confirmed = one("SELECT COUNT(*) AS n FROM findings WHERE technical_assessment = 'confirmed'");
+    const refuted = one("SELECT COUNT(*) AS n FROM findings WHERE technical_assessment = 'refuted'");
+    const duplicates = one("SELECT COUNT(*) AS n FROM findings WHERE reporting_disposition = 'duplicate'");
+    const excluded = one("SELECT COUNT(*) AS n FROM findings WHERE reporting_disposition = 'excluded'");
+    const totalFindings = one("SELECT COUNT(*) AS n FROM findings");
+    const inconclusive = one("SELECT COUNT(*) AS n FROM findings WHERE confidence = 'inconclusive'");
+    const provenRows = db.prepare(`SELECT budget_json FROM experiments WHERE outcome = 'proven'`).all();
+    let provenRequests = 0;
+    for (const row of provenRows) {
+      try { provenRequests += Number(JSON.parse(row.budget_json || '{}').requests) || 0; } catch (_) { /* ignore */ }
+    }
+    const detectors = db.prepare(`SELECT COUNT(DISTINCT detector) AS n FROM experiments WHERE created_at >= ?`).get(since).n || 0;
+    return {
+      windowDays: Number(days) || 30,
+      reviewed: { confirmed, refuted, judged: confirmed + refuted, precision: confirmed + refuted ? Number((confirmed / (confirmed + refuted)).toFixed(3)) : null },
+      excluded,
+      duplicates,
+      totalFindings,
+      inconclusiveRate: totalFindings ? Number((inconclusive / totalFindings).toFixed(3)) : null,
+      attempts: { total: attempts, byOutcome, detectors },
+      requestsPerConfirmed: provenRows.length ? Number((provenRequests / provenRows.length).toFixed(1)) : null,
+    };
+  },
+
   experimentsForTarget(targetId, detector, limit = 50) {
     return q.experimentsByTarget.all(Number(targetId), String(detector), Number(limit) || 50);
   },

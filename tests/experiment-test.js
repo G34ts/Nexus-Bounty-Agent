@@ -191,5 +191,17 @@ check('the record is marked as redacted', secret.redacted === 1);
 check('a long body is truncated, not stored whole', JSON.stringify(stored).length < 4000,
   `bytes=${JSON.stringify(stored).length}`);
 
+/* --------------------------- release-rule metrics ----------------------- */
+/* Judge the linked finding so precision has something to divide. */
+store.setReview(finding.id, { technical_assessment: 'confirmed', reporting_disposition: 'eligible', reason: 'fixture' });
+const metrics = store.learningMetrics(30);
+check('precision counts judged findings only', metrics.reviewed.judged === 1 && metrics.reviewed.precision === 1,
+  `judged=${metrics.reviewed.judged} precision=${metrics.reviewed.precision}`);
+check('attempts are grouped by outcome', metrics.attempts.total >= 5 && metrics.attempts.byOutcome.proven >= 1,
+  JSON.stringify(metrics.attempts.byOutcome));
+check('requests per confirmed finding is reported', typeof metrics.requestsPerConfirmed === 'number',
+  String(metrics.requestsPerConfirmed));
+check('coverage counts distinct detectors', metrics.attempts.detectors >= 3, String(metrics.attempts.detectors));
+
 console.log(`\n  ${passed} passed, ${failures.length} failed`);
 process.exit(failures.length ? 1 : 0);
