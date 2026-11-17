@@ -2185,6 +2185,14 @@ function normaliseScanOptions(raw) {
      passive recon run into an active one, and the operator should choose that. */
   options.activeProbe = body.activeProbe === true;
 
+  /* The intake form has offered these three since the probe stage learned
+     them, but this function never copied them into options: the scan route
+     received xssProof / paramMine / jsMine, dropped them, and the probe ran
+     with defaults. A checkbox that does nothing is worse than no checkbox. */
+  options.xssProof = body.xssProof === true;
+  options.paramMine = body.paramMine === true;
+  options.jsMine = body.jsMine !== false;
+
   /* Out-of-band listener controls. A domain is validated as a bare hostname -
      a scheme or a path here would produce a callback URL the target cannot
      parse, and the failure would look like "the target never called back". */
@@ -7046,4 +7054,4 @@ process.on('unhandledRejection', (err) => {
   store.audit('unhandled.rejection', { error: clean(String(err?.message || err)) });
 });
 
-module.exports = { app, server, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof, familiesForTags };
+module.exports = { app, server, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof, familiesForTags, normaliseScanOptions };
