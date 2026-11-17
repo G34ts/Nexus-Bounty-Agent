@@ -39,6 +39,9 @@
     review: { id: null, history: [] },
     /* Reviews page: server-side paging + filters, so the count is the match
        count and not the number of rows the client happened to fetch. */
+    /* Detector id -> { name, severity }. One fetch, used by the queue, the
+       drawer and every toast that names a rule. */
+    attackNames: new Map(),
     reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', scope: 'queue', labelsOnly: false, total: 0, rows: [], loading: false },
     libraryClasses: [],
     /* Program intake: the whole exclusion catalogue (fetched once) plus the
@@ -5319,6 +5322,28 @@ function renderDrawerBody() {
     });
   }
 
+  /* ------------------------------------------------------- attack names */
+  /* The API is the authority: a detector id that is not in the map is shown
+     verbatim rather than guessed, so a new rule is visible immediately instead
+     of being hidden behind a wrong label. */
+  async function loadAttackNames() {
+    if (state.attackNames.size) return state.attackNames;
+    try {
+      const body = await api('/api/attack-names');
+      for (const row of [...(body.families || []), ...(body.scripts || [])]) {
+        state.attackNames.set(row.label, row);
+        state.attackNames.set(String(row.label).replace(/^family:/, 'family-'), row);
+      }
+    } catch (_) { /* the queue still works with raw ids */ }
+    return state.attackNames;
+  }
+
+  function attackName(id) {
+    const key = String(id || '');
+    const row = state.attackNames.get(key) || state.attackNames.get(key.replace(/^script:/, ''));
+    return row ? row.name : key;
+  }
+
   /* ------------------------------------------------------- reviews page */
   /* The console panel is a quick look at the first 100 candidates. This page
      is the working surface: server-side filters and paging, with the evidence
@@ -5329,6 +5354,7 @@ function renderDrawerBody() {
       h('span', { class: `pill sev-${sev.toLowerCase()}`, text: sev }),
       h('div', { class: 'review-main' },
         h('button', { class: 'review-title', type: 'button', onclick: () => openFinding(row.id) }, row.title || '(untitled)'),
+        h('span', { class: 'review-attack', text: attackName(row.template_id) }),
         h('span', { class: 'review-endpoint', text: row.endpoint || '' })),
       h('span', { class: 'review-host', text: row.apex_domain || '—' }),
       h('code', { class: 'review-why', text: row.triage || 'unreviewed' }),
@@ -5366,6 +5392,7 @@ function renderDrawerBody() {
   }
 
   async function loadReviewPage({ quiet = false } = {}) {
+    await loadAttackNames();
     const s = state.reviews;
     if (s.loading) return;
     s.loading = true;

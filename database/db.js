@@ -714,8 +714,12 @@ const api = {
   addFinding({
     targetId,
     scanId = null,
-    severity,
-    title,
+    /* `attackName` and `attackSeverity` are the human-facing pair from
+       lib/attack-names.js; same columns as title/severity, named for callers. */
+    severity = null,
+    title = null,
+    attackName = null,
+    attackSeverity = null,
     endpoint,
     verified = false,
     rawProof = '',
@@ -748,11 +752,13 @@ const api = {
     const wasResolved = seenBefore && prior.lifecycle === 'resolved';
     const state = lifecycle.lifecycleState({ seenBefore, wasResolved, present: true });
 
+    const displayTitle = String(title || attackName || 'finding');
+    const effectiveSeverity = severity || attackSeverity || 'Low';
     const row = q.insertFinding.get(
       Number(targetId),
       sameScan,
-      severity,
-      String(title).slice(0, 500),
+      effectiveSeverity,
+      displayTitle.slice(0, 500),
       String(endpoint).slice(0, 2048),
       verified ? 1 : 0,
       rawProof ? String(rawProof).slice(0, 65536) : null,

@@ -32,6 +32,7 @@ const checklist = require('./lib/checklist');
 const waf = require('./lib/waf');
 const browserSession = require('./lib/browser-session');
 const nucleiIngest = require('./lib/nuclei-ingest');
+const attackNames = require('./lib/attack-names');
 const ranking = require('./lib/ranking');
 const reportExport = require('./lib/report-export');
 const { endpointHost } = require('./lib/endpoints');
@@ -5278,6 +5279,25 @@ app.get('/api/findings/:id/experiments', (req, res) => {
   if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
   const limit = queryLimit(req.query.limit, 50, 500);
   res.json({ ok: true, experiments: store.experimentsForFinding(finding.id, limit) });
+});
+
+/* The attack catalogue: detector id -> human name, severity, OWASP and CWE.
+   One source for the console, the review queue and the exports, so a rule is
+   never displayed under two names. */
+app.get('/api/attack-names', (req, res) => {
+  const families = attackNames.families();
+  const scripts = scriptRegistry.list().map((template) => ({
+    label: template.id,
+    name: template.name,
+    category: template.category,
+    severity: template.severity,
+  }));
+  res.json({
+    ok: true,
+    count: families.length + scripts.length,
+    families,
+    scripts,
+  });
 });
 
 app.get('/api/learning/metrics', (req, res) => {
