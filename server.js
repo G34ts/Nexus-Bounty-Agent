@@ -34,6 +34,7 @@ const browserSession = require('./lib/browser-session');
 const nucleiIngest = require('./lib/nuclei-ingest');
 const attackNames = require('./lib/attack-names');
 const ranking = require('./lib/ranking');
+const coverage = require('./lib/coverage');
 const reportExport = require('./lib/report-export');
 const { endpointHost } = require('./lib/endpoints');
 const lifecycleModule = require('./lib/lifecycle');
@@ -4116,7 +4117,7 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
   }
 
   const scanId = newScanId();
-  store.createScan(scanId, target.id);
+  store.createScan(scanId, target.id, summariseOptions(options));
   store.markScanRunning(scanId);
 
   const scan = {
@@ -5330,6 +5331,64 @@ app.get('/api/scans/:id/experiments', (req, res) => {
   const limit = queryLimit(req.query.limit, 500, 2000);
   res.json({ ok: true, experiments: store.experimentsForScan(scan.id, limit) });
 });
+
+/* Count lines and parameterised lines in a stage artifact without loading a
+   2.16M-URL crawl into memory. Returns null when the file does not exist: a scan
+   that produced no artifact has no record, which is not "zero URLs". */
+function countArtifactLines(file) {
+  return new Promise((resolve) => {
+    if (!fs.existsSync(file)) return resolve(null);
+    let total = 0;
+    let parameterised = 0;
+    let carry = '';
+    const count = (line) => {
+      if (!line.trim()) return;
+      total += 1;
+      if (line.includes('?')) parameterised += 1;
+    };
+    const stream = fs.createReadStream(file, { encoding: 'utf8' });
+    stream.on('data', (chunk) => {
+      /* Chunks split on byte boundaries, not lines: carry the tail into the next
+         chunk or a 2M-URL crawl over-counts every split line. */
+      const text = carry + chunk;
+      const lines = text.split('\n');
+      carry = lines.pop();
+      for (const line of lines) count(line);
+    });
+    stream.on('error', () => resolve(null));
+    stream.on('end', () => {
+      count(carry);
+      resolve({ file: path.basename(file), total, parameterised });
+    });
+  });
+}
+
+/* Coverage ledger: what this run reached, what it attempted, what each detector
+   concluded, and what is still unknown. Every number is a count over experiment,
+   finding and asset rows - there is no invented security score. */
+app.get('/api/scans/:id/coverage', asyncRoute(async (req, res) => {
+  const data = store.coverageForScan(String(req.params.id));
+  if (!data) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+
+  /* Three different artifacts answer three different questions:
+     katana.out = what the crawler discovered, endpoints.txt = what the ranking
+     handed to the detectors, and experiments = what was actually attempted. A
+     crawl with 2 URLs and a ranked list of 1 is a crawl limitation; a crawl
+     with 2M URLs and a ranked list of 1 is a ranking defect. */
+  const [crawlArtifact, endpointArtifact] = await Promise.all([
+    countArtifactLines(path.join(LOG_DIR, `${data.scan.id}.katana.out`)),
+    countArtifactLines(path.join(LOG_DIR, `${data.scan.id}.endpoints.txt`)),
+  ]);
+
+  let registryIds = null;
+  try {
+    registryIds = require('./lib/scripts/registry').list().map((tpl) => tpl.id);
+  } catch (_) {
+    registryIds = null;
+  }
+
+  res.json({ ok: true, ...coverage.build({ ...data, crawlArtifact, endpointArtifact, registryIds }) });
+}));
 
 app.get('/api/experiments', (req, res) => {
   const detector = req.query.detector ? String(req.query.detector) : null;

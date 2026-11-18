@@ -4764,6 +4764,7 @@ function renderDrawerBody() {
   async function renderReportPreview() {
     const host = $('report-preview');
     updateReportLinks();
+    void renderCoverageLedger();
     if (!host) return;
     host.replaceChildren();
     const id = reportScanId();
@@ -4800,6 +4801,81 @@ function renderDrawerBody() {
       }
     } catch (err) {
       host.append(h('div', { class: 'empty' }, h('strong', { text: 'Writeup unavailable' }), h('span', { text: err.message || 'Could not load the scan report' })));
+    }
+  }
+
+  /* Coverage ledger: the funnel from discovered surface to reportable evidence.
+     It reads the same route the CLI and the report use, and it never invents a
+     score - every number is a count of persisted attempt/claim rows. A null
+     value means the artifact is missing, which is not the same as zero. */
+  async function renderCoverageLedger() {
+    const host = $('coverage-steps');
+    if (!host) return;
+    const badge = $('coverage-badge');
+    const headline = $('coverage-headline');
+    const chipsHost = $('coverage-chips');
+    const detectorsHost = $('coverage-detectors');
+    const reset = (text) => {
+      if (badge) { badge.textContent = 'no scan'; badge.className = 'badge neutral'; }
+      if (headline) headline.textContent = text;
+      host.replaceChildren();
+      if (chipsHost) chipsHost.replaceChildren();
+      if (detectorsHost) detectorsHost.replaceChildren();
+    };
+
+    const id = reportScanId();
+    if (!id) return reset('Pick a scan to see what it reached, attempted, and left unknown.');
+
+    let data;
+    try {
+      data = await api(`/api/scans/${encodeURIComponent(id)}/coverage`);
+    } catch (err) {
+      return reset(`Coverage unavailable: ${err.message || 'request failed'}`);
+    }
+
+    if (badge) {
+      badge.textContent = data.scan.status || 'unknown';
+      badge.className = `badge ${data.scan.status === 'completed' ? 'ok' : 'neutral'}`;
+    }
+    if (headline) headline.textContent = data.headline;
+
+    /* A scan change re-renders in place; without this the funnel and chips from
+       the previous scan stay underneath the new ones. */
+    host.replaceChildren();
+    if (chipsHost) chipsHost.replaceChildren();
+    if (detectorsHost) detectorsHost.replaceChildren();
+
+    for (const step of data.funnel || []) {
+      host.append(h('div', { class: 'coverage-step' },
+        h('b', { text: step.value === null || step.value === undefined ? '—' : String(step.value) }),
+        h('span', { text: step.label }),
+        step.note ? h('i', { text: step.note }) : null));
+    }
+
+    const outcomes = (data.outcomes && data.outcomes.byOutcome) || {};
+    if (chipsHost) {
+      for (const key of ['proven', 'no-signal', 'inconclusive', 'filtered', 'throttled', 'untested']) {
+        chipsHost.append(h('span', { class: 'chip' }, h('b', { text: String(outcomes[key] || 0) }), ` ${key}`));
+      }
+      const claims = (data.evidence && data.evidence.claims) || {};
+      chipsHost.append(h('span', { class: 'chip' },
+        h('b', { text: `${claims.withControl || 0}/${claims.total || 0}` }),
+        ' claims with a control'));
+    }
+
+    if (detectorsHost) {
+      /* Clean rows are summarised by the outcome chips; the list is for the rows
+         a reviewer must look at - proven, inconclusive, filtered, untested. */
+      const rows = (data.detectors || []).filter((row) => row.state !== 'tested-no-signal').slice(0, 12);
+      if (!rows.length) {
+        detectorsHost.append(h('li', {}, h('span', { text: 'Every attempted detector reached the app and saw no signal.' })));
+      }
+      for (const row of rows) {
+        detectorsHost.append(h('li', {},
+          h('span', {}, h('b', { text: row.name || row.id }), h('i', { class: 'cd-note', text: ` · ${row.note || row.state}` })),
+          h('span', { class: `cd-state ${row.state}`, text: row.state }),
+          h('span', { class: 'cd-count', text: `${row.attempts}×` })));
+      }
     }
   }
 

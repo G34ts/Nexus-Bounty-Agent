@@ -1896,6 +1896,28 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
   margin-top: 4px;
 }
 .report-actions { display: grid; gap: 8px; margin-top: 14px; }
+
+/* Coverage ledger: a funnel of counts, never a score. A null means "no artifact",
+   which is deliberately distinct from 0. */
+.report-wide { grid-column: 1 / -1; }
+.badge.ok { background: rgba(61, 214, 140, 0.16); color: var(--low); }
+.coverage-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0 4px; }
+.coverage-step { border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 10px; padding: 10px 12px; }
+.coverage-step { min-width: 0; }
+.coverage-step b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.coverage-step span { display: block; font-size: 11px; color: var(--ink-2); margin-top: 3px; }
+.coverage-step i { display: block; font-size: 10px; color: var(--ink-3); font-style: normal; margin-top: 5px; line-height: 1.45; overflow-wrap: anywhere; }
+.coverage-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 6px; }
+.coverage-detectors { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; max-height: 280px; overflow: auto; }
+.coverage-detectors li { display: grid; grid-template-columns: minmax(0, 1fr) 96px 48px; gap: 10px; align-items: baseline; font-size: 12px; padding: 7px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+.coverage-detectors .cd-note { color: var(--ink-3); font-style: normal; }
+.coverage-detectors .cd-state { font-size: 10px; text-align: right; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-3); }
+.coverage-detectors .cd-state.proven { color: var(--low); }
+.coverage-detectors .cd-state.refuted { color: var(--ink-2); }
+.coverage-detectors .cd-state.inconclusive,
+.coverage-detectors .cd-state.filtered,
+.coverage-detectors .cd-state.throttled { color: var(--warn); }
+.coverage-detectors .cd-count { text-align: right; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .report-row { display: grid; grid-template-columns: 74px minmax(0, 1fr) 40px; align-items: center; gap: 12px; padding: 9px 0; }
 .report-row .rr-label { font-size: 12px; color: var(--ink-2); }
 .report-row .rr-count { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }

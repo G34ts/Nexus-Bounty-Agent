@@ -136,7 +136,8 @@ CREATE TABLE IF NOT EXISTS scans (
   stage       TEXT NOT NULL DEFAULT 'init',
   started_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   finished_at DATETIME,
-  killed_by   TEXT
+  killed_by   TEXT,
+  options_json TEXT
 );
 
 /* Assets were broadcast over the WebSocket and then forgotten: the console saw
@@ -189,6 +190,16 @@ try {
   }
 } catch (err) {
   console.warn(`[db] could not add targets.default_ports: ${err.message}`);
+}
+
+/* A scan's options are the record of what the operator selected. Without them a
+   later coverage view can only say "no attempt recorded" for a detector; with
+   them it can say which families/tags were armed, which is a different claim. */
+try {
+  const columns = db.prepare('PRAGMA table_info(scans)').all().map((column) => column.name);
+  if (!columns.includes('options_json')) db.exec('ALTER TABLE scans ADD COLUMN options_json TEXT');
+} catch (err) {
+  console.warn(`[db] could not add scans.options_json: ${err.message}`);
 }
 
 /* Findings gained scan attribution. Without it a report can only filter by
@@ -558,6 +569,24 @@ const q = {
   ),
   reviewsByFinding: db.prepare(`SELECT * FROM finding_reviews WHERE finding_id = ? ORDER BY id DESC LIMIT ?`),
   experimentById: db.prepare(`SELECT * FROM experiments WHERE id = ?`),
+  /* The coverage ledger reads one scan's attempts and claims in two queries and
+     does the grouping in lib/coverage.js. Keeping the SQL here means a change to
+     the shape is visible in the same file as the schema it reads. */
+  experimentRowsByScan: db.prepare(
+    `SELECT detector, stage, finding_id, outcome, response_class, reason, endpoint,
+            identity, egress, baseline_ref, test_ref, control_ref, content_type, redacted
+       FROM experiments WHERE scan_id = ?`
+  ),
+  findingRowsByScan: db.prepare(
+    `SELECT id, severity, title, template_id, triage, confidence,
+            technical_assessment, reporting_disposition
+       FROM findings WHERE scan_id = ?`
+  ),
+  assetCountsByScan: db.prepare(
+    `SELECT kind, COUNT(*) AS n FROM assets
+      WHERE target_id = ? AND (last_scan = ? OR first_scan = ?)
+      GROUP BY kind`
+  ),
   /* Suppressed candidates, not reportable findings: closed by triage or kept as
      inconclusive by a proof gate, and not yet given a human verdict. */
   reviewQueue: db.prepare(
@@ -569,7 +598,7 @@ const q = {
   ),
   findingCounts: db.prepare(`SELECT severity, COUNT(*) AS n FROM findings GROUP BY severity`),
 
-  insertScan: db.prepare(`INSERT INTO scans (id, target_id, status) VALUES (?, ?, 'queued')`),
+  insertScan: db.prepare(`INSERT INTO scans (id, target_id, status, options_json) VALUES (?, ?, 'queued', ?)`),
   markScanRunning: db.prepare(`UPDATE scans SET status = 'running' WHERE id = ?`),
   updateScanStage: db.prepare(`UPDATE scans SET stage = ? WHERE id = ?`),
   finishScan: db.prepare(
@@ -1010,6 +1039,23 @@ const api = {
     return q.experimentsByScan.all(String(scanId), Number(limit) || 500);
   },
 
+  /* Raw material for the coverage ledger: one scan's attempts, the claims it
+     produced, and the assets it discovered. Grouping and labels live in
+     lib/coverage.js so the API, the console and any export read one shape. */
+  coverageForScan(scanId) {
+    const scan = q.getScan.get(String(scanId));
+    if (!scan) return null;
+    let options = null;
+    try { options = scan.options_json ? JSON.parse(scan.options_json) : null; } catch (_) { options = null; }
+    return {
+      scan: { ...scan, options },
+      target: api.getTarget(scan.target_id),
+      experiments: q.experimentRowsByScan.all(String(scanId)),
+      findings: q.findingRowsByScan.all(String(scanId)),
+      assets: q.assetCountsByScan.all(scan.target_id, String(scanId), String(scanId)),
+    };
+  },
+
   /* Rebuild what a reviewer needs from stored rows only: the claim, the attempt
      that produced it, the control it was compared against, and what is missing.
      `missing` is part of the answer - a record that cannot be reconstructed
@@ -1164,10 +1210,14 @@ const api = {
     return out;
   },
 
-  createScan(id, targetId) {
-    q.insertScan.run(id, Number(targetId));
-    return api.getScan(id);
-  },
+  createScan(id, targetId, options = null) {
+      let optionsJson = null;
+      if (options && typeof options === 'object') {
+        try { optionsJson = JSON.stringify(options).slice(0, 8000); } catch (_) { optionsJson = null; }
+      }
+      q.insertScan.run(id, Number(targetId), optionsJson);
+      return api.getScan(id);
+    },
 
   /* A scan used to sit at 'queued' in SQLite for its whole life: the in-memory
      object said running, the API said queued, and the UI's scan list was wrong. */
