@@ -1,0 +1,124 @@
+id,group,objective,method,pass_criterion
+ENV-01,A — Boot and environment (ENV),Boots with a throwaway DB and reports itself,`GET /api/health`,"200, `ok:true`, `version` present, `database.driver` is `better-sqlite3` or `node:sqlite`"
+ENV-02,A — Boot and environment (ENV),Missing external binaries are explicit,health `tools`,each tool has an installed/version or a reason; no empty object that reads as “available”
+ENV-03,A — Boot and environment (ENV),Binds loopback by default,`ss -ltn` / `netstat`,"listener is `127.0.0.1:PORT`, not `0.0.0.0`"
+ENV-04,A — Boot and environment (ENV),Restart reaps in-flight scans,"seed a `running` scan, restart, `GET /api/scans/:id`","status `failed`, `killed_by='restart'`, `finished_at` set"
+ENV-05,A — Boot and environment (ENV),Log dir override is honoured,"scan, then `find $NEXUS_LOG_DIR`",artifacts land there; repo `logs/` unchanged
+ENV-06,A — Boot and environment (ENV),Missing CVE catalog is a typed error,`GET /api/cve/library/rows` on a DB without the catalog,"409 `CATALOG_MISSING`, server still healthy"
+ENV-07,A — Boot and environment (ENV),Invalid `PORT`/env does not start half-configured,boot with `PORT=abc`,process exits non-zero with a clear message
+ENV-08,A — Boot and environment (ENV),Health survives an empty DB,"fresh DB, `GET /api/health`","200, counts are zero, no exception"
+SCOPE-01,B — Scope and authorization gates (SCOPE),Rejects malformed targets,"`POST /api/scan/start` with `http://x`, `*.x.com`, `x.com;id`, `x.com/..`, empty",4xx `INVALID_TARGET`; audit `scan.rejected`/`target.rejected`
+SCOPE-02,B — Scope and authorization gates (SCOPE),Rejects an out-of-scope apex,start `example.org` when scope is another apex,4xx `OUT_OF_SCOPE`; no scan row
+SCOPE-03,B — Scope and authorization gates (SCOPE),Blocks private/loopback targets,start `127.0.0.1` without allowlist,4xx `BLOCKED_ADDRESS` or `PRIVATE_IP_NOT_ALLOWED`
+SCOPE-04,B — Scope and authorization gates (SCOPE),Allows an allowlisted lab range,"add `127.0.0.1/32`, start `127.0.0.1:3902`",scan accepted; restore config after
+SCOPE-05,B — Scope and authorization gates (SCOPE),Blocks a public name resolving to loopback,start `127.0.0.1.sslip.io`,4xx `BLOCKED_ADDRESS` with the resolved address
+SCOPE-06,B — Scope and authorization gates (SCOPE),Rejects seeds outside the apex,"start with `seedUrls:[""https://evil.example/""]`",4xx `SEED_OUT_OF_SCOPE`
+SCOPE-07,B — Scope and authorization gates (SCOPE),Exact-host mode drops subdomains,"`scopeMode:""exact""` with a host whose crawl links to a sibling",sibling never appears in assets/endpoints/findings
+SCOPE-08,B — Scope and authorization gates (SCOPE),Imported program scope is enforced,"`POST /api/scope/import` with a CSV, then start an unlisted host",4xx `NOT_IN_IMPORTED_SCOPE`
+SCOPE-09,B — Scope and authorization gates (SCOPE),Out-of-scope list wins over wildcard scope,"add a host to `outOfScope`, start it",4xx `OUT_OF_SCOPE`
+SCOPE-10,B — Scope and authorization gates (SCOPE),Scope re-check at scan start,"submit, edit scope to exclude, start","rejected at start, not only at submission"
+SCOPE-11,B — Scope and authorization gates (SCOPE),CLI uses the same gate,`npm run script -- family-xss --target https://out-of-scope.example`,refused with the same code as the API
+SCOPE-12,B — Scope and authorization gates (SCOPE),Imported policy cannot be bypassed by a seed,"import a CSV, seed a non-asset host",`NOT_IN_IMPORTED_SCOPE`
+INPUT-02,C — Input validation and injection resistance (INPUT),"Numeric query parameters are parsed, not coerced","`?limit=abc`, `?limit=-5`, `?limit=1e9`","200 with clamped default, never 500"
+INPUT-03,C — Input validation and injection resistance (INPUT),Non-integer ids are 400,"`/api/findings/abc`, `/api/experiments?targetId=abc`, `/api/targets/abc/coverage`","400 typed error, not SQLite `datatype mismatch`"
+INPUT-04,C — Input validation and injection resistance (INPUT),Scan options are bounded,"`rateLimit:0/9999`, `timeoutMinutes:0`, `maxEndpoints:1`",400 `INVALID_OPTIONS` naming the field
+INPUT-05,C — Input validation and injection resistance (INPUT),Roles are validated,"duplicate names, framing headers, unknown role on a template",`INVALID_ROLES`; framing headers rejected
+INPUT-06,C — Input validation and injection resistance (INPUT),Path traversal in program slug,`GET /api/scans/:id/writeup.md?program=../../etc/passwd`,"4xx/404, no file read"
+INPUT-07,C — Input validation and injection resistance (INPUT),Oversized/malformed JSON,`POST /api/plan/preview` with invalid JSON / >limit body,"400/413 typed error, server stays up"
+INPUT-08,C — Input validation and injection resistance (INPUT),SQL metacharacters in filters,"`?q=' OR 1=1 --`, `?severity='`","200 empty/ignored filter, no 500"
+INPUT-09,C — Input validation and injection resistance (INPUT),Unknown enum values are ignored or rejected explicitly,"`?reason=banana`, `?scope=banana`","documented behaviour: ignored (list) or 400, never 500"
+INPUT-10,C — Input validation and injection resistance (INPUT),Errors do not echo secrets,send `Authorization: Bearer SENTINEL` to an invalid endpoint,response/log does not contain the sentinel
+PIPE-01,D — Scan pipeline and orchestration (PIPE),Stage order is correct,"start a lab scan, read `scan_events`/UI","`subfinder → dnsx → httpx → katana → script → library → nuclei` (skips allowed, reorder not)"
+PIPE-02,D — Scan pipeline and orchestration (PIPE),Seed-only scan works,"`skipStages:[""subfinder""]` + a seed",reaches httpx/katana; no hung subfinder
+PIPE-03,D — Scan pipeline and orchestration (PIPE),Missing binary degrades cleanly,run with a stage binary removed/renamed,stage `skipped` with a diagnosis; scan status `completed`/`failed` but not hung
+PIPE-04,D — Scan pipeline and orchestration (PIPE),"Deadline is shared, not per stage",`timeoutMinutes:2`,total run ≤ deadline + grace; later stages see reduced time
+PIPE-05,D — Scan pipeline and orchestration (PIPE),Kill switch stops the process tree,"start a scan, `POST /api/scan/kill`, check PID",process gone; row `killed` with `killed_by`
+PIPE-06,D — Scan pipeline and orchestration (PIPE),Concurrency cap,start 3 scans (cap 2),third returns `TOO_MANY_SCANS`
+PIPE-07,D — Scan pipeline and orchestration (PIPE),Unreachable target ends with a diagnosis,target on a closed port,"scan ends; diagnosis names connect/timeout, not “0 findings”"
+PIPE-08,D — Scan pipeline and orchestration (PIPE),WAF/challenge is not a clean result,lab fixture returns a challenge page,"blocked URLs in `.blocked.txt`, excluded from crawl/templates, scan `completed` with a challenge frame"
+PIPE-09,D — Scan pipeline and orchestration (PIPE),Nuclei zero-match diagnosis is evidence-based,run nuclei with no matches,diagnosis states templates × endpoints and request/rejection counts; no vendor named unless detected
+PIPE-10,D — Scan pipeline and orchestration (PIPE),Cut-off nuclei keeps findings,kill/budget-stop during nuclei,"parsed findings retained, stage marked partial"
+PIPE-11,D — Scan pipeline and orchestration (PIPE),Endpoint ranking is quota-based,30-host synthetic fixture,roots do not consume the whole list; parameterised paths get priority
+PIPE-12,D — Scan pipeline and orchestration (PIPE),Duplicate findings collapse,two endpoints matching one template,one finding per `template_id`+endpoint; duplicate count logged
+EVID-01,E — Evidence contract and metering (EVID),Every producer writes attempts,scan lab; `GET /api/scans/:id/experiments`,"rows exist for family, library and nuclei stages"
+EVID-02,E — Evidence contract and metering (EVID),Outcome enum is enforced,`store.addExperiment({outcome:'clean'})` unit,"`INVALID_OUTCOME`, no row"
+EVID-03,E — Evidence contract and metering (EVID),Proven rows carry a test ref,query `outcome='proven'`,`test_ref` points at a finding
+EVID-04,E — Evidence contract and metering (EVID),Controls are recorded when the detector ran one,scan with `xss-reflect`/`sqli-boolean`/`race-condition`,`control_ref` non-null
+EVID-05,E — Evidence contract and metering (EVID),Reconstruct reports what is missing,`GET /api/findings/:id/reconstruct`,`reconstructable` + `missing[]`; a nuclei finding lists only control/content-type
+EVID-06,E — Evidence contract and metering (EVID),Zero-request run is `untested`,select `tls-certificate-audit` on an http target,"outcome `untested`, not `no-signal`/clean"
+EVID-07,E — Evidence contract and metering (EVID),Skipped templates leave a row,intrusive/role/param skip,`outcome:'untested'` with the reason
+EVID-08,E — Evidence contract and metering (EVID),Library rows record response metadata,scan lab,`content_type` and `response_class` present on completed templates
+EVID-09,E — Evidence contract and metering (EVID),Redaction applies on write,seed a finding/experiment with `Authorization: Bearer SENTINEL`,"stored evidence contains `[REDACTED]`, never the sentinel"
+EVID-10,E — Evidence contract and metering (EVID),Attempts are scoped,`GET /api/experiments?detector=…&targetId=…`,only that target/detector; no cross-target leakage
+EVID-11,E — Evidence contract and metering (EVID),Metering cannot lie,family adapters that proxy their transport,`requests > 0` on the row; `charge()` reflected
+EVID-12,E — Evidence contract and metering (EVID),Evidence survives restart,restart after a scan,experiments/reviews still reconstructable
+COV-01,F — Coverage ledger and applicability (COV),Funnel keys and order,`GET /api/scans/:id/coverage`,"`assets, crawled, ranked, parameterised, attempted, candidates, confirmed, reportable` in order"
+COV-02,F — Coverage ledger and applicability (COV),"A missing artifact is null, not zero",scan without `katana.out`/`endpoints.txt`,`value:null` + “no artifact” note
+COV-03,F — Coverage ledger and applicability (COV),Crawl counts are streamed correctly,2M-line synthetic `katana.out`,"line count exact, memory bounded, <2 s"
+COV-04,F — Coverage ledger and applicability (COV),State precedence is stable,"fixture with proven+clean, filtered-only, untested-only",proven > refuted > throttled > filtered > untested > inconclusive > no-signal
+COV-05,F — Coverage ledger and applicability (COV),Block/throttle never read as negative,lab WAF/429 fixture,states `filtered`/`throttled`; headline says unknown
+COV-06,F — Coverage ledger and applicability (COV),Target scope uses the latest attempt,"two scans, newer clean xss","target ledger shows `tested-no-signal`, not `proven`"
+COV-07,F — Coverage ledger and applicability (COV),Applicability states are honest,coverage response,`covered/partial/omitted/unmapped`; unmapped has no fabricated detector
+COV-08,F — Coverage ledger and applicability (COV),Every attempted detector has a mechanism,real/lab scan,`mechanism !== 'unknown'` for all tried detectors
+COV-09,F — Coverage ledger and applicability (COV),Claims vs rows are distinct,scan with clean misses + claims,`claims.total < attempts.total`; claims carry control counts
+COV-10,F — Coverage ledger and applicability (COV),Learning block reflects the gate,fresh DB,`labelEligible` counts reviews-with-experiment; `labels` matches judged
+COV-11,F — Coverage ledger and applicability (COV),Unknown inputs are typed errors,"unknown scan, invalid target id","404 `SCAN_NOT_FOUND`, 400 `INVALID_TARGET_ID`"
+COV-12,F — Coverage ledger and applicability (COV),Ledger matches the DB,compare JSON counts with `SELECT` counts,every number reconciles; no invented score
+PLAN-01,G — Planner (PLAN),Recommendation-only contract,`POST /api/plan/preview`,"`mode:'recommendation-only'`, note says authored order still runs"
+PLAN-02,G — Planner (PLAN),Never-attempted ranks first,empty history fixture,"first rows `never-attempted`, score 85"
+PLAN-03,G — Planner (PLAN),Proven ranks low; blocked outranks clean,seed proven + filtered + recent clean,"proven 15, blocked 70, clean-recent 30"
+PLAN-04,G — Planner (PLAN),Preview sends/writes nothing,experiment count before/after,unchanged; no request to the target (lab log)
+PLAN-05,G — Planner (PLAN),Cost and budget,response,"`estimatedRequests` per row, cumulative, `fits` boolean"
+PLAN-06,G — Planner (PLAN),Input validation,"`targetId:'banana'`, unknown id",400 / 404 typed errors
+REPORT-01,H — Reports and exports (REPORT),Report counts match DB,`GET /api/scans/:id/report` vs SQL,severity counts identical
+REPORT-02,H — Reports and exports (REPORT),Coverage is in the report,payload,`coverage.funnel` present
+REPORT-03,H — Reports and exports (REPORT),Writeup has required sections + coverage,`GET …/writeup.md`,"required sections, remediation, `## Coverage`, omissions"
+REPORT-04,H — Reports and exports (REPORT),Zero-finding report is not a clean bill,scan with 0 findings,text says negative for tested surface + coverage block
+REPORT-05,H — Reports and exports (REPORT),PDF renders,`GET …/export.pdf`,non-zero `%PDF` bytes; audit `report.export`
+REPORT-06,H — Reports and exports (REPORT),Program gate applies,writeup with a program profile excluding a class,"excluded class flagged, not silently dropped"
+LEARN-01,"I — Reviews, learning gate and ranking (LEARN)",Review validation,PATCH invalid assessment/disposition; refute without reason,400 `INVALID_ASSESSMENT` / `REASON_REQUIRED`
+LEARN-02,"I — Reviews, learning gate and ranking (LEARN)",History is append-only,two reviews,"`GET /api/findings/:id/reviews` returns both, newest first"
+LEARN-03,"I — Reviews, learning gate and ranking (LEARN)",Technical vs reporting axes stay separate,review “confirmed + excluded”,stored as two fields; not counted as false positive
+LEARN-04,"I — Reviews, learning gate and ranking (LEARN)",Gate refuses without diversity,fresh DB `GET /api/learning/metrics`,`gate.ok:false` + `missing[]` (labels/classes/contexts/hosts)
+LEARN-05,"I — Reviews, learning gate and ranking (LEARN)",Gate opens with enough labels,40-label fixture (`learning-gate-test`),`gate.ok:true`
+LEARN-06,"I — Reviews, learning gate and ranking (LEARN)",Ranking never suppresses,inspect plan/order,every family present; stale clean re-probed; rollback identity holds
+LEARN-07,"I — Reviews, learning gate and ranking (LEARN)",Shadow by default,scan without `adaptiveRanking`,audit `scan.shadow_ranking`; authored order preserved
+LEARN-08,"I — Reviews, learning gate and ranking (LEARN)",Review queue paging is server-side,"seed 12 candidates, page 5",`total` is match count; no overlap/skip
+EGRESS-01,J — Egress and proxy (EGRESS),Exit is verified before scan,bad proxy,"scan refuses, no direct request to target"
+EGRESS-02,J — Egress and proxy (EGRESS),SOCKS5 fixture proves the path,`tests/proxy-egress-test.js`,"lab receives requests, decoy receives zero"
+EGRESS-03,J — Egress and proxy (EGRESS),Browser login honours the proxy,`NEXUS_BROWSER_E2E=1 node tests/browser-proxy-test.js`,browser traffic via proxy
+EGRESS-04,J — Egress and proxy (EGRESS),Echo 429 is not a dead proxy,echo returns 429,"scan proceeds with `exit IP unknown`, not aborted"
+EGRESS-05,J — Egress and proxy (EGRESS),Tool proxy dialects,HTTP proxy configured,"dnsx is not handed `http://`, one explicit warning"
+EGRESS-06,J — Egress and proxy (EGRESS),No silent fallback,dead SOCKS port,transport error reported; no target packet from host IP
+UI-01,K — Console UI (UI),All views load,click all 13 `data-view` links,no page errors; each view renders
+UI-02,K — Console UI (UI),No horizontal overflow,1440/1240/1024/900/390 px,`scrollWidth - clientWidth === 0`
+UI-03,K — Console UI (UI),Scan flow is live,start lab scan,"terminal frames, stage chips, KPIs update; progress bar below terminal"
+UI-04,K — Console UI (UI),Coverage card,report view,one 8-step funnel; scan change replaces; target toggle says “Target-wide”
+UI-05,K — Console UI (UI),Planner card,report view,rows with rationale/state/cost; hint shows never-attempted count
+UI-06,K — Console UI (UI),Review queue,reviews view,paging/filters/search work; a saved verdict leaves the queue
+UI-07,K — Console UI (UI),Finding drawer,open a finding,"overview, evidence, reconstruct link, review controls, history"
+UI-08,K — Console UI (UI),Report exports,report view,md/html/pdf links point at the selected scan (+program)
+UI-09,K — Console UI (UI),Empty states,fresh DB,every view explains the empty state; no `null` text nodes
+UI-10,K — Console UI (UI),CSP compatibility,devtools console,no CSP violations; no inline script blocked
+SELF-01,L — Tool security posture (SELF),Host header check,request with foreign `Host`,421 `MISDIRECTED_REQUEST` (or documented refusal)
+SELF-02,L — Tool security posture (SELF),Security headers,`curl -I`,"CSP `default-src 'self'`, `frame-ancestors 'none'`, nosniff, no-referrer"
+SELF-03,L — Tool security posture (SELF),Audit coverage,"rejected target, scan start/finish/kill, finding, review, export",each leaves an `audit_log` row
+SELF-04,L — Tool security posture (SELF),Credentials are not persisted,scan with role/header sentinel; grep DB + logs,zero sentinel hits outside memory
+SELF-05,L — Tool security posture (SELF),Redaction on every sink,"sentinel in proof; read terminal frames, DB, artifacts",`[REDACTED]` everywhere
+SELF-07,L — Tool security posture (SELF),CORS posture,cross-origin `Origin`,not reflected; no `Access-Control-Allow-Origin: *` with credentials
+SELF-08,L — Tool security posture (SELF),Static files cannot escape the root,"request `/../server.js`, encoded traversal","404, never source"
+DATA-01,M — Data lifecycle and migrations (DATA),Migration on an old DB,"copy a pre-column DB, boot","columns added, existing rows intact"
+DATA-02,M — Data lifecycle and migrations (DATA),Driver fallback,"move `node_modules/better-sqlite3` aside, boot","`node:sqlite` path works, health reports it"
+DATA-03,M — Data lifecycle and migrations (DATA),Target delete cascades,"delete target, query children",findings/experiments/assets/scans removed
+DATA-04,M — Data lifecycle and migrations (DATA),Lifecycle states,"two scans, resolve/regress a finding",`new/recurring/regressed/resolved` correct
+DATA-05,M — Data lifecycle and migrations (DATA),Scan diff,compare two scans,added/removed/changed findings accurate
+DATA-06,M — Data lifecycle and migrations (DATA),Concurrent writes do not corrupt,two scans finishing together,"no `SQLITE_BUSY`, both rows complete"
+PERF-01,N — Performance and limits (PERF),Big artifact counting,2M-line `katana.out`,"ledger route <2 s, memory steady"
+PERF-02,N — Performance and limits (PERF),Endpoint cap is enforced,`maxEndpoints:40` with 10k URLs,≤40 tested; ranking logged
+PERF-03,N — Performance and limits (PERF),Nuclei budget arithmetic,"2,000 templates × 40 endpoints",estimate printed; trim or refuse rather than overrun
+PERF-04,N — Performance and limits (PERF),API paging,1k findings,page time bounded; total is COUNT
+PERF-05,N — Performance and limits (PERF),Long scan log,20k+ events,UI stays responsive; live-log cap stated with artifact path
+CLI-01,O — CLI and script surfaces (CLI),Single template against the lab,"`npm run script -- family-xss --target ""http://127.0.0.1:3902/xss?q=1""`",finding with evidence; `script_runs` row
+CLI-02,O — CLI and script surfaces (CLI),Advanced runner list/confirm,`npm run advanced -- --list`; intrusive without `--confirm`,list works; intrusive refused
+CLI-03,O — CLI and script surfaces (CLI),CLI guard matches API,out-of-scope target via CLI,same rejection code
+CLI-04,O — CLI and script surfaces (CLI),Script registry validates at load,duplicate id/unknown severity fixture,load fails with a clear error
