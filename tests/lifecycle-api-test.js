@@ -245,6 +245,118 @@ async function waitForScan(scanId) {
     check('report log tail carries text, not [object Object]', Array.isArray(report.body?.logTail) && report.body.logTail.length > 0 && report.body.logTail.every((l) => !l.includes('[object Object]')), report.body?.logTail?.[0]);
     check('report keeps its original shape', Array.isArray(report.body?.findings) && typeof report.body?.total === 'number');
 
+    /* ---- three-scan diff: added / resolved / regressed, no backwards leak ---
+     * The two-scan diff above cannot distinguish "resolved" from "regressed":
+       a fingerprint has to disappear in one scan and come back in a later one.
+       This block builds three scans with controlled timestamps and synthetic
+       fingerprints, so each of the three buckets is asserted on its own terms
+       rather than being inferred from a mock that always reports the same two
+       templates. */
+    {
+      const db = dbHandle();
+      const stamp = (n) => new Date(Date.UTC(2026, 0, 10 + n, 12, 0, 0)).toISOString();
+      const synthFp = (tag) => require('node:crypto').createHash('sha256').update(`diff-fixture:${tag}`).digest('hex').slice(0, 16);
+
+      const FP_A = synthFp('A');   /* in s1, absent s2, back in s3 -> regressed at s3 */
+      const FP_B = synthFp('B');   /* absent s1, added s2, absent s3 -> resolved at s3 */
+      const FP_C = synthFp('C');   /* present in all three           -> persistent */
+
+      /* A dedicated target. Deleting the shared fixture's rows to isolate the
+         buckets broke the shape checks that run afterwards - which is exactly
+         the kind of cross-test contamination this suite exists to catch. */
+      const diffTarget = db.prepare(
+        'INSERT INTO targets (apex_domain, wildcard_scope) VALUES (?, 0) RETURNING id'
+      ).get(`diff.${String(fixtureTarget).replace(/^\.+/, '')}`).id;
+
+      const insertScan = (id, when) => db.prepare(
+        `INSERT INTO scans (id, target_id, status, stage, started_at, finished_at, options_json)
+         VALUES (?, ?, 'completed', 'done', ?, ?, '{}')`
+      ).run(id, diffTarget, when, when);
+
+      const insertFinding = (scanId, fp, title, when) => db.prepare(
+        `INSERT INTO findings (target_id, scan_id, severity, title, endpoint, fingerprint, lifecycle, seen_count, raw_proof, created_at)
+         VALUES (?, ?, 'Med', ?, ?, ?, 'new', 1, 'fixture', ?)`
+      ).run(diffTarget, scanId, title, `https://diff.nexus.test/diff/${fp}`, fp, when);
+
+      insertScan('scan_diff_1', stamp(1));
+      insertScan('scan_diff_2', stamp(2));
+      insertScan('scan_diff_3', stamp(3));
+
+      insertFinding('scan_diff_1', FP_A, 'diff fixture A', stamp(1));
+      insertFinding('scan_diff_1', FP_C, 'diff fixture C', stamp(1));
+
+      insertFinding('scan_diff_2', FP_B, 'diff fixture B', stamp(2));
+      insertFinding('scan_diff_2', FP_C, 'diff fixture C', stamp(2));
+      db.prepare("UPDATE findings SET lifecycle = 'recurring', seen_count = 2 WHERE fingerprint = ? AND scan_id = 'scan_diff_2'").run(FP_C);
+
+      insertFinding('scan_diff_3', FP_A, 'diff fixture A', stamp(3));
+      insertFinding('scan_diff_3', FP_C, 'diff fixture C', stamp(3));
+      db.prepare("UPDATE findings SET lifecycle = 'recurring', seen_count = 3 WHERE fingerprint = ? AND scan_id = 'scan_diff_3'").run(FP_C);
+
+      /* A was resolved at the end of scan 2 (absent), then returned in scan 3.
+         The resolution must be BEFORE scan 3 starts or the diff would
+         (correctly) refuse to call it a regression. */
+      db.prepare("UPDATE findings SET lifecycle = 'resolved', resolved_at = ? WHERE fingerprint = ? AND scan_id = 'scan_diff_1'")
+        .run(stamp(2), FP_A);
+
+      /* B was resolved when scan 3 did not report it. */
+      db.prepare("UPDATE findings SET lifecycle = 'resolved', resolved_at = ? WHERE fingerprint = ? AND scan_id = 'scan_diff_2'")
+        .run(stamp(3), FP_B);
+
+      const d3 = await req('/api/scans/scan_diff_3/diff');
+      check('three-scan diff answers', d3.status === 200, `HTTP ${d3.status}`);
+      check('three-scan diff uses the immediately previous scan as baseline',
+        d3.body?.baselineScanId === 'scan_diff_2', `${d3.body?.baselineScanId}`);
+
+      const addedFps = (d3.body?.added || []).map((r) => r.fingerprint);
+      const resolvedFps = (d3.body?.resolved || []).map((r) => r.fingerprint);
+      const regressedFps = (d3.body?.regressed || []).map((r) => r.fingerprint);
+      const persistentFps = (d3.body?.persistent || []).map((r) => r.fingerprint);
+
+      check('A returning after a resolution is a regression, not a new finding',
+        regressedFps.includes(FP_A) && !addedFps.includes(FP_A),
+        `regressed=${regressedFps.join(',')} added=${addedFps.join(',')}`);
+      check('B absent from the next scan is resolved',
+        resolvedFps.includes(FP_B), `resolved=${resolvedFps.join(',')}`);
+      check('C present in every scan is persistent',
+        persistentFps.includes(FP_C), `persistent=${persistentFps.join(',')}`);
+
+      /* The backwards-leak rule: comparing scan 2 to scan 1 must NOT see the
+         resolution that happened when scan 3 ran. Scan 2 started at stamp(2);
+         B was resolved at stamp(3), which is in the future relative to it. */
+      const d2 = await req('/api/scans/scan_diff_2/diff');
+      check('two-scan diff still answers for the middle scan', d2.status === 200, `HTTP ${d2.status}`);
+      const d2Regressed = (d2.body?.regressed || []).map((r) => r.fingerprint);
+      check('a resolution from a later scan does not leak backwards',
+        !d2Regressed.includes(FP_B),
+        `regressed at s2=${d2Regressed.join(',')}`);
+      check('B really is new at scan 2 (its resolution is in the future)',
+        (d2.body?.added || []).map((r) => r.fingerprint).includes(FP_B),
+        `added at s2=${(d2.body?.added || []).map((r) => r.fingerprint).join(',')}`);
+
+      /* Explicit baseline across two scans of different ages. B never existed in
+         scan 1, so it is NOT "resolved" over s3-vs-s1 (nothing was resolved -
+         it was simply never there); it must instead be absent from both
+         previous and current. That distinction is the point of the assertion. */
+      const d3vs1 = await req('/api/scans/scan_diff_3/diff?against=scan_diff_1');
+      check('explicit baseline against the oldest scan answers',
+        d3vs1.status === 200 && d3vs1.body?.baselineScanId === 'scan_diff_1');
+      check('a finding that never existed in the baseline is not reported as resolved',
+        !(d3vs1.body?.resolved || []).map((r) => r.fingerprint).includes(FP_B),
+        `resolved=${(d3vs1.body?.resolved || []).map((r) => r.fingerprint).join(',')}`);
+      check('A is persistent across the wider window (present in s1 and s3)',
+        (d3vs1.body?.persistent || []).map((r) => r.fingerprint).includes(FP_A),
+        `persistent=${(d3vs1.body?.persistent || []).map((r) => r.fingerprint).join(',')}`);
+
+      /* The wide window's own resolution: C is in s1 and s3 too, B is in
+         neither, so nothing is resolved over s3-vs-s1 except a fingerprint that
+         existed in s1 and vanished by s3. There is none - assert that honestly
+         rather than manufacturing one. */
+      check('a wider window reports no resolution when every s1 finding returned',
+        (d3vs1.body?.resolved || []).length === 0,
+        `resolved=${(d3vs1.body?.resolved || []).map((r) => r.fingerprint).join(',')}`);
+    }
+
     /* ---- old routes unchanged ---- */
     const oldFindings = await req(`/api/findings?targetId=${targetId}`);
     check('GET /api/findings unchanged', oldFindings.status === 200 && Array.isArray(oldFindings.body?.findings) && typeof oldFindings.body?.counts === 'object');

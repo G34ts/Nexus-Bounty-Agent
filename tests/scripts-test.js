@@ -288,8 +288,95 @@ function startLab() {
       runTimeoutMs: 20_000,
     });
     assert('secret-in-js stays quiet on a bundle with only a public key',
-      secretSafe.ok && secretSafe.findings.filter((f) => f.confidence === 'confirmed').length === 0,
-      `${secretSafe.findings.length} finding(s), ${secretSafe.logs.slice(-1)[0] || ''}`);
+          secretSafe.ok && secretSafe.findings.filter((f) => f.confidence === 'confirmed').length === 0,
+          `${secretSafe.findings.length} finding(s), ${secretSafe.logs.slice(-1)[0] || ''}`);
+
+        /* ------------------------------------------------------------- BFLA --
+         * Three legs are required; each of the two failure modes is asserted
+         * separately so a regression tells you WHICH leg broke. */
+        const bflaRoles = {
+          admin: { authorization: 'Bearer carol-admin' },
+          attacker: { authorization: 'Bearer alice-lab' },
+        };
+
+        const bflaMethod = await engine.runScript('bfla-method-version', {
+          target: `${BASE}/admin/users`,
+          params: { path: '/admin/users', adminRole: 'admin', lowRole: 'attacker' },
+          roles: bflaRoles,
+          maxRequests: 40,
+          runTimeoutMs: 20_000,
+        });
+        assert('bfla-method-version proves a method bypass through all three legs',
+          bflaMethod.ok && bflaMethod.findings.length === 1
+            && bflaMethod.findings[0].evidence?.bypass?.kind === 'method',
+          `${bflaMethod.findings.length} finding(s), ${bflaMethod.logs.slice(-1)[0] || ''}`);
+
+        const bflaVersion = await engine.runScript('bfla-method-version', {
+          target: `${BASE}/api/v2/admin/users`,
+          params: {
+            path: '/api/v2/admin/users',
+            adminRole: 'admin',
+            lowRole: 'attacker',
+            methods: 'PUT',
+            versionFrom: 'v2',
+            versionTo: 'v1',
+          },
+          roles: bflaRoles,
+          maxRequests: 40,
+          runTimeoutMs: 20_000,
+        });
+        assert('bfla-method-version proves a version downgrade through all three legs',
+          bflaVersion.ok && bflaVersion.findings.length === 1
+            && bflaVersion.findings[0].evidence?.bypass?.kind === 'version',
+          `${bflaVersion.findings.length} finding(s), ${bflaVersion.logs.slice(-1)[0] || ''}`);
+
+        const bflaHardened = await engine.runScript('bfla-method-version', {
+              target: `${BASE}/hardened/admin/users`,
+              params: {
+                path: '/hardened/admin/users',
+                adminRole: 'admin',
+                lowRole: 'attacker',
+                methods: 'PUT,PATCH,DELETE,POST',
+              },
+              roles: bflaRoles,
+              maxRequests: 40,
+              runTimeoutMs: 20_000,
+            });
+            assert('bfla-method-version reports nothing when every verb re-checks the role',
+              bflaHardened.ok && bflaHardened.findings.length === 0,
+              `${bflaHardened.findings.length} finding(s), ${bflaHardened.logs.slice(-1)[0] || ''}`);
+
+            /* The version leg's own negative control: the path really does carry a
+               version segment, so the template reaches leg 3b and must still refuse. */
+            const bflaHardenedVersion = await engine.runScript('bfla-method-version', {
+                  target: `${BASE}/api/v2/hardened/admin/users`,
+                  params: {
+                    path: '/api/v2/hardened/admin/users',
+                    adminRole: 'admin',
+                    lowRole: 'attacker',
+                    methods: 'PUT',
+                    versionFrom: 'v2',
+                    versionTo: 'v1',
+                  },
+                  roles: bflaRoles,
+                  maxRequests: 40,
+                  runTimeoutMs: 20_000,
+                });
+                assert('bfla-method-version refuses a version downgrade that reaches a real but gated route',
+                  bflaHardenedVersion.ok && bflaHardenedVersion.findings.length === 0
+                    && bflaHardenedVersion.logs.some((l) => /\/api\/v1\/hardened\/admin\/users -> 400/.test(l)),
+                  `${bflaHardenedVersion.findings.length} finding(s), ${bflaHardenedVersion.logs.slice(-1)[0] || ''}`);
+
+        const bflaOneRole = await engine.runScript('bfla-method-version', {
+          target: `${BASE}/admin/users`,
+          params: { path: '/admin/users' },
+          roles: { admin: { authorization: 'Bearer carol-admin' } },
+          maxRequests: 20,
+          runTimeoutMs: 15_000,
+        });
+        assert('bfla-method-version refuses to run on a single identity',
+          bflaOneRole.ok && bflaOneRole.findings.length === 0,
+          bflaOneRole.logs.slice(-1)[0] || '');
   } finally {
     if (lab) lab.kill();
   }

@@ -1706,6 +1706,104 @@ route('POST', '/api/csrf/profile-guarded', async (req, res) => {
   reply(res, 200, JSON.stringify({ ok: true, profile: csrfProfile }), { 'Content-Type': 'application/json' });
 });
 
+/* ---------------------------------------------------------------- BFLA -- */
+/* Function-level authorization: the admin function is real, low-privilege
+   identities are correctly denied by `GET`, and the *method* or *API version*
+   switch reaches the same function without re-checking the role.
+
+   Deliberate detail: the denial body is `{"error":"role not permitted"}` with
+   status 400, never the word "forbidden" - lib/waf-block.js classifies bodies
+   like "access denied"/"blocked" as a WAF page and would suppress the finding.
+
+   `/hardened/admin/users` answers the identical shape but re-checks the role on
+   every verb and version, so the template must report nothing there. */
+const BFLA_USERS = [
+  { id: 1, email: 'alice@lab', role: 'user' },
+  { id: 2, email: 'bob@lab', role: 'user' },
+];
+const BFLA_ADMIN = [
+  { id: 1, email: 'alice@lab', role: 'user' },
+  { id: 2, email: 'bob@lab', role: 'user' },
+  { id: 3, email: 'carol@lab', role: 'admin' },
+  { id: 4, email: 'dave@lab', role: 'admin', secret: 'flag{bfla-method-bypass}' },
+];
+
+function bflaIdentity(req) {
+  const value = String(req.headers.authorization || '');
+  if (value === 'Bearer carol-admin') return 'admin';
+  if (value === 'Bearer alice-lab') return 'user';
+  return 'anon';
+}
+
+/* The bug: the role gate is attached to GET only. PUT/PATCH/DELETE hit the same
+   handler without passing the authorizer. */
+route('GET', '/admin/users', (req, res) => {
+  const who = bflaIdentity(req);
+  if (who !== 'admin') {
+    return reply(res, 400, JSON.stringify({ error: 'role not permitted' }), { 'Content-Type': 'application/json' });
+  }
+  reply(res, 200, JSON.stringify({ ok: true, users: BFLA_ADMIN }), { 'Content-Type': 'application/json' });
+});
+
+for (const verb of ['PUT', 'PATCH', 'DELETE', 'POST']) {
+  route(verb, '/admin/users', (req, res) => {
+    /* No role check on the mutating verbs - the bypass. */
+    reply(res, 200, JSON.stringify({ ok: true, action: verb, users: BFLA_ADMIN }), { 'Content-Type': 'application/json' });
+  });
+}
+
+/* The bug: /v1 reuses the pre-authorization handler; /v2 is correctly gated. */
+route('GET', '/api/v1/admin/users', (req, res) => {
+  reply(res, 200, JSON.stringify({ ok: true, version: 1, users: BFLA_ADMIN }), { 'Content-Type': 'application/json' });
+});
+
+route('GET', '/api/v2/admin/users', (req, res) => {
+  const who = bflaIdentity(req);
+  if (who !== 'admin') {
+    return reply(res, 400, JSON.stringify({ error: 'role not permitted' }), { 'Content-Type': 'application/json' });
+  }
+  reply(res, 200, JSON.stringify({ ok: true, version: 2, users: BFLA_ADMIN }), { 'Content-Type': 'application/json' });
+});
+
+/* Hardened sibling: correct on every verb and both versions. */
+route('GET', '/hardened/admin/users', (req, res) => {
+  const who = bflaIdentity(req);
+  if (who !== 'admin') {
+    return reply(res, 400, JSON.stringify({ error: 'role not permitted' }), { 'Content-Type': 'application/json' });
+  }
+  reply(res, 200, JSON.stringify({ ok: true, users: BFLA_ADMIN }), { 'Content-Type': 'application/json' });
+});
+
+for (const verb of ['PUT', 'PATCH', 'DELETE', 'POST']) {
+  route(verb, '/hardened/admin/users', (req, res) => {
+    const who = bflaIdentity(req);
+    if (who !== 'admin') {
+      return reply(res, 400, JSON.stringify({ error: 'role not permitted' }), { 'Content-Type': 'application/json' });
+    }
+    reply(res, 200, JSON.stringify({ ok: true, action: verb, users: BFLA_ADMIN }), { 'Content-Type': 'application/json' });
+  });
+}
+
+route('GET', '/api/v1/hardened/admin/users', (req, res) => {
+  const who = bflaIdentity(req);
+  if (who !== 'admin') {
+    return reply(res, 400, JSON.stringify({ error: 'role not permitted' }), { 'Content-Type': 'application/json' });
+  }
+  reply(res, 200, JSON.stringify({ ok: true, version: 1, users: BFLA_ADMIN }), { 'Content-Type': 'application/json' });
+});
+
+/* The older version exists and is still correctly gated. This is the negative
+   control that matters: a downgrade that reaches a REAL route and is still
+   refused. Without it, a 404 on the downgraded path would look like a pass
+   when it only proves the route is absent. */
+route('GET', '/api/v2/hardened/admin/users', (req, res) => {
+  const who = bflaIdentity(req);
+  if (who !== 'admin') {
+    return reply(res, 400, JSON.stringify({ error: 'role not permitted' }), { 'Content-Type': 'application/json' });
+  }
+  reply(res, 200, JSON.stringify({ ok: true, version: 2, users: BFLA_ADMIN }), { 'Content-Type': 'application/json' });
+});
+
 /* ---------------------------------------------------------------- server */
 
 const server = http.createServer((req, res) => {
