@@ -29,6 +29,7 @@ process.env.NEXUS_DB_PATH = DB;
 process.env.NEXUS_LOG_DIR = LOGS;
 const store = require('../database/db');
 const coverage = require('../lib/coverage');
+const reportExport = require('../lib/report-export');
 
 let passed = 0;
 const failures = [];
@@ -289,6 +290,11 @@ async function waitForBoot(tries = 60) {
     check('the report payload carries the coverage ledger',
       report.status === 200 && report.body.coverage && report.body.coverage.funnel.length === 8,
       `HTTP ${report.status} funnel=${report.body.coverage ? report.body.coverage.funnel.length : 'none'}`);
+
+    const pdfHtml = reportExport.renderHtml(report.body);
+    check('the PDF template carries the coverage block',
+      /Coverage/.test(pdfHtml) && /Classes with no attempt/.test(pdfHtml),
+      `bytes=${pdfHtml.length}`);
 
     const writeup = await req(`/api/scans/${scanId}/writeup.md`);
     const markdown = writeup.body.raw || '';

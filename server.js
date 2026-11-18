@@ -1970,6 +1970,11 @@ const DEFAULT_SCAN_OPTIONS = {
     skipStages: [],
     timeoutMinutes: 20,
     activeProbe: false,
+    /* When the ranked list has no parameterised endpoint, a bounded discovery
+       pass is the difference between 100 detectors over a root URL and 100
+       detectors over an injectable one. Explicit paramMine is still the deeper
+       pass; this is the cheap one. */
+    paramMineAuto: true,
     /* Out-of-band listener. `oobDomain` is the public hostname a target can
        reach; without it the listener can only be proven via a path token on an
        address, which still proves the target fetched a URL we control but not
@@ -2193,6 +2198,7 @@ function normaliseScanOptions(raw) {
      with defaults. A checkbox that does nothing is worse than no checkbox. */
   options.xssProof = body.xssProof === true;
   options.paramMine = body.paramMine === true;
+  options.paramMineAuto = body.paramMineAuto !== false;
   options.jsMine = body.jsMine !== false;
 
   /* Out-of-band listener controls. A domain is validated as a bare hostname -
@@ -3948,6 +3954,7 @@ function summariseOptions(options) {
         libraryIntrusive: options.libraryIntrusive,
         libraryBudget: options.libraryBudget,
         proxy: options.proxy ? proxyLabel(options.proxy) : null,
+        paramMineAuto: options.paramMineAuto !== false,
   };
 }
 

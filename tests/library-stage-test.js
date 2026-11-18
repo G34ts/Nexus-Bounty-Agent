@@ -139,6 +139,9 @@ function mockStore() {
   assert('a completed template records the response content type',
     store.experiments.some((row) => row.contentType && /text\/html|application\//.test(row.contentType)),
     JSON.stringify(store.experiments.map((row) => [row.detector, row.contentType, row.responseClass]).slice(0, 6)));
+  assert('a template that ran a control records the reference',
+    store.experiments.some((row) => row.detector === 'xss-reflect' && /control:/.test(row.controlRef || '')),
+    JSON.stringify(store.experiments.map((row) => [row.detector, row.controlRef]).filter(([, ref]) => ref)));
   assert('a completed template records the response class',
     store.experiments.some((row) => row.responseClass === 'app'),
     JSON.stringify(store.experiments.map((row) => [row.detector, row.responseClass]).slice(0, 6)));

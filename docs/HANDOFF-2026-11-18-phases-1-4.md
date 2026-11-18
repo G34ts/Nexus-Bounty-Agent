@@ -119,7 +119,7 @@ package.json                   test chain 80 suites
 node tests/library-stage-test.js      16 passed, 0 failed
 node tests/coverage-ledger-test.js    35 passed, 0 failed
 node tests/planner-test.js            15 passed, 0 failed
-npm test                              1,604 assertions · 80 suites · 0 failed · exit 0
+npm test                              1,617 assertions · 81 suites · 0 failed · exit 0
 browser (:3469, copied DB)             plan pane + applicability + mechanisms render,
                                        0 JS errors, 0 horizontal overflow
 ```
@@ -147,3 +147,35 @@ writeup        "## Coverage" section present
 - The active-probe stage names families without the `family-` prefix; the
   mechanism map initially left 16 claims as `not classified`. A direct
   `FAMILY_MECHANISM[id]` fallback fixed it.
+
+## Follow-up pass — the four open items closed
+
+- **PDF coverage.** `lib/report-export.js` renders a Coverage section (funnel
+  table + classes with no attempt) from `data.coverage`; the PDF is now the third
+  surface carrying the same ledger as the console and the writeup.
+- **`ctx.control(ref)`.** The engine records the control requests a detector made
+  specifically to falsify its own signal, and returns them on the run result.
+  `library-stage` writes `controlRef` from the first one. Four templates name
+  their control (`xss-reflect`, `sqli-boolean`, `ssrf-internal`,
+  `race-condition`); every call site guards with `typeof ctx.control ===
+  'function'` because older test harnesses pass mock contexts without it — that
+  guard was required after `real-fp-test` caught the unguarded call.
+  Templates without a named control still record `null`, which remains the
+  honest answer.
+- **Bounded auto parameter discovery.** When the ranked list has no
+  parameterised endpoint and the scan is direct-egress, the probe stage runs
+  `param-mine` on two endpoints (ten candidates each) and logs
+  `parameter discovery · auto · the ranked list has no parameterised endpoint`.
+  Explicit `paramMine` remains the deeper pass (6 endpoints / 30 candidates).
+  It is skipped on proxied scans because that discovery client speaks from the
+  host egress; enabling it by default there would leak the operator's address.
+  `paramMineAuto: false` switches it off.
+- **Automated UI regression.** `tests/coverage-ui-test.js` boots the real server,
+  drives the Report page in a real browser and asserts: one 8-step funnel,
+  replacing (not appending) on scan change, the target-scope toggle, planner
+  rows, no page errors, no horizontal overflow. It prints SKIP and exits 0 on a
+  machine with no browser.
+
+Suite after the follow-up: **1,617 assertions · 81 suites · 0 failed**. Targeted:
+`coverage-ledger` 36, `library-stage` 17, `planner` 15, `coverage-ui` 9,
+`scripts-test` 66, `real-fp` 16.

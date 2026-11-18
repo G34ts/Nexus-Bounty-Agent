@@ -39,6 +39,8 @@ check('jsMine reaches options', on.options.jsMine === false);
 const off = normaliseScanOptions({});
 check('xssProof defaults to off', off.options.xssProof === false);
 check('paramMine defaults to off', off.options.paramMine === false);
+check('bounded parameter discovery defaults to on', off.options.paramMineAuto === true);
+check('parameter discovery can be switched off', normaliseScanOptions({ paramMineAuto: false }).options.paramMineAuto === false);
 check('jsMine defaults to on', off.options.jsMine === true);
 
 /* A non-boolean must not be silently truthy: "yes" is not true. */

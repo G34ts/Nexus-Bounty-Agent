@@ -12,12 +12,13 @@
   contract remain an explicit, measured gap. See
   `docs/HANDOFF-2026-11-18-phases-1-4.md`.
 - Phase 2 (coverage ledger) — **done**: scan and target scopes, crawl/ranked
-  funnel, applicability per class, report + writeup coverage section, console
-  card with a target-wide toggle. `GET /api/scans/:id/coverage`,
+  funnel, applicability per class, coverage in the report payload, Markdown/HTML
+  writeup **and PDF**, console card with a target-wide toggle. `GET /api/scans/:id/coverage`,
   `GET /api/targets/:id/coverage`.
-- Phase 3 (verification quality) — **v1 done**: proof-mechanism map and yield
-  (`lib/proof-mechanisms.js`); every real detector is classified. The template
-  control contract is the remaining item.
+- Phase 3 (verification quality) — **done (v1)**: proof-mechanism map and
+  yield; every real detector is classified; `ctx.control(ref)` records a
+  detector's own control and four templates name theirs. Templates that cannot
+  supply a control still record `null` by design.
 - Phase 4 (recommendation-only planner) — **done**: `lib/planner.js`,
   `POST /api/plan/preview`, Report page "Recommended next" card. It writes and
   sends nothing; the authored order still runs.

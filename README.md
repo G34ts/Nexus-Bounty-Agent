@@ -48,7 +48,7 @@ npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
 npm run smoke        # 106 assertions against a throwaway DB
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # 1,604 assertions across 80 suites: endpoints, parsers, lab sinks, lifecycle, injector, seeding, script library, scripts, family probes, CVE explorer, program intake, writeup export, evidence/coverage ledger, smoke
+npm test             # 1,617 assertions across 81 suites: endpoints, parsers, lab sinks, lifecycle, injector, seeding, script library, scripts, family probes, CVE explorer, program intake, writeup export, evidence/coverage ledger, smoke
 npm run prove        # 232/232 payloads against the vulnerability lab
 npm run prove:json   # …and write tests/payload-proof.json
 npm run advanced -- --list   # the ten second-generation templates
