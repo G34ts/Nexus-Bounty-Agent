@@ -55,6 +55,7 @@ const CASES = [
   ['xss-reflect', '/xss', {}],
   ['unicode-normalization-bypass', '/norm', { path: '/norm' }],
   ['hpp-parser-differential', '/hpp', { path: '/hpp' }],
+  ['workflow-step-skip', '/checkout/complete', {}],
   ['crlf-injection', '/crlf', {}],
   ['sqli-error', '/sqli', {}],
   ['sqli-boolean', '/sqli', {}],
@@ -204,6 +205,16 @@ function startLab() {
     assert('hpp-parser-differential reports nothing when the selected slot is escaped',
       hppSafe.ok && hppSafe.findings.length === 0,
       `${hppSafe.findings.length} finding(s), ${hppSafe.requests} request(s)`);
+
+    const workflowSafe = await engine.runScript('workflow-step-skip', {
+      target: `${BASE}/checkout/complete-safe`,
+      params: { final: '/checkout/complete-safe' },
+      maxRequests: 40,
+      runTimeoutMs: 20_000,
+    });
+    assert('workflow-step-skip reports nothing when the final step enforces the token',
+      workflowSafe.ok && workflowSafe.findings.length === 0,
+      `${workflowSafe.findings.length} finding(s), ${workflowSafe.requests} request(s)`);
 
     /* ---------------------------------------------------------------- *
      * Clean-negative controls: every second-generation template has a

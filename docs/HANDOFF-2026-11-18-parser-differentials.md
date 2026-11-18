@@ -53,3 +53,24 @@ All four are local-only lab routes; no public target is contacted.
   need body/upload primitives, not just query strings.
 - These are verifiers, not fuzzers: each run is 2–3 requests and stops at the
   first non-proof.
+
+---
+
+## Follow-up shipped: `workflow-step-skip`
+
+A tokenized two-step flow verifier, not a crawler:
+
+1. Direct `POST` to the final step with an empty token.
+2. If the success marker is absent, the flow is enforced; stop.
+3. Otherwise perform the prerequisite, extract its token with a regex, and call
+   the final step with the real token.
+4. Report only when both calls return the success marker — the marker is genuine
+   and the prerequisite is not enforced.
+
+Fixtures: `/checkout/start` issues `TOKEN=NX-CHECKOUT-1`; `/checkout/complete`
+ignores it (vulnerable); `/checkout/complete-safe` requires it (hardened).
+`scripts-test` now 52/52 templates firing, with a zero-finding control on the
+safe route.
+
+Next parser/state checks that still need new primitives: duplicate JSON keys,
+null-byte truncation, and multi-endpoint race windows.

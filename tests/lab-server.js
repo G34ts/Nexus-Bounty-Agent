@@ -294,6 +294,23 @@ route('GET', '/norm', (req, res) => {
   reply(res, 200, page('normalization', `<div id="out">Result: ${filtered}</div>`));
 });
 
+/* Workflow: the final step is supposed to require the token issued by the
+   prerequisite. The vulnerable route ignores it; the safe route enforces it. */
+route('GET', '/checkout/start', (req, res) => {
+  reply(res, 200, page('checkout', '<div id="out">TOKEN=NX-CHECKOUT-1</div>'));
+});
+route('POST', '/checkout/complete', async (req, res) => {
+  await readBody(req);
+  reply(res, 200, page('checkout', '<div id="out">ORDER CONFIRMED</div>'));
+});
+route('POST', '/checkout/complete-safe', async (req, res) => {
+  const body = await readBody(req);
+  if (!/token=NX-CHECKOUT-1/.test(body)) {
+    return reply(res, 403, page('checkout', '<div id="out">prerequisite required</div>'));
+  }
+  reply(res, 200, page('checkout', '<div id="out">ORDER CONFIRMED</div>'));
+});
+
 /* Parameter pollution: the filter checks the first `q`, the renderer uses the
    last one. A payload in the last slot never reaches the filter. */
 route('GET', '/hpp', (req, res) => {
