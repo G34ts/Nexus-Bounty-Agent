@@ -173,16 +173,12 @@ async function waitForBoot(tries = 60) {
       steps: document.querySelectorAll('#coverage-steps .coverage-step').length,
       chips: document.querySelectorAll('#coverage-chips .chip').length,
       applicability: (document.getElementById('coverage-applicability') || {}).textContent || '',
-      planRows: document.querySelectorAll('#plan-list li').length,
-      planHint: (document.getElementById('plan-hint') || {}).textContent || '',
       overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     }));
     check('the ledger renders one 8-step funnel', first.steps === 8, String(first.steps));
     check('the outcome chips render', first.chips >= 6, String(first.chips));
     check('applicability names covered/omitted classes', /covered/.test(first.applicability) && /omitted/.test(first.applicability),
       first.applicability.slice(0, 120));
-    check('the planner card renders rows with a hint', first.planRows > 0 && /never attempted/.test(first.planHint),
-      `${first.planRows} · ${first.planHint.slice(0, 80)}`);
     check('the page has no horizontal overflow', first.overflow === 0, String(first.overflow));
 
     /* Switching scans must replace, not append. */

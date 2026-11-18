@@ -53,7 +53,7 @@ EVID-09,E — Evidence contract and metering (EVID),Redaction applies on write,s
 EVID-10,E — Evidence contract and metering (EVID),Attempts are scoped,`GET /api/experiments?detector=…&targetId=…`,only that target/detector; no cross-target leakage
 EVID-11,E — Evidence contract and metering (EVID),Metering cannot lie,family adapters that proxy their transport,`requests > 0` on the row; `charge()` reflected
 EVID-12,E — Evidence contract and metering (EVID),Evidence survives restart,restart after a scan,experiments/reviews still reconstructable
-COV-01,F — Coverage ledger and applicability (COV),Funnel keys and order,`GET /api/scans/:id/coverage`,"`assets, crawled, ranked, parameterised, attempted, candidates, confirmed, reportable` in order"
+COV-01,F — Coverage ledger and applicability (COV),Funnel keys and order,`GET /api/scans/:id/coverage`,"`assets, crawled, endpoints, parameterised, attempted, candidates, confirmed, reportable` in order (labels: `Endpoints ranked`)"
 COV-02,F — Coverage ledger and applicability (COV),"A missing artifact is null, not zero",scan without `katana.out`/`endpoints.txt`,`value:null` + “no artifact” note
 COV-03,F — Coverage ledger and applicability (COV),Crawl counts are streamed correctly,2M-line synthetic `katana.out`,"line count exact, memory bounded, <2 s"
 COV-04,F — Coverage ledger and applicability (COV),State precedence is stable,"fixture with proven+clean, filtered-only, untested-only",proven > refuted > throttled > filtered > untested > inconclusive > no-signal
@@ -95,7 +95,7 @@ UI-01,K — Console UI (UI),All views load,click all 13 `data-view` links,no pag
 UI-02,K — Console UI (UI),No horizontal overflow,1440/1240/1024/900/390 px,`scrollWidth - clientWidth === 0`
 UI-03,K — Console UI (UI),Scan flow is live,start lab scan,"terminal frames, stage chips, KPIs update; progress bar below terminal"
 UI-04,K — Console UI (UI),Coverage card,report view,one 8-step funnel; scan change replaces; target toggle says “Target-wide”
-UI-05,K — Console UI (UI),Planner card,report view,rows with rationale/state/cost; hint shows never-attempted count
+UI-05,K — Console UI (UI),"Planner is engine input, not a card",open the report view,no “Recommended next” card; `POST /api/plan/preview` remains API-only for the agent loop
 UI-06,K — Console UI (UI),Review queue,reviews view,paging/filters/search work; a saved verdict leaves the queue
 UI-07,K — Console UI (UI),Finding drawer,open a finding,"overview, evidence, reconstruct link, review controls, history"
 UI-08,K — Console UI (UI),Report exports,report view,md/html/pdf links point at the selected scan (+program)

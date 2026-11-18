@@ -60,16 +60,27 @@ lifecycle-api      42
 
 ## Still open (not defects from this report, or not fully closed)
 
-1. **Agent loop depth.** `/api/agent/loop` still re-runs Nuclei presets; it does
-   not dispatch planner-selected library/script stages. That is a product gap
-   (report §6 Priority 2), not a regression.
-2. **DATA-02 fallback has no automated boot test.** The lazy require is in
-   place; reproducing the fallback needs a process with the native addon hidden.
-3. **CLI-01 has no automated test.** The row-writing path is exercised manually
-   against the lab; the API path is covered.
-4. **DATA-05 diff scenario** is covered by the lifecycle history expectation,
-   not by a three-scan API fixture.
-5. **SAML/AMSI P3** (`payload-proof.json` quarantine) is an environment issue;
-   the WebSocket cap notice is still not persisted to `scan_events`.
-6. **WAF ladder / encoding rungs, OpenAPI ingestion, roles UI** remain the
-   roadmap’s next feature work, not QA defects.
+Closed in the follow-up pass:
+
+1. **Agent loop is planner-driven.** Iteration 1 is discovery; later iterations
+   run only the family verifiers the target's history says are unproven,
+   inconclusive or blocked. Base `seedUrls`/`headers`/`ports`/`proxy` survive
+   every iteration. Regression: `tests/agent-plan-test.js` (8).
+2. **asyncRoute** is applied to `/api/agent/loop`, `/api/proxy/pool` and
+   `/api/proxy/check`.
+3. **DATA-02 has a boot test.** `tests/data-fallback-test.js` launches the real
+   server with `better-sqlite3` blocked and asserts the `node:sqlite` driver.
+4. **CLI-01 has a test.** `tests/cli-script-runs-test.js` runs the CLI against
+   the lab and asserts the `script_runs` row.
+5. **The WebSocket 20k cap notice is persisted** to `scan_events` as an operator
+   line, so a reload keeps it.
+
+Still open:
+
+1. **DATA-05's three-scan diff** has a lifecycle-history test but no API fixture
+   that calls `/api/scans/:id/diff` across three scans.
+2. **SAML/AMSI P3** (`payload-proof.json` quarantine) is an environment issue.
+3. **Roadmap features** (WAF ladder/encoding rungs, OpenAPI ingestion, roles UI)
+   remain feature work, not QA defects.
+4. The console “Recommended next” card was removed; `POST /api/plan/preview`
+   stays as the agent loop's input, not a UI recommendation.

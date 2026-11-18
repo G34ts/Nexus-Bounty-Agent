@@ -172,6 +172,11 @@ function loadScopeRules() {
       .map((s) => s.trim())
       .filter(Boolean);
   }
+  if (process.env.NEXUS_PRIVATE_ALLOWLIST) {
+    rules.privateAllowlist = process.env.NEXUS_PRIVATE_ALLOWLIST.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
   return rules;
 }
 
@@ -1262,6 +1267,9 @@ function runStage(scan, stage, cmd, args, options = {}) {
           lineCount += 1;
           const notice = `[nexus] live log capped at ${MAX_STAGE_LINES} lines - the stage artifact on disk is complete (NEXUS_MAX_LINES raises the cap)`;
           broadcast(scan.id, { type: 'log', scanId: scan.id, stage, data: notice, ts: new Date().toISOString() });
+          /* A reload must not lose the one line that explains why the live log
+             stopped. Persist it like any other operator notice. */
+          try { store.addEvents(scan.id, stage, [{ stream: 'operator', line: notice }]); } catch (_) { /* history best effort */ }
         }
         return;
       }
@@ -6568,23 +6576,73 @@ const AGENT_GOALS = {
   },
 };
 
-function agentOptions(goal, iteration) {
-  const base = { ...DEFAULT_SCAN_OPTIONS, ...(AGENT_GOALS[goal] || AGENT_GOALS.balanced) };
+/**
+ * Build one iteration's scan options.
+ *
+ * The loop used to return a fresh preset and blank `seedUrls`, `headers`,
+ * `ports` and `proxy`, so the operator's session and egress vanished after the
+ * first pass. It also never ran a script or library verifier: "deep" only meant
+ * more Nuclei tags.
+ *
+ * Iteration 1 is discovery. Later iterations are planner-driven: the classes
+ * the target's own history says are unproven/inconclusive/blocked are mapped to
+ * their family verifiers, and only those run. Nuclei stays as the breadth pass.
+ */
+function agentOptions(goal, iteration, baseOptions = {}, plan = null) {
+  const base = {
+    ...DEFAULT_SCAN_OPTIONS,
+    ...(AGENT_GOALS[goal] || AGENT_GOALS.balanced),
+    ...(baseOptions && typeof baseOptions === 'object' ? baseOptions : {}),
+  };
   const widen = iteration - 1;
-  return {
+  const options = {
     ...base,
-    maxEndpoints: Math.min(2000, base.maxEndpoints * (1 + widen * 0.6)),
-    katanaDepth: Math.min(3, base.katanaDepth + widen),
-    timeoutMinutes: Math.min(60, base.timeoutMinutes + widen * 5),
+    maxEndpoints: Math.min(2000, Number(base.maxEndpoints || 40) * (1 + widen * 0.6)),
+    katanaDepth: Math.min(3, Number(base.katanaDepth || 2) + widen),
+    timeoutMinutes: Math.min(60, Number(base.timeoutMinutes || 20) + widen * 5),
     includeTags: base.includeTags,
     excludeTags: 'intrusive,dos,fuzz',
-    skipStages: [],
-    seedUrls: [],
-    headers: [],
-    ports: '',
+    skipStages: Array.isArray(base.skipStages) ? base.skipStages : [],
     severity: base.severity,
     rateLimit: base.rateLimit,
   };
+
+  if (iteration === 1) {
+    /* Discovery first: no payload stages until there is a surface to aim at. */
+    options.scriptStage = false;
+    options.libraryStage = false;
+    options.activeProbe = false;
+    return options;
+  }
+
+  const plannedFamilies = [];
+  for (const row of (plan && plan.order) || []) {
+    const state = row.state;
+    if (state === 'proven') continue; // already proven on this target
+    for (const family of row.families || []) {
+      if (!plannedFamilies.includes(family)) plannedFamilies.push(family);
+    }
+    if (plannedFamilies.length >= 8) break;
+  }
+
+  let registryIds = null;
+  try {
+    registryIds = new Set(require('./lib/scripts/registry').list().map((tpl) => tpl.id));
+  } catch (_) { registryIds = null; }
+  const familyTemplates = plannedFamilies
+    .map((family) => `family-${family}`)
+    .filter((id) => !registryIds || registryIds.has(id))
+    .slice(0, 8);
+
+  options.scriptStage = false; // the family templates are the same probes
+  options.libraryStage = familyTemplates.length > 0;
+  if (options.libraryStage) {
+    options.libraryScripts = familyTemplates;
+    options.libraryIntrusive = base.libraryIntrusive === true;
+    options.libraryBudget = Math.max(200, Number(base.libraryBudget || base.scriptBudget) || 300);
+  }
+  options.activeProbe = false;
+  return options;
 }
 
 async function waitForScan(scanId, deadline) {
@@ -6598,15 +6656,33 @@ async function waitForScan(scanId, deadline) {
   return store.getScan(scanId);
 }
 
-async function runAgentLoop({ runId, target, goal, maxIterations }) {
+async function runAgentLoop({ runId, target, goal, maxIterations, baseOptions = {} }) {
   let iteration = 0;
   let stopReason = 'max-iterations';
   const seen = [];
+  let plan = null;
 
   try {
     while (iteration < maxIterations) {
       iteration += 1;
-      const options = agentOptions(goal, iteration);
+      /* Planner reads the target's own attempts, not a guess. It returns every
+         class with a rationale; the agent uses it to pick the next verifiers. */
+      try {
+        const history = store.coverageForTarget(target.id);
+        plan = planner.plan({
+          target,
+          experiments: history ? history.experiments : [],
+          assets: history ? history.assets : [],
+          options: { scriptBudget: baseOptions.scriptBudget },
+          limit: 12,
+        });
+        store.audit('agent.plan', {
+          runId,
+          iteration,
+          classes: (plan.order || []).slice(0, 6).map((row) => `${row.classId}:${row.state}`),
+        });
+      } catch (_) { plan = null; }
+      const options = agentOptions(goal, iteration, baseOptions, plan);
       /* startScan returns { scanId, status }, not the scan row: reading .id
          here left the loop waiting on a scan that never existed. */
       const started = await startScan(target, options);
@@ -6698,8 +6774,8 @@ async function runAgentLoop({ runId, target, goal, maxIterations }) {
   }
 }
 
-app.post('/api/agent/loop', async (req, res) => {
-  const { target: rawTarget, goal = 'balanced', maxIterations = 3 } = req.body || {};
+app.post('/api/agent/loop', asyncRoute(async (req, res) => {
+  const { target: rawTarget, goal = 'balanced', maxIterations = 3, options: baseOptions = {} } = req.body || {};
   const vetted = await vetTarget(rawTarget);
   if (!vetted.ok) return res.status(400).json({ ok: false, error: vetted.code, detail: vetted.reason });
 
@@ -6712,12 +6788,12 @@ app.post('/api/agent/loop', async (req, res) => {
 
   res.json({ ok: true, runId, goal, maxIterations: iterations, target: vetted.domain });
 
-  runAgentLoop({ runId, target, goal, maxIterations: iterations }).catch((err) => {
+  runAgentLoop({ runId, target, goal, maxIterations: iterations, baseOptions }).catch((err) => {
     try {
       store.finishAgentRun(runId, 'failed', clean(err.message));
     } catch (_) {}
   });
-});
+}));
 
 app.get('/api/agent/runs', (req, res) => {
   res.json({ ok: true, runs: store.listAgentRuns(queryLimit(req.query.limit, 20, 100)) });
@@ -7014,7 +7090,7 @@ app.get('/api/proxy/pool', (req, res) => {
   res.json({ ok: true, ...proxyPool.summary() });
 });
 
-app.post('/api/proxy/pool', async (req, res) => {
+app.post('/api/proxy/pool', asyncRoute(async (req, res) => {
   const body = req.body || {};
   try {
     const fetched = await proxyPool.fetchAll({ force: body.refresh === true });
@@ -7033,10 +7109,10 @@ app.post('/api/proxy/pool', async (req, res) => {
   } catch (err) {
     res.status(502).json({ ok: false, error: 'POOL_FAILED', detail: String(err.message || err).slice(0, 300) });
   }
-});
+}));
 
 /* Prove one operator-supplied proxy without starting a scan. */
-app.post('/api/proxy/check', async (req, res) => {
+app.post('/api/proxy/check', asyncRoute(async (req, res) => {
   const proxy = normaliseProxy((req.body || {}).proxy);
   if (proxy === null) return res.status(400).json({ ok: false, error: 'BAD_PROXY', detail: 'http(s):// or socks5://host:port' });
   if (!proxy) return res.status(400).json({ ok: false, error: 'NO_PROXY' });
@@ -7044,7 +7120,7 @@ app.post('/api/proxy/check', async (req, res) => {
   res.status(result.ok ? 200 : 502).json({
     ok: result.ok, ip: result.ip || '', ms: result.ms, error: result.error || undefined, proxy: proxyLabel(proxy),
   });
-});
+}));
 
 app.delete('/api/proxy/pool', (req, res) => {
   proxyPool.reset();
@@ -7257,4 +7333,4 @@ process.on('unhandledRejection', (err) => {
   store.audit('unhandled.rejection', { error: clean(String(err?.message || err)) });
 });
 
-module.exports = { app, server, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof, familiesForTags, normaliseScanOptions };
+module.exports = { app, server, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof, familiesForTags, normaliseScanOptions, agentOptions };

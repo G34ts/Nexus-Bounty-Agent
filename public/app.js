@@ -4781,7 +4781,6 @@ function renderDrawerBody() {
     const host = $('report-preview');
     updateReportLinks();
     void renderCoverageLedger();
-    void renderPlanPreview();
     if (!host) return;
     host.replaceChildren();
     const id = reportScanId();
@@ -4928,38 +4927,6 @@ function renderDrawerBody() {
           h('span', { class: `cd-state ${row.state}`, text: row.state }),
           h('span', { class: 'cd-count', text: `${row.attempts}×` })));
       }
-    }
-  }
-
-  /* Recommendation-only planning. It posts to a preview route that reads the
-     target's history and writes nothing; the scan's authored order is unchanged. */
-  async function renderPlanPreview() {
-    const host = $('plan-list');
-    if (!host) return;
-    const hint = $('plan-hint');
-    host.replaceChildren();
-    const id = reportScanId();
-    const scanRow = (reportPage.scans || []).find((row) => row.id === id);
-    const targetId = scanRow ? scanRow.target_id : null;
-    if (!targetId) {
-      if (hint) hint.textContent = 'Pick a scan to plan against its target.';
-      return;
-    }
-    let plan;
-    try {
-      plan = await api('/api/plan/preview', { method: 'POST', body: JSON.stringify({ targetId, limit: 6 }) });
-    } catch (err) {
-      if (hint) hint.textContent = `Plan unavailable: ${err.message || 'request failed'}`;
-      return;
-    }
-    if (hint) {
-      hint.textContent = `${plan.summary.neverAttempted} class(es) never attempted on this target · estimate ${plan.budget.selectedEstimate} request(s) · budget ${plan.budget.scriptBudget}`;
-    }
-    for (const row of (plan.order || []).slice(0, 6)) {
-      host.append(h('li', {},
-        h('span', {}, h('b', { text: row.label }), h('i', { class: 'pl-why', text: row.rationale })),
-        h('span', { class: 'pl-state', text: row.state }),
-        h('span', { class: 'pl-cost', text: `${row.estimatedRequests} req` })));
     }
   }
 

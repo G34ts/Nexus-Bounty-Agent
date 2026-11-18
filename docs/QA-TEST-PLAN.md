@@ -437,7 +437,7 @@ defect log and traceability matrix. `$BASE` = `http://127.0.0.1:3901`.
 | UI-02 | No horizontal overflow | 1440/1240/1024/900/390 px | `scrollWidth - clientWidth === 0` |
 | UI-03 | Scan flow is live | start lab scan | terminal frames, stage chips, KPIs update; progress bar below terminal |
 | UI-04 | Coverage card | report view | one 8-step funnel; scan change replaces; target toggle says “Target-wide” |
-| UI-05 | Planner card | report view | rows with rationale/state/cost; hint shows never-attempted count |
+| UI-05 | Planner is engine input, not a card | open the report view | no “Recommended next” card; `POST /api/plan/preview` remains API-only for the agent loop |
 | UI-06 | Review queue | reviews view | paging/filters/search work; a saved verdict leaves the queue |
 | UI-07 | Finding drawer | open a finding | overview, evidence, reconstruct link, review controls, history |
 | UI-08 | Report exports | report view | md/html/pdf links point at the selected scan (+program) |
