@@ -57,6 +57,7 @@ const CASES = [
   ['hpp-parser-differential', '/hpp', { path: '/hpp' }],
   ['workflow-step-skip', '/checkout/complete', {}],
   ['json-duplicate-key', '/api/dup-profile', {}],
+  ['null-byte-truncation', '/download', {}],
   ['crlf-injection', '/crlf', {}],
   ['sqli-error', '/sqli', {}],
   ['sqli-boolean', '/sqli', {}],
@@ -226,6 +227,16 @@ function startLab() {
     assert('json-duplicate-key reports nothing when every occurrence is validated',
       dupSafe.ok && dupSafe.findings.length === 0,
       `${dupSafe.findings.length} finding(s), ${dupSafe.requests} request(s)`);
+
+    const nullSafe = await engine.runScript('null-byte-truncation', {
+      target: `${BASE}/download-safe`,
+      params: { path: '/download-safe' },
+      maxRequests: 40,
+      runTimeoutMs: 20_000,
+    });
+    assert('null-byte-truncation reports nothing when the backend truncates before checking',
+      nullSafe.ok && nullSafe.findings.length === 0,
+      `${nullSafe.findings.length} finding(s), ${nullSafe.requests} request(s)`);
 
     /* ---------------------------------------------------------------- *
      * Clean-negative controls: every second-generation template has a

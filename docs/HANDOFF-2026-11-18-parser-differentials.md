@@ -95,3 +95,18 @@ and would suppress a legitimate comparison.
 
 `scripts-test` now 53/53 templates firing, with a zero-finding control on the
 safe route.
+
+
+---
+
+## Follow-up shipped: `null-byte-truncation`
+
+Three requests prove a path-extension bypass:
+
+1. `secret.pdf` alone is refused;
+2. `public.png` is served and returns its control marker (the endpoint works);
+3. `secret.pdf%00.png` returns the protected marker.
+
+Fixture: `/download` checks the suffix of the full value and then truncates at
+the NUL; `/download-safe` truncates before checking. `scripts-test` now 54/54
+templates firing, with a zero-finding control on the safe route.

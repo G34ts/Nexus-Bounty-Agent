@@ -294,6 +294,29 @@ route('GET', '/norm', (req, res) => {
   reply(res, 200, page('normalization', `<div id="out">Result: ${filtered}</div>`));
 });
 
+/* Null-byte truncation: the filter checks the suffix of the full value, then
+   the backend stops at the NUL. The safe route truncates before checking. */
+route('GET', '/download', (req, res) => {
+  const raw = new URL(req.url, 'http://x').searchParams.get('file') || '';
+  if (!/\.(png|jpg)$/i.test(raw)) {
+    return reply(res, 403, page('download', '<div id="out">extension not permitted</div>'));
+  }
+  const name = raw.split('\u0000')[0];
+  if (name === 'secret.pdf') {
+    return reply(res, 200, page('download', '<div id="out">TOP SECRET report body</div>'));
+  }
+  reply(res, 200, page('download', '<div id="out">PUBLIC IMAGE preview</div>'));
+});
+
+route('GET', '/download-safe', (req, res) => {
+  const raw = new URL(req.url, 'http://x').searchParams.get('file') || '';
+  const name = raw.split('\u0000')[0];
+  if (!/\.(png|jpg)$/i.test(name) || name === 'secret.pdf') {
+    return reply(res, 403, page('download', '<div id="out">extension not permitted</div>'));
+  }
+  reply(res, 200, page('download', '<div id="out">PUBLIC IMAGE preview</div>'));
+});
+
 /* Duplicate JSON key: the validator reads the first `role`, JSON.parse keeps
    the last one. The safe route scans every occurrence before accepting. */
 route('POST', '/api/dup-profile', async (req, res) => {
