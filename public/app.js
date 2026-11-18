@@ -4765,6 +4765,7 @@ function renderDrawerBody() {
     const host = $('report-preview');
     updateReportLinks();
     void renderCoverageLedger();
+    void renderPlanPreview();
     if (!host) return;
     host.replaceChildren();
     const id = reportScanId();
@@ -4815,20 +4816,35 @@ function renderDrawerBody() {
     const headline = $('coverage-headline');
     const chipsHost = $('coverage-chips');
     const detectorsHost = $('coverage-detectors');
+    const applicabilityHost = $('coverage-applicability');
+    const mechanismsHost = $('coverage-mechanisms');
+    const scopeBox = $('coverage-target-scope');
     const reset = (text) => {
       if (badge) { badge.textContent = 'no scan'; badge.className = 'badge neutral'; }
       if (headline) headline.textContent = text;
       host.replaceChildren();
       if (chipsHost) chipsHost.replaceChildren();
       if (detectorsHost) detectorsHost.replaceChildren();
+      if (applicabilityHost) applicabilityHost.textContent = '';
+      if (mechanismsHost) mechanismsHost.replaceChildren();
     };
 
     const id = reportScanId();
     if (!id) return reset('Pick a scan to see what it reached, attempted, and left unknown.');
 
+    /* Target scope reads the latest attempt per detector across every scan of
+       the asset; scan scope reads this run only. They answer different
+       questions, so the toggle is explicit rather than a default. */
+    const scanRow = (reportPage.scans || []).find((row) => row.id === id);
+    const targetId = scanRow ? scanRow.target_id : null;
+    const acrossTarget = Boolean(scopeBox && scopeBox.checked && targetId);
+    const endpoint = acrossTarget
+      ? `/api/targets/${encodeURIComponent(targetId)}/coverage`
+      : `/api/scans/${encodeURIComponent(id)}/coverage`;
+
     let data;
     try {
-      data = await api(`/api/scans/${encodeURIComponent(id)}/coverage`);
+      data = await api(endpoint);
     } catch (err) {
       return reset(`Coverage unavailable: ${err.message || 'request failed'}`);
     }
@@ -4844,6 +4860,15 @@ function renderDrawerBody() {
     host.replaceChildren();
     if (chipsHost) chipsHost.replaceChildren();
     if (detectorsHost) detectorsHost.replaceChildren();
+    if (applicabilityHost) applicabilityHost.textContent = '';
+    if (mechanismsHost) mechanismsHost.replaceChildren();
+
+    if (applicabilityHost && data.applicability) {
+      const summary = data.applicability.summary || {};
+      const omitted = (data.applicability.classes || []).filter((row) => row.state === 'omitted').slice(0, 4).map((row) => row.label);
+      applicabilityHost.textContent = `${acrossTarget ? 'Target-wide' : 'This scan'} · classes: ${summary.covered || 0} covered · ${summary.partial || 0} partial · ${summary.omitted || 0} omitted · ${summary.unmapped || 0} unmapped`
+        + (omitted.length ? ` — omitted: ${omitted.join(', ')}${summary.omitted > omitted.length ? ', …' : ''}` : '');
+    }
 
     for (const step of data.funnel || []) {
       host.append(h('div', { class: 'coverage-step' },
@@ -4863,6 +4888,13 @@ function renderDrawerBody() {
         ' claims with a control'));
     }
 
+    if (mechanismsHost && data.mechanisms) {
+      for (const row of (data.mechanisms.rows || []).filter((item) => item.claims > 0)) {
+        mechanismsHost.append(h('span', { class: 'chip' },
+          h('b', { text: `${row.proven}/${row.claims}` }), ` ${row.label}`));
+      }
+    }
+
     if (detectorsHost) {
       /* Clean rows are summarised by the outcome chips; the list is for the rows
          a reviewer must look at - proven, inconclusive, filtered, untested. */
@@ -4876,6 +4908,38 @@ function renderDrawerBody() {
           h('span', { class: `cd-state ${row.state}`, text: row.state }),
           h('span', { class: 'cd-count', text: `${row.attempts}×` })));
       }
+    }
+  }
+
+  /* Recommendation-only planning. It posts to a preview route that reads the
+     target's history and writes nothing; the scan's authored order is unchanged. */
+  async function renderPlanPreview() {
+    const host = $('plan-list');
+    if (!host) return;
+    const hint = $('plan-hint');
+    host.replaceChildren();
+    const id = reportScanId();
+    const scanRow = (reportPage.scans || []).find((row) => row.id === id);
+    const targetId = scanRow ? scanRow.target_id : null;
+    if (!targetId) {
+      if (hint) hint.textContent = 'Pick a scan to plan against its target.';
+      return;
+    }
+    let plan;
+    try {
+      plan = await api('/api/plan/preview', { method: 'POST', body: JSON.stringify({ targetId, limit: 6 }) });
+    } catch (err) {
+      if (hint) hint.textContent = `Plan unavailable: ${err.message || 'request failed'}`;
+      return;
+    }
+    if (hint) {
+      hint.textContent = `${plan.summary.neverAttempted} class(es) never attempted on this target · estimate ${plan.budget.selectedEstimate} request(s) · budget ${plan.budget.scriptBudget}`;
+    }
+    for (const row of (plan.order || []).slice(0, 6)) {
+      host.append(h('li', {},
+        h('span', {}, h('b', { text: row.label }), h('i', { class: 'pl-why', text: row.rationale })),
+        h('span', { class: 'pl-state', text: row.state }),
+        h('span', { class: 'pl-cost', text: `${row.estimatedRequests} req` })));
     }
   }
 
@@ -5282,6 +5346,7 @@ function renderDrawerBody() {
 
   /* report page */
   if ($('report-scan')) $('report-scan').addEventListener('change', () => renderReportPreview());
+  if ($('coverage-target-scope')) $('coverage-target-scope').addEventListener('change', () => { void renderCoverageLedger(); });
   if ($('report-program')) $('report-program').addEventListener('change', () => renderReportPreview());
   if ($('script-search')) {
     $('script-search').addEventListener('input', (event) => {

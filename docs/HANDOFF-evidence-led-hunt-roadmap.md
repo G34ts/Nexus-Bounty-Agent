@@ -1,16 +1,31 @@
 # Handoff — Evidence-Led Hunt Roadmap
 
-**Status:** Discussion and proposal only; no implementation is authorized by this document.
+**Status:** Design document. The implementation status below tracks what has shipped and what remains open.
 
 **Implementation status (2026-11-18):**
 - Phase 0 (reconciliation) — **done**: P0–P5 code is present and wired; the
   learning gate is data-blocked (0 reviewed labels on the real DB, 165 findings /
   1,393 experiments).
-- Phase 2 v1 (coverage ledger) — **shipped**: `lib/coverage.js`,
-  `GET /api/scans/:id/coverage`, and the Report page's Coverage ledger card.
-  Session detail: `docs/HANDOFF-2026-11-18-coverage-ledger.md`.
-- Phase 1 (evidence-contract audit) — **next**: the ledger already reports
-  112/112 attempts with no control reference on a real lab scan.
+- Phase 1 (evidence-contract audit) — **done**: skipped templates now write an
+  `untested` attempt row; the engine exposes the last response so
+  `content_type`/`response_class` are recorded. Control refs that need a template
+  contract remain an explicit, measured gap. See
+  `docs/HANDOFF-2026-11-18-phases-1-4.md`.
+- Phase 2 (coverage ledger) — **done**: scan and target scopes, crawl/ranked
+  funnel, applicability per class, report + writeup coverage section, console
+  card with a target-wide toggle. `GET /api/scans/:id/coverage`,
+  `GET /api/targets/:id/coverage`.
+- Phase 3 (verification quality) — **v1 done**: proof-mechanism map and yield
+  (`lib/proof-mechanisms.js`); every real detector is classified. The template
+  control contract is the remaining item.
+- Phase 4 (recommendation-only planner) — **done**: `lib/planner.js`,
+  `POST /api/plan/preview`, Report page "Recommended next" card. It writes and
+  sends nothing; the authored order still runs.
+- Phase 5 (adaptive ranking) — **blocked on data**: 0 judged labels on the real
+  DB. No code change can substitute for review.
+- Research intake — **policy shipped**: `docs/research-intake.md`.
+- Session detail: `docs/HANDOFF-2026-11-18-coverage-ledger.md` and
+  `docs/HANDOFF-2026-11-18-phases-1-4.md`.
 **Purpose:** Evolve NexusBountyAgent from a collection of recon/scanning/checking stages into an evidence-led workflow that identifies relevant security gaps, recommends efficient checks, verifies candidate issues, and learns cautiously from reviewed outcomes.
 **Audience:** NexusBountyAgent maintainers and security operators.
 

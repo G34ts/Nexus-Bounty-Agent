@@ -65,13 +65,16 @@ function mockStore() {
   const findings = [];
   const events = [];
   const audits = [];
+  const experiments = [];
   return {
     findings,
     events,
     audits,
+    experiments,
     addFinding(row) { findings.push(row); return row; },
     addEvents(scanId, stage, rows) { events.push({ scanId, stage, rows }); },
     audit(action, data) { audits.push({ action, data }); },
+    addExperiment(row) { experiments.push(row); return { ...row, id: experiments.length }; },
   };
 }
 
@@ -110,18 +113,35 @@ function mockStore() {
   assert('the audit row is written', store.audits.some((row) => row.action === 'scan.library_stage'));
 
   console.log('\nunit: intrusive and role-gated templates stay out');
+  const safeStore = mockStore();
   const safe = await runLibraryStage({
     scan: { id: 'scan_library_safe', killed: false, timedOut: false },
     target,
     options: { headers: [], libraryScripts: ['cmd-injection', 'idor-cross-account'], libraryIntrusive: false },
     logDir: __dirname,
-    store: mockStore(),
+    store: safeStore,
     broadcast: () => {},
     endpoints: [`${base}/search?q=test`],
     budget: 50,
   });
   assert('intrusive template is skipped without the opt-in', safe.results.some((row) => row.id === 'cmd-injection' && row.status === 'skipped'), JSON.stringify(safe.results));
   assert('role-gated template is skipped without two roles', safe.results.some((row) => row.id === 'idor-cross-account' && row.status === 'skipped'), JSON.stringify(safe.results));
+  /* A skipped template must still leave an attempt row: otherwise coverage
+     cannot distinguish "selected but skipped" from "never considered". */
+  assert('a skipped template writes an untested attempt row',
+    safeStore.experiments.some((row) => row.detector === 'cmd-injection' && row.outcome === 'untested' && /intrusive/.test(row.reason || '')),
+    JSON.stringify(safeStore.experiments.map((row) => [row.detector, row.outcome, row.reason])));
+  assert('a role-gated skip records why it did not run',
+    safeStore.experiments.some((row) => row.detector === 'idor-cross-account' && row.outcome === 'untested'),
+    JSON.stringify(safeStore.experiments.map((row) => [row.detector, row.outcome])));
+  /* The response metadata the engine now exposes: a clean run must say what
+     answered, not just that nothing matched. */
+  assert('a completed template records the response content type',
+    store.experiments.some((row) => row.contentType && /text\/html|application\//.test(row.contentType)),
+    JSON.stringify(store.experiments.map((row) => [row.detector, row.contentType, row.responseClass]).slice(0, 6)));
+  assert('a completed template records the response class',
+    store.experiments.some((row) => row.responseClass === 'app'),
+    JSON.stringify(store.experiments.map((row) => [row.detector, row.responseClass]).slice(0, 6)));
 
   server.close();
   console.log(`\n  ${results.filter((r) => r === 'PASS').length} passed, ${failures} failed\n`);

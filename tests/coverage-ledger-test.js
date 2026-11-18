@@ -83,7 +83,7 @@ store.setReview(confirmedFinding.id, {
 
 function attempt(input) {
   return store.addExperiment({
-    scanId,
+    scanId: input.scanId || scanId,
     targetId: target.id,
     stage: input.stage || 'family',
     detector: input.detector,
@@ -114,6 +114,12 @@ attempt({ detector: 'jwt-kid', outcome: 'throttled', reason: '429 after 40 reque
 attempt({ detector: 'graphql-bola', outcome: 'untested', reason: 'no object id in the ranked endpoints', baselineRef: null, testRef: null, controlRef: null });
 /* nuclei namespaced detector: outside the library registry. */
 attempt({ detector: 'nuclei:cve-2025-0000', stage: 'nuclei', outcome: 'no-signal', controlRef: null, contentType: null });
+
+/* A second scan of the same target, with a newer family-xss attempt. Target
+   coverage must show the latest state, not the union of both scans. */
+const scanId2 = 'scan_cov_fixture_2';
+store.createScan(scanId2, target.id, {});
+attempt({ scanId: scanId2, detector: 'family-xss', outcome: 'no-signal', endpoint: 'https://coverage.example/search?q=2' });
 
 store.addAsset({ targetId: target.id, kind: 'subdomain', value: 'a.coverage.example', scanId });
 store.addAsset({ targetId: target.id, kind: 'subdomain', value: 'b.coverage.example', scanId });
@@ -255,6 +261,40 @@ async function waitForBoot(tries = 60) {
     const missing = await req('/api/scans/scan_does_not_exist/coverage');
     check('an unknown scan is 404, not an empty ledger',
       missing.status === 404 && missing.body.error === 'SCAN_NOT_FOUND', `HTTP ${missing.status}`);
+
+    const targetRes = await req(`/api/targets/${target.id}/coverage`);
+    check('target coverage answers with scope=target', targetRes.status === 200 && targetRes.body.scope === 'target',
+      `HTTP ${targetRes.status} scope=${targetRes.body.scope}`);
+    const targetXss = (targetRes.body.detectors || []).find((row) => row.id === 'family-xss');
+    check('target coverage uses the latest attempt per detector, not a sum',
+      targetXss && targetXss.state === 'tested-no-signal' && targetXss.attempts === 1,
+      targetXss ? `${targetXss.state}/${targetXss.attempts}` : 'missing');
+    const badTarget = await req('/api/targets/banana/coverage');
+    check('a non-integer target id is 400', badTarget.status === 400 && badTarget.body.error === 'INVALID_TARGET_ID',
+      `HTTP ${badTarget.status}`);
+
+    check('applicability names covered and omitted classes',
+      res.body.applicability && res.body.applicability.summary.covered >= 1 &&
+      res.body.applicability.summary.classes >= 5,
+      JSON.stringify(res.body.applicability && res.body.applicability.summary));
+
+    check('every detector carries a proof mechanism',
+      (res.body.detectors || []).some((row) => row.id === 'family-xss' && row.mechanism === 'browser-execution'),
+      JSON.stringify(((res.body.detectors || []).find((row) => row.id === 'family-xss') || {}).mechanism));
+    check('mechanism yield groups attempts and claims',
+      res.body.mechanisms && (res.body.mechanisms.rows || []).some((row) => row.id === 'browser-execution' && row.claims >= 1),
+      JSON.stringify((res.body.mechanisms && res.body.mechanisms.rows || []).map((row) => [row.id, row.attempts, row.claims])));
+
+    const report = await req(`/api/scans/${scanId}/report`);
+    check('the report payload carries the coverage ledger',
+      report.status === 200 && report.body.coverage && report.body.coverage.funnel.length === 8,
+      `HTTP ${report.status} funnel=${report.body.coverage ? report.body.coverage.funnel.length : 'none'}`);
+
+    const writeup = await req(`/api/scans/${scanId}/writeup.md`);
+    const markdown = writeup.body.raw || '';
+    check('the writeup states coverage and omissions',
+      writeup.status === 200 && markdown.includes('## Coverage') && /Classes with no attempt|Classes only partly attempted/.test(markdown),
+      `HTTP ${writeup.status} bytes=${markdown.length}`);
   } catch (err) {
     check('coverage route test ran to completion', false, String(err.message || err).slice(0, 200));
   } finally {

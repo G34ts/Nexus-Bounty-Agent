@@ -587,6 +587,23 @@ const q = {
       WHERE target_id = ? AND (last_scan = ? OR first_scan = ?)
       GROUP BY kind`
   ),
+  /* Target-level coverage uses the latest attempt per detector, not a sum over
+     scans: two scans of the same host are one current state, and adding their
+     outcomes would double-count the same surface. */
+  latestExperimentsByTarget: db.prepare(
+    `SELECT e.* FROM experiments e
+       JOIN (SELECT detector, MAX(id) AS mid FROM experiments WHERE target_id = ? GROUP BY detector) latest
+         ON latest.mid = e.id
+      ORDER BY e.detector`
+  ),
+  findingRowsByTarget: db.prepare(
+    `SELECT id, severity, title, template_id, triage, confidence,
+            technical_assessment, reporting_disposition
+       FROM findings WHERE target_id = ?`
+  ),
+  assetCountsByTarget: db.prepare(
+    `SELECT kind, COUNT(*) AS n FROM assets WHERE target_id = ? GROUP BY kind`
+  ),
   /* Suppressed candidates, not reportable findings: closed by triage or kept as
      inconclusive by a proof gate, and not yet given a human verdict. */
   reviewQueue: db.prepare(
@@ -1053,6 +1070,18 @@ const api = {
       experiments: q.experimentRowsByScan.all(String(scanId)),
       findings: q.findingRowsByScan.all(String(scanId)),
       assets: q.assetCountsByScan.all(scan.target_id, String(scanId), String(scanId)),
+    };
+  },
+
+  coverageForTarget(targetId) {
+    const target = api.getTarget(Number(targetId));
+    if (!target) return null;
+    return {
+      scan: { id: null, status: 'target', stage: null, started_at: null, finished_at: null, options: null },
+      target,
+      experiments: q.latestExperimentsByTarget.all(Number(targetId)),
+      findings: q.findingRowsByTarget.all(Number(targetId)),
+      assets: q.assetCountsByTarget.all(Number(targetId)),
     };
   },
 

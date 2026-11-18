@@ -35,6 +35,7 @@ const nucleiIngest = require('./lib/nuclei-ingest');
 const attackNames = require('./lib/attack-names');
 const ranking = require('./lib/ranking');
 const coverage = require('./lib/coverage');
+const planner = require('./lib/planner');
 const reportExport = require('./lib/report-export');
 const { endpointHost } = require('./lib/endpoints');
 const lifecycleModule = require('./lib/lifecycle');
@@ -5366,9 +5367,25 @@ function countArtifactLines(file) {
 /* Coverage ledger: what this run reached, what it attempted, what each detector
    concluded, and what is still unknown. Every number is a count over experiment,
    finding and asset rows - there is no invented security score. */
-app.get('/api/scans/:id/coverage', asyncRoute(async (req, res) => {
-  const data = store.coverageForScan(String(req.params.id));
-  if (!data) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+function registryDetectorIds() {
+  try {
+    return require('./lib/scripts/registry').list().map((tpl) => tpl.id);
+  } catch (_) {
+    return null;
+  }
+}
+
+function applicabilityFor(detectorIds) {
+  try {
+    return require('./lib/applicability').forAttempted(detectorIds || []);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function scanCoverageLedger(scanId) {
+  const data = store.coverageForScan(String(scanId));
+  if (!data) return null;
 
   /* Three different artifacts answer three different questions:
      katana.out = what the crawler discovered, endpoints.txt = what the ranking
@@ -5380,15 +5397,66 @@ app.get('/api/scans/:id/coverage', asyncRoute(async (req, res) => {
     countArtifactLines(path.join(LOG_DIR, `${data.scan.id}.endpoints.txt`)),
   ]);
 
-  let registryIds = null;
-  try {
-    registryIds = require('./lib/scripts/registry').list().map((tpl) => tpl.id);
-  } catch (_) {
-    registryIds = null;
-  }
+  return coverage.build({
+    ...data,
+    crawlArtifact,
+    endpointArtifact,
+    registryIds: registryDetectorIds(),
+    applicability: applicabilityFor(data.experiments.map((row) => row.detector)),
+    scope: 'scan',
+  });
+}
 
-  res.json({ ok: true, ...coverage.build({ ...data, crawlArtifact, endpointArtifact, registryIds }) });
+function targetCoverageLedger(targetId) {
+  const data = store.coverageForTarget(Number(targetId));
+  if (!data) return null;
+  return coverage.build({
+    ...data,
+    crawlArtifact: null,
+    endpointArtifact: null,
+    registryIds: registryDetectorIds(),
+    applicability: applicabilityFor(data.experiments.map((row) => row.detector)),
+    scope: 'target',
+  });
+}
+
+app.get('/api/scans/:id/coverage', asyncRoute(async (req, res) => {
+  const ledger = await scanCoverageLedger(req.params.id);
+  if (!ledger) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  res.json({ ok: true, ...ledger });
 }));
+
+/* Recommendation-only planning: no request, no write, no suppression. The scan
+   still runs its authored order; this route explains what looks worth testing
+   next on this target and what the estimate costs. */
+app.post('/api/plan/preview', (req, res) => {
+  const body = req.body || {};
+  const targetId = Number(body.targetId);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return res.status(400).json({ ok: false, error: 'INVALID_TARGET_ID' });
+  }
+  const target = store.getTarget(targetId);
+  if (!target) return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+  const history = store.coverageForTarget(targetId);
+  const plan = planner.plan({
+    target,
+    options: { scriptBudget: body.scriptBudget, seedUrls: [] },
+    experiments: history ? history.experiments : [],
+    assets: history ? history.assets : [],
+    limit: body.limit,
+  });
+  res.json({ ok: true, ...plan });
+});
+
+app.get('/api/targets/:id/coverage', (req, res) => {
+  const targetId = Number(req.params.id);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return res.status(400).json({ ok: false, error: 'INVALID_TARGET_ID' });
+  }
+  const ledger = targetCoverageLedger(targetId);
+  if (!ledger) return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+  res.json({ ok: true, ...ledger });
+});
 
 app.get('/api/experiments', (req, res) => {
   const detector = req.query.detector ? String(req.query.detector) : null;
@@ -6225,7 +6293,7 @@ function scanDiffFor(scan, againstScanId = null) {
 }
 
 /** One scan, assembled for a report view: counts, findings, stage timeline. */
-function buildScanReport(scanId) {
+async function buildScanReport(scanId) {
   const scan = store.getScan(scanId);
   if (!scan) return null;
 
@@ -6255,9 +6323,14 @@ function buildScanReport(scanId) {
   const logTail = tail
     .map((e) => `[${e.stage}] ${redact(String(e.line || '')).text.slice(0, 400)}`);
 
+  /* The same ledger the console renders, carried into the report payload so a
+     writeup can state what was not tested instead of implying a clean result. */
+  const coverageLedger = await scanCoverageLedger(scan.id);
+
   return {
     ok: true,
     version: require('./package.json').version,
+    coverage: coverageLedger,
     logTail,
     rawLogPath: path.join(LOG_DIR, `${scan.id}.nuclei.jsonl`),
     scan,
@@ -6282,11 +6355,11 @@ function buildScanReport(scanId) {
   };
 }
 
-app.get('/api/scans/:id/report', (req, res) => {
-  const data = buildScanReport(req.params.id);
+app.get('/api/scans/:id/report', asyncRoute(async (req, res) => {
+  const data = await buildScanReport(req.params.id);
   if (!data) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
   res.json(data);
-});
+}));
 
 /* Exports read the same model as the dashboard, so a deck can never disagree
    with the screen it was generated from. */
@@ -6298,7 +6371,7 @@ function sendExport(res, buffer, scanId, extension, contentType) {
 }
 
 app.get('/api/scans/:id/export.pdf', asyncRoute(async (req, res) => {
-  const data = buildScanReport(req.params.id);
+  const data = await buildScanReport(req.params.id);
   if (!data) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
   const buffer = await reportExport.pdf(data);
   store.audit('report.export', { scanId: req.params.id, format: 'pdf', bytes: buffer.length });
@@ -6308,8 +6381,8 @@ app.get('/api/scans/:id/export.pdf', asyncRoute(async (req, res) => {
 /* Bug-bounty writeup: the same report model, rendered against the required
    section list. A saved program profile (`?program=<slug>`) supplies that list,
    the video requirement and the excluded-class gate. */
-function writeupContext(req) {
-  const data = buildScanReport(req.params.id);
+async function writeupContext(req) {
+  const data = await buildScanReport(req.params.id);
   if (!data) return { error: 'SCAN_NOT_FOUND', status: 404 };
   const slug = String(req.query.program || '').trim();
   if (!slug) return { data, program: null };
@@ -6325,8 +6398,8 @@ function sendAttachment(res, buffer, filename, contentType) {
   res.send(buffer);
 }
 
-app.get('/api/scans/:id/writeup.md', (req, res) => {
-  const ctx = writeupContext(req);
+app.get('/api/scans/:id/writeup.md', asyncRoute(async (req, res) => {
+  const ctx = await writeupContext(req);
   if (ctx.error) return res.status(ctx.status || 400).json({ ok: false, error: ctx.error, detail: ctx.detail });
   const markdown = writeupExport.renderMarkdown(ctx.data, { program: ctx.program });
   store.audit('report.export', {
@@ -6336,10 +6409,10 @@ app.get('/api/scans/:id/writeup.md', (req, res) => {
     bytes: Buffer.byteLength(markdown),
   });
   sendAttachment(res, markdown, `nexus-${req.params.id}-writeup.md`, 'text/markdown');
-});
+}));
 
-app.get('/api/scans/:id/writeup.html', (req, res) => {
-  const ctx = writeupContext(req);
+app.get('/api/scans/:id/writeup.html', asyncRoute(async (req, res) => {
+  const ctx = await writeupContext(req);
   if (ctx.error) return res.status(ctx.status || 400).json({ ok: false, error: ctx.error, detail: ctx.detail });
   const html = writeupExport.renderHtml(ctx.data, { program: ctx.program });
   store.audit('report.export', {
@@ -6349,7 +6422,7 @@ app.get('/api/scans/:id/writeup.html', (req, res) => {
     bytes: Buffer.byteLength(html),
   });
   sendAttachment(res, html, `nexus-${req.params.id}-writeup.html`, 'text/html');
-});
+}));
 
 /* PPTX export removed: no bounty platform or client workflow consumes a slide
    deck, the Markdown/PDF report already carries the same findings, and it was
