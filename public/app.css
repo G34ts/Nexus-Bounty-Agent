@@ -1900,6 +1900,8 @@ body.is-collapsed .sidenav a { justify-content: center; padding: 10px; }
 /* Coverage ledger: a funnel of counts, never a score. A null means "no artifact",
    which is deliberately distinct from 0. */
 .report-wide { grid-column: 1 / -1; }
+.agent-copy--spaced { margin-top: 12px; }
+.agent-copy--tight { margin: 0 0 10px; }
 .badge.ok { background: rgba(61, 214, 140, 0.16); color: var(--low); }
 .coverage-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0 4px; }
 .coverage-step { border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 10px; padding: 10px 12px; }
@@ -3900,4 +3902,8 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
   .review-row { grid-template-columns: 52px minmax(0, 1fr) 140px 160px; }
   .review-row > .review-host, .review-row > .review-age { display: none; }
   .review-row--head > :nth-child(3), .review-row--head > :nth-child(5) { display: none; }
+}
+
+@media (max-width: 640px) {
+  #view-reviews, #view-burp { max-width: 100%; overflow-x: auto; }
 }

@@ -518,13 +518,20 @@ const q = {
         WHERE target_id = ? AND fingerprint = ?
         ORDER BY id ASC`
     ),
+  /* Report and console counts answer "what is open". Triage-closed rows are
+     excluded here for the same reason the findings list excludes them; leaving
+     them in made the header and the severity strip disagree. */
   findingsByScan: db.prepare(
-    `SELECT * FROM findings WHERE scan_id = ? ORDER BY
+    `SELECT * FROM findings WHERE scan_id = ?
+        AND (triage IS NULL OR triage NOT LIKE 'closed:%')
+      ORDER BY
        CASE severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Med' THEN 2 ELSE 3 END,
        id DESC`
   ),
   scanCounts: db.prepare(
-    `SELECT severity, COUNT(*) AS n FROM findings WHERE scan_id = ? GROUP BY severity`
+    `SELECT severity, COUNT(*) AS n FROM findings WHERE scan_id = ?
+        AND (triage IS NULL OR triage NOT LIKE 'closed:%')
+      GROUP BY severity`
   ),
   /* Triage-closed rows are excluded by default. The triage stage exists to stop
      a finding reaching the operator's report, and it was storing its verdict
@@ -613,7 +620,11 @@ const q = {
         AND (f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')
       ORDER BY f.id DESC LIMIT ?`
   ),
-  findingCounts: db.prepare(`SELECT severity, COUNT(*) AS n FROM findings GROUP BY severity`),
+  findingCounts: db.prepare(
+    `SELECT severity, COUNT(*) AS n FROM findings
+      WHERE (triage IS NULL OR triage NOT LIKE 'closed:%')
+      GROUP BY severity`
+  ),
 
   insertScan: db.prepare(`INSERT INTO scans (id, target_id, status, options_json) VALUES (?, ?, 'queued', ?)`),
   markScanRunning: db.prepare(`UPDATE scans SET status = 'running' WHERE id = ?`),
@@ -825,7 +836,12 @@ const api = {
     /* The previous sighting is superseded, not resolved: the bug is still there,
        we just have a newer row for it. Resolving it here would make "resolved"
        mean "we re-reported it", which is the opposite of useful. */
-    if (seenBefore && prior.lifecycle !== 'recurring') q.markFindingSuperseded.run(prior.id);
+    /* Keep a resolved sighting resolved: the reappearance is exactly what makes
+       the new row a regression, and overwriting the old row with `recurring`
+       erased that history. Recurring rows are already open, so they stay. */
+    if (seenBefore && prior.lifecycle !== 'recurring' && prior.lifecycle !== 'resolved') {
+      q.markFindingSuperseded.run(prior.id);
+    }
 
     return api.getFinding(row.id);
   },
@@ -1013,8 +1029,14 @@ const api = {
     }
     /* Evidence is redacted on the way in, not on the way out: a credential that
        reaches the table has already been copied to every backup and export. */
-    const cleaned = input.evidence ? require('../lib/redact').evidence(input.evidence) : null;
+    const redactor = require('../lib/redact');
+    const cleaned = input.evidence ? redactor.evidence(input.evidence) : null;
     const evidence = cleaned ? JSON.stringify(cleaned.evidence).slice(0, 20000) : null;
+    /* URL userinfo/query tokens and a free-text reason are evidence too; they
+       were stored verbatim because only the blob went through the redactor. */
+    const endpoint = input.endpoint ? redactor.scrub(input.endpoint) : null;
+    const param = input.param ? redactor.scrub(input.param) : null;
+    const reason = input.reason ? redactor.scrub(String(input.reason)).slice(0, 1000) : null;
     const budget = input.budget ? JSON.stringify(input.budget).slice(0, 4000) : null;
     const res = q.insertExperiment.get(
       input.scanId || input.scan_id || null,
@@ -1023,14 +1045,14 @@ const api = {
       String(input.stage || 'unknown').slice(0, 40),
       String(input.detector || 'unknown').slice(0, 160),
       input.detectorVersion || input.detector_version ? String(input.detectorVersion || input.detector_version).slice(0, 120) : null,
-      input.endpoint || null,
+      endpoint,
       input.method || null,
-      input.param || null,
+      param,
       input.identity || null,
       input.egress || null,
       input.responseClass || input.response_class || null,
       outcome,
-      input.reason ? String(input.reason).slice(0, 1000) : null,
+      reason,
       evidence,
       budget,
       input.contentType || input.content_type || null,
@@ -1059,6 +1081,26 @@ const api = {
   /* Raw material for the coverage ledger: one scan's attempts, the claims it
      produced, and the assets it discovered. Grouping and labels live in
      lib/coverage.js so the API, the console and any export read one shape. */
+  /* A target is the root of every row this tool stores. `experiments` predates
+     the foreign keys, so a cascade alone leaves orphans; delete explicitly in
+     one transaction and report what was removed. */
+  deleteTarget(id) {
+    const targetId = Number(id);
+    const target = api.getTarget(targetId);
+    if (!target) return null;
+    const tx = db.transaction(() => {
+      const reviews = db.prepare('DELETE FROM finding_reviews WHERE finding_id IN (SELECT id FROM findings WHERE target_id = ?)').run(targetId).changes;
+      const experiments = db.prepare('DELETE FROM experiments WHERE target_id = ?').run(targetId).changes;
+      const findings = db.prepare('DELETE FROM findings WHERE target_id = ?').run(targetId).changes;
+      const scans = db.prepare('DELETE FROM scans WHERE target_id = ?').run(targetId).changes;
+      const assets = db.prepare('DELETE FROM assets WHERE target_id = ?').run(targetId).changes;
+      const scripts = db.prepare('DELETE FROM script_runs WHERE target_id = ?').run(targetId).changes;
+      const removed = db.prepare('DELETE FROM targets WHERE id = ?').run(targetId).changes;
+      return { reviews, experiments, findings, scans, assets, scripts, targets: removed };
+    });
+    return { target, removed: tx() };
+  },
+
   coverageForScan(scanId) {
     const scan = q.getScan.get(String(scanId));
     if (!scan) return null;
@@ -1331,7 +1373,7 @@ const api = {
     return q.listAgentRuns.all(Number(limit));
   },
 
-  addAgentStep({ runId, iteration, scanId = null, decision, rationale, hits = 0, critical = 0, high = 0 }) {
+  addAgentStep({ runId, iteration, scanId = null, decision, rationale, hits = 0, critical = 0, high = 0, countIteration = true }) {
     q.insertAgentStep.run(
       String(runId),
       Number(iteration),
@@ -1342,7 +1384,9 @@ const api = {
       Number(critical) || 0,
       Number(high) || 0
     );
-    q.bumpAgentRun.run(String(runId));
+    /* The loop writes a dispatch row and a decision row per iteration; only one
+       of them is the iteration. Bumping on both recorded 2 for a 1-iteration run. */
+    if (countIteration) q.bumpAgentRun.run(String(runId));
     return api.getAgentRun(runId);
   },
 

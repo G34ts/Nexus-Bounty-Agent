@@ -14,6 +14,7 @@
  */
 
 const path = require('node:path');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const registry = require('../lib/scripts/registry');
 const rolesModule = require('../lib/scripts/roles');
@@ -151,6 +152,21 @@ ${template.name} · ${template.severity} · ${template.category}`);
 `);
   }
 
+  /* The CLI is a first-class surface: a run that only prints a finding leaves no
+     history, so the operator cannot compare two invocations. Record it in the
+     same table the API uses; an unavailable DB must not stop the probe. */
+  let store = null;
+  let runId = null;
+  try {
+    store = require('../database/db');
+    runId = `srun_cli_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    store.createScriptRun({ id: runId, scriptId: template.id, target: guard.url, params: args.params || {} });
+  } catch (err) {
+    console.error(`[script] history not recorded: ${String(err.message || err).slice(0, 160)}`);
+    store = null;
+    runId = null;
+  }
+
   const result = await runScript(template.id, {
     target: guard.url,
     params: args.params,
@@ -181,6 +197,29 @@ ${template.name} · ${template.severity} · ${template.category}`);
       if (finding.evidence) console.log(`  evidence: ${JSON.stringify(finding.evidence).slice(0, 600)}`);
     }
     if (!result.ok) console.error(`\nrun failed: ${result.error}`);
+  }
+
+  if (store && runId) {
+    try {
+      store.finishScriptRun(runId, {
+        status: result.ok ? 'completed' : 'failed',
+        result,
+        error: result.ok ? null : result.error,
+        requests: result.requests || 0,
+        findings: result.findings?.length || 0,
+      });
+      store.audit('script.run', {
+        runId,
+        scriptId: template.id,
+        target: guard.url,
+        status: result.ok ? 'completed' : 'failed',
+        requests: result.requests || 0,
+        findings: result.findings?.length || 0,
+        source: 'cli',
+      });
+    } catch (err) {
+      console.error(`[script] history not finalised: ${String(err.message || err).slice(0, 160)}`);
+    }
   }
 
   process.exitCode = result.ok ? 0 : 1;

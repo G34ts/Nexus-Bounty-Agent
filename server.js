@@ -326,6 +326,14 @@ function queryLimit(value, fallback, max = 1000) {
   return Math.min(n, max);
 }
 
+/* Express params and query values arrive as strings. `Number('abc')` is NaN and
+   `Number('1.5')` is a float; both used to reach SQLite, producing a 404 (or a
+   datatype mismatch) instead of a validation error. */
+function parsePositiveInt(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 /* ========================================================================== *
  * 3. Scope firewall
  * ========================================================================== */
@@ -2330,10 +2338,6 @@ function normaliseScanOptions(raw) {
     }
   }
 
-  if (options.skipStages.includes('subfinder') && !options.seedUrls.length) {
-    errors.push('seedUrls: required when subfinder is skipped (nothing else would seed the pipeline)');
-  }
-
   return { options, errors };
 }
 
@@ -2825,7 +2829,10 @@ async function runPipeline(scan, target) {
   for (const seed of options.seedUrls) {
     try {
       const host = new URL(seed).hostname.toLowerCase();
-      if (validateDiscoveredHost(host, apex).ok) seedHosts.push(host);
+      if (validateDiscoveredHost(host, apex).ok && scopeTargets.allowsHost(host).ok) seedHosts.push(host);
+      else if (validateDiscoveredHost(host, apex).ok) {
+        broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'scope-filter', data: `seed host ${host} is outside the imported program scope` });
+      }
     } catch (_) {
       /* unreachable: normaliseScanOptions already validated the URL */
     }
@@ -2876,7 +2883,9 @@ async function runPipeline(scan, target) {
 
     for (const host of readLines(out)) {
       const check = validateDiscoveredHost(host, apex, exactHost);
-      if (check.ok) accepted.push(check.host);
+      /* Host-level imported-scope gate: a DOMAIN CSV row must not admit its
+         subdomains into dnsx/httpx. Path scope is still enforced per URL. */
+      if (check.ok && scopeTargets.allowsHost(check.host).ok) accepted.push(check.host);
       else rejected += 1;
     }
     sanitizeFile(out);
@@ -4677,6 +4686,18 @@ app.post(
       options.ports = [...ports].join(',');
     }
 
+    /* Skipping subfinder is only valid once the target has been resolved: a URL
+       target contributes its own seeds, and the old check ran before that merge,
+       so "skip subfinder" + a full URL was rejected as if no seeds existed. */
+    if (options.skipStages.includes('subfinder') && !options.seedUrls.length) {
+      return res.status(400).json({
+        ok: false,
+        error: 'INVALID_OPTIONS',
+        detail: 'seedUrls: required when subfinder is skipped (nothing else would seed the pipeline)',
+        errors: ['seedUrls: required when subfinder is skipped'],
+      });
+    }
+
     // Re-vet against live DNS at execution time (scope can rot).
     const vet = await vetTarget(record.apex_domain, { targetRecord: record });
     if (!vet.ok) {
@@ -4696,6 +4717,18 @@ app.post(
         const check = validateDiscoveredHost(host, record.apex_domain);
         if (!check.ok) {
           return res.status(400).json({ ok: false, error: 'SEED_OUT_OF_SCOPE', detail: `${host}: ${check.reason}` });
+        }
+        /* An imported program list is authoritative for seeds too. Checking only
+           the apex grammar let a seed on a sibling subdomain through, and httpx
+           probed it before the URL gate ran. */
+        const imported = scopeTargets.allows(seed);
+        if (!imported.ok) {
+          store.audit('scan.rejected', { target: record.apex_domain, seed, code: 'NOT_IN_IMPORTED_SCOPE' });
+          return res.status(400).json({
+            ok: false,
+            error: 'NOT_IN_IMPORTED_SCOPE',
+            detail: `${host}: ${imported.reason}`,
+          });
         }
       }
 
@@ -5020,7 +5053,9 @@ function recommendFor(finding, proof) {
    Everything is optional. The endpoint stays additive: an old client that sends
    nothing gets exactly the nine sections it always got. */
 app.get('/api/findings/:id/template', asyncRoute(async (req, res) => {
-  const finding = store.getFinding(Number(req.params.id));
+  const findingId = parsePositiveInt(req.params.id);
+  if (findingId === null) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+  const finding = store.getFinding(findingId);
   if (!finding) return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
   const target = finding.target_id ? store.getTarget(finding.target_id) : null;
   const scan = finding.scan_id ? store.getScan(finding.scan_id) : null;
@@ -5232,7 +5267,9 @@ app.get('/api/reviews/queue', (req, res) => {
 });
 
 app.get('/api/findings/:id/reviews', (req, res) => {
-  const finding = store.getFinding(Number(req.params.id));
+  const findingId = parsePositiveInt(req.params.id);
+  if (findingId === null) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+  const finding = store.getFinding(findingId);
   if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
   const limit = queryLimit(req.query.limit, 20, 200);
   res.json({ ok: true, history: store.reviewsFor(finding.id, limit) });
@@ -5292,7 +5329,9 @@ app.patch('/api/findings/:id/review', (req, res) => {
  * decide whether a claim is reproducible without re-running the scan.
  * ------------------------------------------------------------------------ */
 app.get('/api/findings/:id/experiments', (req, res) => {
-  const finding = store.getFinding(Number(req.params.id));
+  const findingId = parsePositiveInt(req.params.id);
+  if (findingId === null) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+  const finding = store.getFinding(findingId);
   if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
   const limit = queryLimit(req.query.limit, 50, 500);
   res.json({ ok: true, experiments: store.experimentsForFinding(finding.id, limit) });
@@ -5328,7 +5367,9 @@ app.get('/api/learning/metrics', (req, res) => {
 });
 
 app.get('/api/findings/:id/reconstruct', (req, res) => {
-  const doc = store.reconstructFinding(Number(req.params.id));
+  const findingId = parsePositiveInt(req.params.id);
+  if (findingId === null) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+  const doc = store.reconstructFinding(findingId);
   if (!doc) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
   res.json({ ok: true, ...doc });
 });
@@ -5455,6 +5496,18 @@ app.post('/api/plan/preview', (req, res) => {
   res.json({ ok: true, ...plan });
 });
 
+/* Deleting a target is the only destructive data operation the console offers.
+   It removes the target's evidence, findings, scans and assets in one
+   transaction, because `experiments` has no FK cascade. */
+app.delete('/api/targets/:id', (req, res) => {
+  const targetId = parsePositiveInt(req.params.id);
+  if (targetId === null) return res.status(400).json({ ok: false, error: 'INVALID_TARGET_ID' });
+  const result = store.deleteTarget(targetId);
+  if (!result) return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+  store.audit('target.delete', { targetId, host: result.target.apex_domain, removed: result.removed });
+  res.json({ ok: true, target: result.target.apex_domain, removed: result.removed });
+});
+
 app.get('/api/targets/:id/coverage', (req, res) => {
   const targetId = Number(req.params.id);
   if (!Number.isInteger(targetId) || targetId <= 0) {
@@ -5467,10 +5520,9 @@ app.get('/api/targets/:id/coverage', (req, res) => {
 
 app.get('/api/experiments', (req, res) => {
   const detector = req.query.detector ? String(req.query.detector) : null;
-  const targetId = req.query.targetId ? Number(req.query.targetId) : null;
-  if (!detector || !targetId) {
-    return res.status(400).json({ ok: false, error: 'DETECTOR_AND_TARGET_REQUIRED' });
-  }
+  if (!detector) return res.status(400).json({ ok: false, error: 'DETECTOR_AND_TARGET_REQUIRED' });
+  const targetId = parsePositiveInt(req.query.targetId);
+  if (targetId === null) return res.status(400).json({ ok: false, error: 'INVALID_TARGET_ID' });
   const limit = queryLimit(req.query.limit, 50, 500);
   res.json({ ok: true, experiments: store.experimentsForTarget(targetId, detector, limit) });
 });
@@ -5531,7 +5583,9 @@ app.get('/api/scans/:id/diff', (req, res) => {
 });
 
 app.get('/api/findings/:id/history', (req, res) => {
-  const finding = store.getFinding(Number(req.params.id));
+  const findingId = parsePositiveInt(req.params.id);
+  if (findingId === null) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+  const finding = store.getFinding(findingId);
   if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
   if (!finding.fingerprint) {
     return res.status(409).json({ ok: false, error: 'NO_FINGERPRINT', detail: 'this finding predates lifecycle tracking' });
@@ -6283,10 +6337,19 @@ function scanDiffFor(scan, againstScanId = null) {
   /* A fingerprint that was resolved at some point and is present again is a
      regression, not a new finding. Read from the store so a restart does not
      lose the distinction. */
+  /* Only a resolution that happened *before this scan started* can make one of
+     its findings a regression. Querying the whole lifecycle table counted
+     resolutions from later scans, so comparing s2 to s1 marked a new s2 finding
+     "regressed" because s3 had resolved it afterwards. */
+  const scanStartedAt = new Date(scan.started_at).getTime();
   const resolvedHistory = new Set(
     store
       .findingsByLifecycle('resolved', 1000)
-      .filter((row) => row.target_id === scan.target_id && row.fingerprint)
+      .filter((row) => row.target_id === scan.target_id && row.fingerprint && row.resolved_at)
+      .filter((row) => {
+        const resolvedAt = new Date(row.resolved_at).getTime();
+        return Number.isFinite(resolvedAt) && resolvedAt < scanStartedAt;
+      })
       .map((row) => row.fingerprint)
   );
 
@@ -6556,6 +6619,7 @@ async function runAgentLoop({ runId, target, goal, maxIterations }) {
         scanId,
         decision: 'scanning',
         rationale: `Iteration ${iteration} dispatched · severity ${options.severity} · ${options.maxEndpoints} endpoints · depth ${options.katanaDepth} · ${options.timeoutMinutes}m budget.`,
+        countIteration: false,
       });
       await waitForScan(scanId, Date.now() + options.timeoutMinutes * 60_000 + 180_000);
       const counts = store.severityCountsForScan(scanId);

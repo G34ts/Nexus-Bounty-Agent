@@ -200,9 +200,9 @@ store.close();
 
 /* ---------------------------------------------------------------- http */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-function req(pathname) {
+function req(pathname, { method = 'GET' } = {}) {
   return new Promise((resolve) => {
-    const r = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method: 'GET', timeout: 15_000 }, (res) => {
+    const r = http.request({ host: '127.0.0.1', port: PORT, path: pathname, method, timeout: 15_000 }, (res) => {
       let data = '';
       res.on('data', (c) => { data += c; });
       res.on('end', () => {
@@ -274,6 +274,15 @@ async function waitForBoot(tries = 60) {
     check('a non-integer target id is 400', badTarget.status === 400 && badTarget.body.error === 'INVALID_TARGET_ID',
       `HTTP ${badTarget.status}`);
 
+    /* INPUT-03: a float query value and a NaN path id must be validation errors,
+       not a 200 or a 404 from SQLite receiving NaN. */
+    const floatTarget = await req('/api/experiments?detector=xss&targetId=1.5');
+    check('a float targetId is 400', floatTarget.status === 400 && floatTarget.body.error === 'INVALID_TARGET_ID',
+      `HTTP ${floatTarget.status}`);
+    const badFinding = await req('/api/findings/abc/reviews');
+    check('a non-integer finding path is 400', badFinding.status === 400 && badFinding.body.error === 'INVALID_FINDING_ID',
+      `HTTP ${badFinding.status}`);
+
     check('applicability names covered and omitted classes',
       res.body.applicability && res.body.applicability.summary.covered >= 1 &&
       res.body.applicability.summary.classes >= 5,
@@ -298,6 +307,13 @@ async function waitForBoot(tries = 60) {
 
     const writeup = await req(`/api/scans/${scanId}/writeup.md`);
     const markdown = writeup.body.raw || '';
+    const deleted = await req(`/api/targets/${target.id}`, { method: 'DELETE' });
+    check('deleting a target removes its evidence in one call',
+      deleted.status === 200 && deleted.body.ok === true && deleted.body.removed.experiments >= 6,
+      `HTTP ${deleted.status} removed=${JSON.stringify(deleted.body.removed || {})}`);
+    const gone = await req(`/api/targets/${target.id}/coverage`);
+    check('the deleted target has no coverage record', gone.status === 404, `HTTP ${gone.status}`);
+
     check('the writeup states coverage and omissions',
       writeup.status === 200 && markdown.includes('## Coverage') && /Classes with no attempt|Classes only partly attempted/.test(markdown),
       `HTTP ${writeup.status} bytes=${markdown.length}`);

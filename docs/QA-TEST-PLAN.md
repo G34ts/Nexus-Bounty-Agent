@@ -40,7 +40,7 @@ Read this before running anything.
 ### 0.1 Executing this plan with Gemini 4 Carbon
 
 This plan is written to be executed by an LLM QA agent, not only read by a human.
-The machine-readable objective list is `docs/qa-objectives.csv` (123 rows:
+The machine-readable objective list is `docs/qa-objectives.csv` (125 rows:
 `id, group, objective, method, pass_criterion`).
 
 **Role for the agent:** you are the QA executor. You run the commands, observe
@@ -370,7 +370,7 @@ defect log and traceability matrix. `$BASE` = `http://127.0.0.1:3901`.
 
 | ID | Objective | Method | Pass criterion |
 |---|---|---|---|
-| COV-01 | Funnel keys and order | `GET /api/scans/:id/coverage` | `assets, crawled, ranked, parameterised, attempted, candidates, confirmed, reportable` in order |
+| COV-01 | Funnel keys and order | `GET /api/scans/:id/coverage` | `assets, crawled, endpoints, parameterised, attempted, candidates, confirmed, reportable` in order (labels: `Endpoints ranked`) |
 | COV-02 | A missing artifact is null, not zero | scan without `katana.out`/`endpoints.txt` | `value:null` + “no artifact” note |
 | COV-03 | Crawl counts are streamed correctly | 2M-line synthetic `katana.out` | line count exact, memory bounded, <2 s |
 | COV-04 | State precedence is stable | fixture with proven+clean, filtered-only, untested-only | proven > refuted > throttled > filtered > untested > inconclusive > no-signal |

@@ -19,6 +19,7 @@ SCOPE-09,B — Scope and authorization gates (SCOPE),Out-of-scope list wins over
 SCOPE-10,B — Scope and authorization gates (SCOPE),Scope re-check at scan start,"submit, edit scope to exclude, start","rejected at start, not only at submission"
 SCOPE-11,B — Scope and authorization gates (SCOPE),CLI uses the same gate,`npm run script -- family-xss --target https://out-of-scope.example`,refused with the same code as the API
 SCOPE-12,B — Scope and authorization gates (SCOPE),Imported policy cannot be bypassed by a seed,"import a CSV, seed a non-asset host",`NOT_IN_IMPORTED_SCOPE`
+INPUT-01,C — Input validation and injection resistance (INPUT),Target metacharacters never reach a shell,"8 payloads (`;id`, `$(id)`, backticks, ` | id`, newline, quotes)",all 4xx; no process spawned; audit row each
 INPUT-02,C — Input validation and injection resistance (INPUT),"Numeric query parameters are parsed, not coerced","`?limit=abc`, `?limit=-5`, `?limit=1e9`","200 with clamped default, never 500"
 INPUT-03,C — Input validation and injection resistance (INPUT),Non-integer ids are 400,"`/api/findings/abc`, `/api/experiments?targetId=abc`, `/api/targets/abc/coverage`","400 typed error, not SQLite `datatype mismatch`"
 INPUT-04,C — Input validation and injection resistance (INPUT),Scan options are bounded,"`rateLimit:0/9999`, `timeoutMinutes:0`, `maxEndpoints:1`",400 `INVALID_OPTIONS` naming the field
@@ -105,6 +106,7 @@ SELF-02,L — Tool security posture (SELF),Security headers,`curl -I`,"CSP `defa
 SELF-03,L — Tool security posture (SELF),Audit coverage,"rejected target, scan start/finish/kill, finding, review, export",each leaves an `audit_log` row
 SELF-04,L — Tool security posture (SELF),Credentials are not persisted,scan with role/header sentinel; grep DB + logs,zero sentinel hits outside memory
 SELF-05,L — Tool security posture (SELF),Redaction on every sink,"sentinel in proof; read terminal frames, DB, artifacts",`[REDACTED]` everywhere
+SELF-06,L — Tool security posture (SELF),No secrets in the repo,"`git grep -nE ""AKIA | BEGIN (RSA | OPENSSH) | password\\s*=""`","only fixtures/placeholders, documented"
 SELF-07,L — Tool security posture (SELF),CORS posture,cross-origin `Origin`,not reflected; no `Access-Control-Allow-Origin: *` with credentials
 SELF-08,L — Tool security posture (SELF),Static files cannot escape the root,"request `/../server.js`, encoded traversal","404, never source"
 DATA-01,M — Data lifecycle and migrations (DATA),Migration on an old DB,"copy a pre-column DB, boot","columns added, existing rows intact"

@@ -3719,9 +3719,14 @@ const PAGES = {
     for (const [level, cls] of levels) {
       const count = state.counts[level] || 0;
       const pct = total ? Math.round((count / total) * 100) : 0;
+      const bar = h('div', { class: `rr-bar ${cls}` }, h('i'));
+      /* A style="width:…" attribute is blocked by style-src 'self' (and the
+         bar silently stays full width). CSSOM assignment is not an inline
+         attribute, so the width survives the policy. */
+      bar.firstChild.style.width = `${pct}%`;
       host.append(h('div', { class: 'report-row' },
         h('span', { class: 'rr-label', text: level }),
-        h('div', { class: `rr-bar ${cls}` }, h('i', { style: `width:${pct}%` })),
+        bar,
         h('span', { class: 'rr-count', text: String(count) })
       ));
     }
@@ -3921,6 +3926,17 @@ function renderDrawerBody() {
           h('h3', { text: 'Extracted evidence' }),
           h('pre', { class: 'rawpre', text: proof.extracted.join('\n') })
         ) : null,
+        h('div', { class: 'drawer-section' },
+          h('h3', { text: 'Evidence record' }),
+          h('p', { class: 'drawer-copy' },
+            h('a', {
+              href: `/api/findings/${encodeURIComponent(finding.id)}/reconstruct`,
+              target: '_blank',
+              rel: 'noreferrer noopener',
+              text: 'Open the reconstructable attempt record',
+            })
+          )
+        ),
         reviewSection(finding),
         h('p', { class: 'drawer-note', text: 'Findings are unverified until you reproduce them. Severity comes from the template, not from this host.' })
       );
@@ -4900,7 +4916,11 @@ function renderDrawerBody() {
          a reviewer must look at - proven, inconclusive, filtered, untested. */
       const rows = (data.detectors || []).filter((row) => row.state !== 'tested-no-signal').slice(0, 12);
       if (!rows.length) {
-        detectorsHost.append(h('li', {}, h('span', { text: 'Every attempted detector reached the app and saw no signal.' })));
+        detectorsHost.append(h('li', {}, h('span', {
+          text: (data.detectors && data.detectors.length)
+            ? 'Every attempted detector reached the app and saw no signal.'
+            : 'No detectors were attempted in this scan.',
+        })));
       }
       for (const row of rows) {
         detectorsHost.append(h('li', {},

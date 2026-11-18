@@ -593,7 +593,7 @@
               <div><dt>server</dt><dd id="burp-server">—</dd></div>
               <div><dt>tools</dt><dd id="burp-tools">—</dd></div>
             </dl>
-            <p class="agent-copy" style="margin-top:12px">
+            <p class="agent-copy agent-copy--spaced">
               Point <code>BURP_MCP_URL</code> at the MCP Server extension (default
               <code>http://127.0.0.1:9876/sse</code>) or set <code>config/burp.json</code>.
             </p>
@@ -667,7 +667,7 @@ Host: target
             <button class="btn ghost sm" id="btn-burp-mark" type="button">Mark position</button>
           </div>
           <div class="card-body">
-            <p class="agent-copy" style="margin:0 0 10px">
+            <p class="agent-copy agent-copy--tight">
               Wrap the value to fuzz in <code>§payload§</code> markers — Burp treats each
               marker as an insertion point. The request is handed to Intruder as-is; the
               attack itself runs in Burp where the payload set and threads live.

@@ -152,6 +152,13 @@ async function waitForBoot(tries = 60) {
     const page = await launched.browser.newPage({ viewport: { width: 1440, height: 900 } });
     const errors = [];
     page.on('pageerror', (err) => errors.push(String(err.message || err)));
+    /* CSP violations are console errors, not pageerrors; the severity bars used
+       to be silently forced to full width by a blocked inline style attribute. */
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && /Content Security Policy|securitypolicyviolation/i.test(msg.text())) {
+        errors.push(`CSP: ${msg.text().slice(0, 160)}`);
+      }
+    });
 
     await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'domcontentloaded' });
     await page.click('a[data-view="report"]');
@@ -190,7 +197,18 @@ async function waitForBoot(tries = 60) {
     const targetScope = await page.evaluate(() => (document.getElementById('coverage-applicability') || {}).textContent || '');
     check('the target-scope toggle switches to the target ledger', /Target-wide/.test(targetScope), targetScope.slice(0, 80));
 
-    check('no page errors', errors.length === 0, errors.slice(0, 2).join(' | '));
+    /* Mobile: a wide table must scroll inside its view, not widen the page. */
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click('a[data-view="reviews"]');
+    await page.waitForTimeout(300);
+    const reviewsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check('reviews view has no page overflow at 390px', reviewsOverflow === 0, String(reviewsOverflow));
+    await page.click('a[data-view="burp"]');
+    await page.waitForTimeout(300);
+    const burpOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check('burp view has no page overflow at 390px', burpOverflow === 0, String(burpOverflow));
+
+    check('no page errors and no CSP violations', errors.length === 0, errors.slice(0, 2).join(' | '));
     await launched.browser.close();
   } catch (err) {
     check('UI test ran to completion', false, String(err.message || err).slice(0, 200));

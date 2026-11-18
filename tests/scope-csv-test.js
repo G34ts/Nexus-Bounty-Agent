@@ -75,6 +75,14 @@ test('import classifies rows and drops the duplicate', () => {
   eq(result.summary.byType.DOMAIN, 1, 'domain rows');
 });
 
+test('host gate: DOMAIN stays exact, WILDCARD admits subdomains, URL admits its host', () => {
+  assert(scope.allowsHost('staging.example.net').ok, 'DOMAIN host allowed');
+  assert(!scope.allowsHost('sub.staging.example.net').ok, 'DOMAIN subdomain rejected');
+  assert(scope.allowsHost('api.example.com').ok, 'WILDCARD subdomain allowed');
+  assert(scope.allowsHost('test.example.eu').ok, 'URL host allowed before a path is chosen');
+  assert(!scope.allowsHost('other.example.eu').ok, 'unlisted host rejected');
+});
+
 test('URL rows constrain the path, and a sibling path is out', () => {
   const doc = scope.readDoc();
   assert(scope.match(doc.entries, 'https://portal.example.org/en/stocks'), 'exact URL matches');

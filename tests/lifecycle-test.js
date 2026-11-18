@@ -282,12 +282,13 @@ test('a bug that comes back is regressed, not new', () => {
 
 test('history returns every sighting in order', () => {
   const history = store.historyFor(target.id, first.fingerprint);
-  /* scan_1 was superseded by scan_2 (recurring), then closed by the reconcile
-     after scan_3 (resolved), then came back in scan_4 (regressed). The history
-     is the audit trail of that sequence, not a snapshot. */
+  /* Both sightings were absent from scan_3, so both are resolved; scan_4 is a
+     new regressed sighting. Keeping the previous sighting resolved is what makes
+     the regression detectable - rewriting it to `recurring` erased the only
+     record that the bug had once been closed. */
   assert.deepStrictEqual(
     history.map((r) => `${r.scan_id}:${r.lifecycle}`),
-    ['scan_1:resolved', 'scan_2:recurring', 'scan_4:regressed']
+    ['scan_1:resolved', 'scan_2:resolved', 'scan_4:regressed']
   );
 });
 

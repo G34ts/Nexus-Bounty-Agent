@@ -191,6 +191,31 @@ check('the record is marked as redacted', secret.redacted === 1);
 check('a long body is truncated, not stored whole', JSON.stringify(stored).length < 4000,
   `bytes=${JSON.stringify(stored).length}`);
 
+/* String leaves are evidence too: a URL with userinfo, a Bearer token in a
+   free-text reason, and an Authorization header inside a rawRequest were all
+   stored verbatim while only object keys were stripped. */
+const SENTINEL = 'S3NT1NEL-credential-value';
+const edge = store.addExperiment({
+  scanId: scan.id,
+  targetId: target.id,
+  stage: 'library',
+  detector: 'edge-redaction',
+  detectorVersion: 'nexus/0.7.3',
+  outcome: 'no-signal',
+  endpoint: `https://user:${SENTINEL}@edge.example/path?token=${SENTINEL}`,
+  reason: `replayed with Authorization: Bearer ${SENTINEL}`,
+  evidence: {
+    rawRequest: `GET /path HTTP/1.1\r\nAuthorization: Bearer ${SENTINEL}\r\nCookie: sid=${SENTINEL}`,
+    curl: `curl -H "Authorization: Bearer ${SENTINEL}" https://u:${SENTINEL}@edge.example/path`,
+    snippet: `eyJhbGciOiJIUzI1NiJ9.${SENTINEL}.signature`,
+    nested: [{ note: `api_key=${SENTINEL}` }],
+  },
+});
+const edgeStored = JSON.stringify(store.getExperiment(edge.id));
+check('endpoint, reason and string evidence are scrubbed', !edgeStored.includes(SENTINEL),
+  edgeStored.slice(0, 240));
+check('the endpoint keeps its host after userinfo redaction', edgeStored.includes('edge.example'));
+
 /* --------------------------- release-rule metrics ----------------------- */
 /* Judge the linked finding so precision has something to divide. */
 store.setReview(finding.id, { technical_assessment: 'confirmed', reporting_disposition: 'eligible', reason: 'fixture' });
