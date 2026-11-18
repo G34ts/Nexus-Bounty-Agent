@@ -74,6 +74,10 @@ Closed in the follow-up pass:
    the lab and asserts the `script_runs` row.
 5. **The WebSocket 20k cap notice is persisted** to `scan_events` as an operator
    line, so a reload keeps it.
+6. **Two-account access-control identities have a console surface.** The advanced
+   panel takes owner/attacker cookies and the scan payload carries them to the
+   existing IDOR/BOLA templates. Browser-verified: 2 roles, both cookies present
+   in `POST /api/scan/start`. Secrets stay in memory for that scan only.
 
 Still open:
 

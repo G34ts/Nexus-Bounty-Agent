@@ -306,6 +306,20 @@
                   </div>
 
                   <fieldset class="skipset">
+                    <legend>Access-control identities (two accounts)</legend>
+                    <div class="field field--tight">
+                      <label for="roles">Roles JSON</label>
+                      <textarea class="input" id="roles" rows="4" spellcheck="false"
+                                placeholder='[{"name":"owner","cookie":"session=A"},{"name":"attacker","cookie":"session=B"}]'></textarea>
+                      <p class="hint">
+                        Two real identities turn IDOR/BOLA from a guess into a proof: the cross-account templates
+                        read an object as its owner, then as the other account. <code>anon</code> is built in.
+                        Held in memory for this scan only — never stored, never logged.
+                      </p>
+                    </div>
+                  </fieldset>
+
+                  <fieldset class="skipset">
                     <legend>Login (authenticated scan)</legend>
                     <div class="grid-2">
                       <div class="field field--tight">

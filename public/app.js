@@ -4276,6 +4276,17 @@ function renderDrawerBody() {
       activeProbe: Boolean($('active-probe')?.checked),
       /* New capabilities. Each is opt-in because each is expensive: a browser
          launch, a parameter sweep, and a listener respectively. */
+      roles: (() => {
+        const raw = $('roles') ? $('roles').value.trim() : '';
+        if (!raw) return undefined;
+        try {
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed) && typeof parsed !== 'object') throw new Error('expected an array or object');
+          return parsed;
+        } catch (err) {
+          throw new Error(`roles: invalid JSON (${String(err.message || err).slice(0, 80)})`);
+        }
+      })(),
       xssProof: Boolean($('xss-proof')?.checked),
       paramMine: Boolean($('param-mine')?.checked),
       jsMine: $('js-mine') ? Boolean($('js-mine').checked) : true,
