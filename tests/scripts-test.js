@@ -53,6 +53,8 @@ const CASES = [
   ['host-header-injection', '/reset', {}],
   ['cache-poisoning', '/cached', { path: '/cached' }],
   ['xss-reflect', '/xss', {}],
+  ['unicode-normalization-bypass', '/norm', { path: '/norm' }],
+  ['hpp-parser-differential', '/hpp', { path: '/hpp' }],
   ['crlf-injection', '/crlf', {}],
   ['sqli-error', '/sqli', {}],
   ['sqli-boolean', '/sqli', {}],
@@ -182,6 +184,26 @@ function startLab() {
       assert(`template ${id} proves its class`, good, `${result.findings.length} finding(s), ${result.requests} request(s)${result.error ? `, ${result.error}` : ''}`);
     }
     assert('all templates fired on the lab', passes === CASES.length, `${passes}/${CASES.length}`);
+
+    const normSafe = await engine.runScript('unicode-normalization-bypass', {
+      target: `${BASE}/norm-safe`,
+      params: { path: '/norm-safe' },
+      maxRequests: 40,
+      runTimeoutMs: 20_000,
+    });
+    assert('unicode-normalization-bypass reports nothing when the backend escapes after NFKC',
+      normSafe.ok && normSafe.findings.length === 0,
+      `${normSafe.findings.length} finding(s), ${normSafe.requests} request(s)`);
+
+    const hppSafe = await engine.runScript('hpp-parser-differential', {
+      target: `${BASE}/hpp-safe`,
+      params: { path: '/hpp-safe' },
+      maxRequests: 40,
+      runTimeoutMs: 20_000,
+    });
+    assert('hpp-parser-differential reports nothing when the selected slot is escaped',
+      hppSafe.ok && hppSafe.findings.length === 0,
+      `${hppSafe.findings.length} finding(s), ${hppSafe.requests} request(s)`);
 
     /* ---------------------------------------------------------------- *
      * Clean-negative controls: every second-generation template has a

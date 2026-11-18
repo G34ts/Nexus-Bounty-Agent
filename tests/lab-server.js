@@ -265,6 +265,15 @@ const ROUTES = new Map();
 
 const route = (method, path, handler) => ROUTES.set(`${method} ${path}`, handler);
 
+/* The lab's deliberately naive filter: ASCII angle brackets are escaped, other
+   characters pass through. /norm then normalizes NFKC, which is the bug. */
+const escapeAngles = (value) => String(value)
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
 /* ---- discovery ---- */
 route('GET', '/', (req, res) => {
   const map = [...ROUTES.keys()].sort().map((k) => k);
@@ -275,6 +284,41 @@ route('GET', '/', (req, res) => {
 route('GET', '/xss', (req, res) => {
   const q = new URL(req.url, 'http://x').searchParams.get('q') || '';
   reply(res, 200, page('search', `<div id="out">Results for: ${q}</div>`));
+});
+
+/* Unicode normalization differential: a filter that checks ASCII brackets,
+   then a backend that normalizes fullwidth brackets into real markup. */
+route('GET', '/norm', (req, res) => {
+  const q = new URL(req.url, 'http://x').searchParams.get('q') || '';
+  const filtered = /[<>]/.test(q) ? escapeAngles(q) : q.normalize('NFKC');
+  reply(res, 200, page('normalization', `<div id="out">Result: ${filtered}</div>`));
+});
+
+/* Parameter pollution: the filter checks the first `q`, the renderer uses the
+   last one. A payload in the last slot never reaches the filter. */
+route('GET', '/hpp', (req, res) => {
+  const values = new URL(req.url, 'http://x').searchParams.getAll('q');
+  if (values.length && /[<>]/.test(values[0])) {
+    return reply(res, 403, page('normalization', '<div id="out">blocked by filter</div>'));
+  }
+  const rendered = values.length ? values[values.length - 1] : '';
+  reply(res, 200, page('normalization', `<div id="out">Result: ${rendered}</div>`));
+});
+
+/* The hardened sibling: same first-value filter, but the last value is escaped. */
+route('GET', '/hpp-safe', (req, res) => {
+  const values = new URL(req.url, 'http://x').searchParams.getAll('q');
+  if (values.length && /[<>]/.test(values[0])) {
+    return reply(res, 403, page('normalization', '<div id="out">blocked by filter</div>'));
+  }
+  const rendered = values.length ? escapeAngles(values[values.length - 1]) : '';
+  reply(res, 200, page('normalization', `<div id="out">Result: ${rendered}</div>`));
+});
+
+/* The hardened sibling: normalize first, escape after. */
+route('GET', '/norm-safe', (req, res) => {
+  const q = new URL(req.url, 'http://x').searchParams.get('q') || '';
+  reply(res, 200, page('normalization', `<div id="out">Result: ${escapeAngles(q.normalize('NFKC'))}</div>`));
 });
 
 route('GET', '/xss/attr', (req, res) => {

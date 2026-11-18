@@ -1,0 +1,55 @@
+# Parser / normalization differentials — 2026-11-18
+
+## Why this cluster
+
+A WAF and the backend often parse the same request differently. Scanning the
+payload the WAF expects to see tests the WAF, not the application. These two
+templates put the payload where the filter is not looking, and only report when
+the response proves the disagreement.
+
+## Shipped
+
+### `unicode-normalization-bypass`
+
+- Sends `＜img src=x onerror=alert(1)＞` (U+FF1C/U+FF1E).
+- Baseline: the ASCII payload must be escaped or rejected first. If it is
+  already live, this is ordinary reflected XSS and `xss-reflect` owns it.
+- Proof: the response contains the ASCII `<img …>` tag that was never sent, and
+  `util.inertContext` says it is live in the parsed markup.
+- Refuses: fullwidth echoed unchanged (no normalization), normalized tag inside
+  a textarea/comment/attribute, or no reflection.
+
+### `hpp-parser-differential`
+
+- Control: singleton payload must be escaped/rejected.
+- Maps the parser with `q=nexus-hpp-first&q=nexus-hpp-second`; exactly one
+  marker must appear.
+- Attack: payload in the slot the application uses, safe marker in the other.
+- Proof: live payload in the selected slot after the filter saw the safe value.
+- Refuses: both markers present/absent (concatenation or no selection), payload
+  not reflected, or inert context.
+
+## Fixtures
+
+- `/norm` — ASCII brackets escaped, fullwidth normalized NFKC, rendered raw.
+- `/norm-safe` — normalized then escaped.
+- `/hpp` — filter checks the first `q`, renderer uses the last.
+- `/hpp-safe` — same filter, selected value escaped.
+
+All four are local-only lab routes; no public target is contacted.
+
+## Verification
+
+- `tests/scripts-test.js`: 51/51 templates fire; both new templates report on
+  the vulnerable fixture and report **zero** on the hardened sibling.
+- Full `npm test` exit 0.
+
+## Limits / next
+
+- The normalization template covers NFKC compatibility characters (fullwidth
+  brackets). Other normalization forms and multi-pass decoder chains are not
+  covered yet.
+- Duplicate JSON keys and null-byte truncation are the next parser checks; they
+  need body/upload primitives, not just query strings.
+- These are verifiers, not fuzzers: each run is 2–3 requests and stops at the
+  first non-proof.
