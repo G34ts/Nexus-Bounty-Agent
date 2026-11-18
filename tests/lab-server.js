@@ -294,6 +294,34 @@ route('GET', '/norm', (req, res) => {
   reply(res, 200, page('normalization', `<div id="out">Result: ${filtered}</div>`));
 });
 
+/* Duplicate JSON key: the validator reads the first `role`, JSON.parse keeps
+   the last one. The safe route scans every occurrence before accepting. */
+route('POST', '/api/dup-profile', async (req, res) => {
+  const raw = await readBody(req);
+  const first = raw.match(/"role"\s*:\s*"([^"]*)"/);
+  if (first && first[1] === 'admin') {
+    return reply(res, 400, JSON.stringify({ error: 'role not permitted' }), { 'Content-Type': 'application/json' });
+  }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch (_) {
+    return reply(res, 400, JSON.stringify({ error: 'invalid json' }), { 'Content-Type': 'application/json' });
+  }
+  reply(res, 200, JSON.stringify({ role: parsed.role || null }), { 'Content-Type': 'application/json' });
+});
+
+route('POST', '/api/dup-profile-safe', async (req, res) => {
+  const raw = await readBody(req);
+  const values = [...raw.matchAll(/"role"\s*:\s*"([^"]*)"/g)].map((m) => m[1]);
+  if (values.includes('admin')) {
+    return reply(res, 400, JSON.stringify({ error: 'role not permitted' }), { 'Content-Type': 'application/json' });
+  }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch (_) {
+    return reply(res, 400, JSON.stringify({ error: 'invalid json' }), { 'Content-Type': 'application/json' });
+  }
+  reply(res, 200, JSON.stringify({ role: parsed.role || null }), { 'Content-Type': 'application/json' });
+});
+
 /* Workflow: the final step is supposed to require the token issued by the
    prerequisite. The vulnerable route ignores it; the safe route enforces it. */
 route('GET', '/checkout/start', (req, res) => {

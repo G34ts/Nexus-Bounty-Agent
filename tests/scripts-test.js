@@ -56,6 +56,7 @@ const CASES = [
   ['unicode-normalization-bypass', '/norm', { path: '/norm' }],
   ['hpp-parser-differential', '/hpp', { path: '/hpp' }],
   ['workflow-step-skip', '/checkout/complete', {}],
+  ['json-duplicate-key', '/api/dup-profile', {}],
   ['crlf-injection', '/crlf', {}],
   ['sqli-error', '/sqli', {}],
   ['sqli-boolean', '/sqli', {}],
@@ -215,6 +216,16 @@ function startLab() {
     assert('workflow-step-skip reports nothing when the final step enforces the token',
       workflowSafe.ok && workflowSafe.findings.length === 0,
       `${workflowSafe.findings.length} finding(s), ${workflowSafe.requests} request(s)`);
+
+    const dupSafe = await engine.runScript('json-duplicate-key', {
+      target: `${BASE}/api/dup-profile-safe`,
+      params: { path: '/api/dup-profile-safe' },
+      maxRequests: 40,
+      runTimeoutMs: 20_000,
+    });
+    assert('json-duplicate-key reports nothing when every occurrence is validated',
+      dupSafe.ok && dupSafe.findings.length === 0,
+      `${dupSafe.findings.length} finding(s), ${dupSafe.requests} request(s)`);
 
     /* ---------------------------------------------------------------- *
      * Clean-negative controls: every second-generation template has a

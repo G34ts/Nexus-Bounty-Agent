@@ -74,3 +74,24 @@ safe route.
 
 Next parser/state checks that still need new primitives: duplicate JSON keys,
 null-byte truncation, and multi-endpoint race windows.
+
+
+---
+
+## Follow-up shipped: `json-duplicate-key`
+
+Three POSTs prove the parser disagreement:
+
+1. baseline `{"role":"user"}` is accepted as user;
+2. control `{"role":"admin"}` alone is refused (otherwise mass assignment owns
+   the finding);
+3. attack `{"role":"user","role":"admin"}` comes back as admin.
+
+Fixture: `/api/dup-profile` validates the first `role` and `JSON.parse` applies
+the last; `/api/dup-profile-safe` scans every occurrence. The validator returns
+`400` with `{"error":"role not permitted"}` rather than `403 "forbidden"`,
+because the engine's WAF classifier correctly treats that body as a block page
+and would suppress a legitimate comparison.
+
+`scripts-test` now 53/53 templates firing, with a zero-finding control on the
+safe route.
