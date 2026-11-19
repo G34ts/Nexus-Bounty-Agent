@@ -233,6 +233,20 @@ function request(port, method, pathname, body) {
     && withControl.body.finding.reporting_disposition === 'eligible',
     `HTTP ${withControl.status}`);
 
+  /* ---- experiment-backed labels ---- */
+  check('a refuted verdict attaches a triage experiment', store.hasExperiment(batchA.id) === true);
+  check('a manual-confirmation verify attaches a triage experiment', store.hasExperiment(candidate.id) === true);
+  check('an informational verdict does not become a training label', store.hasExperiment(infoRow.id) === false);
+  const training = store.trainingLabelRows();
+  check('precision and ranking read the same experiment-backed labels',
+    training.some((row) => row.template_id === 'fixture' && row.technical_assessment === 'refuted')
+    && !training.some((row) => row.template_id === 'fixture' && row.reporting_disposition === 'informational'),
+    `${training.length} training row(s)`);
+  const precisionApi = await request(port, 'GET', '/api/precision');
+  check('the precision API uses training labels', precisionApi.status === 200
+    && precisionApi.body.rows.every((row) => row.labels === row.confirmed + row.refuted),
+    `HTTP ${precisionApi.status}`);
+
   console.log(`\n  ${passed} passed, ${failures.length} failed`);
   try { server.close(); } catch (_) { /* already closed */ }
   process.exit(failures.length ? 1 : 0);

@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22.x]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Cache derived CVE index
+        uses: actions/cache@v4
+        with:
+          path: config/.cache
+          key: cve-index-${{ runner.os }}-${{ hashFiles('config/kb/cves.json', 'tools/build-kb.py') }}
+          restore-keys: |
+            cve-index-${{ runner.os }}-
+
+      - name: Rebuild knowledge base if the index is missing or stale
+        run: |
+          npm run kb:cves
+          npm run cve:catalog
+
+      - name: Test gate
+        run: npm test

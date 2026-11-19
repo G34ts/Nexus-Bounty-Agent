@@ -3936,6 +3936,9 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 .reason-chip.active { border-color: var(--accent); color: var(--accent); background: rgba(255, 94, 0, 0.1); }
 .proof-batch-actions { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); gap: 8px; align-items: center; }
 .review-sev-cell, .review-sev-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.precision-list { display: grid; gap: 4px; padding: 8px 10px; }
+.precision-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 60px 110px; gap: 10px; align-items: center; padding: 6px 4px; border-bottom: 1px solid var(--line-2); font-size: 12px; }
+.precision-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 640px) {
   .proof-batch-actions { grid-template-columns: 1fr 1fr; }
   .proof-batch-actions .input { grid-column: 1 / -1; }

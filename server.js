@@ -31,6 +31,8 @@ const hunt = require('./lib/hunt');
 const checklist = require('./lib/checklist');
 const waf = require('./lib/waf');
 const browserSession = require('./lib/browser-session');
+const browserLauncher = require('./lib/browser');
+const netHarvest = require('./lib/net-harvest');
 const nucleiIngest = require('./lib/nuclei-ingest');
 const attackNames = require('./lib/attack-names');
 const ranking = require('./lib/ranking');
@@ -2217,6 +2219,8 @@ function normaliseScanOptions(raw) {
   options.xssProof = body.xssProof === true;
   options.paramMine = body.paramMine === true;
   options.paramMineAuto = body.paramMineAuto !== false;
+  options.netHarvest = body.netHarvest === true;
+  options.netHarvestAuto = body.netHarvestAuto !== false;
   options.jsMine = body.jsMine !== false;
 
   /* Out-of-band listener controls. A domain is validated as a bare hostname -
@@ -2247,10 +2251,11 @@ function normaliseScanOptions(raw) {
      skipped. Off by default: it sends attack payloads. */
   options.scriptStage = body.scriptStage === true;
 
-  /* Optional Script Library stage. The safe subset runs automatically; the
-     intrusive set is a separate opt-in because it changes state on the target.
+  /* Script Library stage. The safe subset now runs by default: a scan that
+     never exercises a verifier is not testing the library. Intrusive templates
+     remain a separate opt-in because they change state on the target.
      `libraryScripts` is a comma list or an array of template ids. */
-  options.libraryStage = body.libraryStage === true;
+  options.libraryStage = body.libraryStage !== false;
   options.libraryIntrusive = body.libraryIntrusive === true;
   /* Bounded adaptation is opt-in: the ranking reorders family probes only, and
      only when the operator asks for it. Shadow mode stays the default. */
@@ -3395,6 +3400,41 @@ async function runPipeline(scan, target) {
       }
     }
 
+    /* Headless network harvest: when the crawl is thin, open the live pages in
+       a real browser and record the XHR/fetch endpoints the HTML never links.
+       Bounded, scope-gated, and skipped under a proxy (the browser would need
+       its own egress path). Additive: a failure never removes crawler results. */
+    const harvestWanted = options.netHarvest === true
+      || (options.netHarvestAuto !== false && endpoints.length < 5);
+    if (harvestWanted && !options.proxy && live.length) {
+      try {
+        const headerMap = {};
+        for (const line of options.headers || []) {
+          const idx = String(line).indexOf(':');
+          if (idx > 0) headerMap[String(line).slice(0, idx).trim()] = String(line).slice(idx + 1).trim();
+        }
+        const harvested = await netHarvest.harvest({
+          urls: live.slice(0, 3).map((row) => row.url),
+          launch: () => browserLauncher.launch(),
+          allowUrl,
+          maxPages: 3,
+          maxRequests: 200,
+          timeoutMs: 12_000,
+          waitMs: 3500,
+          headers: headerMap,
+        });
+        const fresh = (harvested.endpoints || []).filter((url) => !endpoints.includes(url));
+        endpoints.push(...fresh);
+        const line = harvested.skipped
+          ? `[nexus] net harvest skipped · ${String(harvested.skipped).slice(0, 160)}`
+          : `[nexus] net harvest · ${harvested.requests || 0} request(s) · ${fresh.length} new endpoint(s) from ${harvested.pages || 0} page(s)`;
+        broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'katana', raw: false, data: line, ts: new Date().toISOString() });
+        try { store.addEvents(scan.id, 'katana', [{ stream: 'operator', line }]); } catch (_) { /* history */ }
+      } catch (err) {
+        broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'katana', data: `net harvest failed · ${String(err.message || err).slice(0, 160)}` });
+      }
+    }
+
     const combined = rankNucleiEndpoints(live.map((l) => l.url), endpoints, options.maxEndpoints);
     fs.writeFileSync(endpointFile, combined.join('\n') + (combined.length ? '\n' : ''), 'utf8');
     nucleiInput = endpointFile;
@@ -3975,6 +4015,8 @@ function summariseOptions(options) {
         libraryBudget: options.libraryBudget,
         proxy: options.proxy ? proxyLabel(options.proxy) : null,
         paramMineAuto: options.paramMineAuto !== false,
+        netHarvest: options.netHarvest === true,
+        netHarvestAuto: options.netHarvestAuto !== false,
         includeDemoted: options.includeDemoted === true,
   };
 }
@@ -5410,6 +5452,33 @@ function writeProof(finding, parsed) {
     err.code = 'CONTROL_REQUIRED';
     throw err;
   }
+  /* A technical verdict becomes a training label only when an attempt backs it.
+     A manual confirmation or an evidence-based refutation records a triage
+     experiment; informational/duplicate rows stay out of the learner. */
+  const needsTriageAttempt = !store.hasExperiment(finding.id)
+    && (parsed.state === 'refuted'
+      || (parsed.state === 'verified' && review.reporting_disposition === 'eligible' && parsed.code === 'manual-confirmation'));
+  if (needsTriageAttempt) {
+    store.addExperiment({
+      scanId: finding.scan_id || null,
+      targetId: finding.target_id,
+      findingId: finding.id,
+      stage: 'triage',
+      detector: finding.template_id || 'manual-review',
+      detectorVersion: 'triage/1',
+      endpoint: finding.endpoint,
+      outcome: parsed.state === 'verified' ? 'proven' : 'no-signal',
+      reason: parsed.reason,
+      baselineRef: 'triage:baseline',
+      controlRef: parsed.state === 'refuted' ? `triage:${parsed.code || 'refutation'}` : 'manual-confirmation',
+      evidence: {
+        source: 'triage',
+        state: parsed.state,
+        reason_code: parsed.code || null,
+        reviewer: parsed.reviewer,
+      },
+    });
+  }
   return store.setReview(finding.id, {
     ...review,
     reason: parsed.reason,
@@ -5629,7 +5698,7 @@ app.post('/api/proof/:id/run', asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/precision', (req, res) => {
-  const rows = detectorPrecision.compute(store.reviewLabelRows());
+  const rows = detectorPrecision.compute(store.trainingLabelRows());
   res.json({
     ok: true,
     minLabels: detectorPrecision.MIN_LABELS,

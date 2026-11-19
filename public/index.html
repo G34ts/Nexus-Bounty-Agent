@@ -381,6 +381,10 @@
                       <input type="checkbox" id="js-mine" checked />
                       <span>Mine JavaScript bundles and source maps for endpoints the crawl cannot see</span>
                     </label>
+                    <label class="checkline" for="net-harvest">
+                      <input type="checkbox" id="net-harvest" checked />
+                      <span>Headless network harvest when the crawl is thin (captures XHR/fetch endpoints a link crawler misses)</span>
+                    </label>
                     <div class="field field--tight">
                       <label for="oob-domain">Out-of-band callback host (optional)</label>
                       <input class="input" id="oob-domain" type="text" placeholder="oob.yourdomain.tld" autocomplete="off" />
@@ -1046,6 +1050,15 @@ username=§admin§&password=password</textarea>
           <button class="btn ghost sm" id="btn-review-prev" type="button">← Prev</button>
           <span class="hint" id="review-page-label">0 of 0</span>
           <button class="btn ghost sm" id="btn-review-next" type="button">Next →</button>
+        </div>
+      </section>
+      <section class="card" aria-labelledby="precision-title">
+        <div class="card-head">
+          <h3 id="precision-title">Detector precision</h3>
+          <span class="hint" id="precision-note">labels / precision / status</span>
+        </div>
+        <div class="precision-list" id="precision-rows">
+          <div class="empty"><span>Loading…</span></div>
         </div>
       </section>
     </section>

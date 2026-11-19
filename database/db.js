@@ -1309,6 +1309,23 @@ const api = {
     ).all();
   },
 
+  hasExperiment(findingId) {
+    const row = db.prepare('SELECT 1 AS ok FROM experiments WHERE finding_id = ? LIMIT 1').get(Number(findingId));
+    return Boolean(row && row.ok);
+  },
+
+  /* One label source for precision and ranking: a reviewed finding that has a
+     linked experiment. A review without an attempt is an opinion, not a label
+     the learner can use. */
+  trainingLabelRows() {
+    return db.prepare(
+      `SELECT f.template_id, f.technical_assessment, f.reporting_disposition
+         FROM findings f
+        WHERE f.technical_assessment IN ('confirmed', 'refuted')
+          AND EXISTS (SELECT 1 FROM experiments e WHERE e.finding_id = f.id)`
+    ).all();
+  },
+
   hasControlEvidence(findingId) {
     const row = db.prepare(
       `SELECT 1 AS ok FROM experiments

@@ -40,6 +40,8 @@ const off = normaliseScanOptions({});
 check('xssProof defaults to off', off.options.xssProof === false);
 check('paramMine defaults to off', off.options.paramMine === false);
 check('bounded parameter discovery defaults to on', off.options.paramMineAuto === true);
+check('the safe library verifier pass defaults to on', off.options.libraryStage === true);
+check('the library pass can still be disabled explicitly', normaliseScanOptions({ libraryStage: false }).options.libraryStage === false);
 check('parameter discovery can be switched off', normaliseScanOptions({ paramMineAuto: false }).options.paramMineAuto === false);
 check('jsMine defaults to on', off.options.jsMine === true);
 

@@ -138,6 +138,9 @@ function startLab() {
   assert('template ids are unique', new Set(templates.map((t) => t.id)).size === templates.length);
   assert('every template has a runnable description', templates.every((t) => t.description.length > 40));
   assert('categories are populated', registry.categories().length >= 5, `${registry.categories().length} categories`);
+  const catNames = registry.categories().map((row) => String(row.name).toLowerCase());
+  assert('category names are case-normalized (no split buckets)', new Set(catNames).size === catNames.length,
+    registry.categories().map((row) => row.name).join(', '));
   assert('intrusive templates are marked', templates.filter((t) => t.intrusive).length >= 4, `${templates.filter((t) => t.intrusive).length} intrusive`);
 
   const guard = require('../lib/scripts/guard');

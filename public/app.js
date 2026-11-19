@@ -4448,6 +4448,7 @@ function renderDrawerBody() {
       xssProof: Boolean($('xss-proof')?.checked),
       paramMine: Boolean($('param-mine')?.checked),
       jsMine: $('js-mine') ? Boolean($('js-mine').checked) : true,
+      netHarvestAuto: $('net-harvest') ? Boolean($('net-harvest').checked) : true,
       oobDomain: $('oob-domain')?.value.trim() || undefined,
       scopeMode: $('scope-exact')?.checked ? 'exact' : 'apex',
       libraryClasses: Array.isArray(state.libraryClasses) ? state.libraryClasses : [],
@@ -5749,6 +5750,32 @@ function renderDrawerBody() {
     updateProofBatchBar();
   }
 
+  async function loadPrecision() {
+    const host = $('precision-rows');
+    if (!host) return;
+    try {
+      const body = await api('/api/precision');
+      const rows = body.rows || [];
+      if ($('precision-note')) {
+        $('precision-note').textContent = `${rows.length} detector(s) · demote at ≥${body.minLabels} labels and <${Math.round((body.threshold || 0.5) * 100)}% precision`;
+      }
+      if (!rows.length) {
+        host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'No experiment-backed labels yet.' })));
+        return;
+      }
+      host.replaceChildren(...rows.slice(0, 60).map((row) => h('div', { class: 'precision-row' },
+        h('code', { text: row.detector }),
+        h('span', { text: `${row.labels} label(s)` }),
+        h('span', { text: row.precision === null ? '—' : `${Math.round(row.precision * 100)}%` }),
+        h('span', {
+          class: `pill-note proof-${row.status === 'demote' ? 'refuted' : row.status === 'ok' ? 'verified' : 'candidate'}`,
+          text: row.status,
+        }))));
+    } catch (err) {
+      host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Precision unavailable: ${err.message}` })));
+    }
+  }
+
   async function loadReviewPage({ quiet = false } = {}) {
     await loadAttackNames();
     const s = state.reviews;
@@ -5783,6 +5810,7 @@ function renderDrawerBody() {
         return loadReviewPage({ quiet });
       }
       renderReviewPage();
+      loadPrecision().catch(() => {});
       if (metrics) {
         const gate = metrics.gate || {};
         $('review-chip-judged').textContent = String(metrics.reviewed?.judged ?? 0);
