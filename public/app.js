@@ -2707,9 +2707,77 @@ const PAGES = {
     );
   }
 
+  /**
+   * Why runs failed, and which are worth retrying.
+   *
+   * The card stays hidden when nothing failed, so a healthy history is not
+   * decorated with an empty error panel. A permanent cause shows its remedy and
+   * no retry button: re-running a missing binary produces the same failure.
+   */
+  async function loadScanFailures() {
+    const card = $('scan-failure-card');
+    const host = $('scan-failure-body');
+    if (!card || !host) return;
+    let data;
+    try {
+      data = await api('/api/scans/failures?limit=200');
+    } catch (_) {
+      card.hidden = true;
+      return;
+    }
+    const rows = data.scans || [];
+    if (!rows.length) { card.hidden = true; return; }
+    card.hidden = false;
+    if ($('scan-failure-count')) $('scan-failure-count').textContent = String(rows.length);
+
+    const table = h('div', { class: 'fail-reasons' },
+      ...(data.reasons || []).map((r) => h('div', { class: 'fail-reason' },
+        h('b', { text: String(r.count) }),
+        h('span', { text: r.label }),
+        h('em', { class: r.retryable ? 'ok' : 'warn', text: r.retryable ? 'retryable' : 'needs a fix' })
+      ))
+    );
+
+    const list = h('div', { class: 'fail-list' },
+      ...rows.map((row) => {
+        const actions = [];
+        if (row.retryable) {
+          actions.push(h('button', {
+            class: 'btn ghost sm',
+            type: 'button',
+            text: 'Retry',
+            onclick: async () => {
+              try {
+                const out = await api(`/api/scans/${row.scanId}/retry`, { method: 'POST', body: JSON.stringify({}) });
+                toast(`Retry started (${out.scanId}).`);
+                loadScans().catch(() => {});
+                loadScanFailures().catch(() => {});
+              } catch (err) {
+                toast(err.body?.remedy || err.message || 'Retry refused.', true);
+              }
+            },
+          }));
+        }
+        return h('div', { class: 'fail-row' },
+          h('div', { class: 'fail-row-main' },
+            h('strong', { text: row.label }),
+            h('span', { class: 'muted', text: `${row.scanId} · ${row.status}` }),
+            row.remedy ? h('p', { class: 'fail-remedy', text: row.remedy }) : null,
+            row.evidence ? h('code', { class: 'fail-evidence', text: row.evidence }) : null
+          ),
+          h('div', { class: 'fail-row-actions' }, ...actions)
+        );
+      })
+    );
+    setChildren(host, table, list);
+  }
+
   function renderScans(scans = []) {
-    state.scans = scans;
-    if ($('nav-scans')) $('nav-scans').textContent = String(scans.length);
+      state.scans = scans;
+      /* Before any early return: an empty filtered list must still refresh the
+         failure card, or filtering to "completed" would leave a stale panel. */
+      loadScanFailures().catch(() => {});
+      if ($('nav-scans')) $('nav-scans').textContent = String(scans.length);
 
     const counts = { all: scans.length, running: 0, completed: 0, failed: 0, killed: 0, queued: 0 };
     for (const scan of scans) {
@@ -2756,7 +2824,7 @@ const PAGES = {
       h('div', { text: '' })
     );
     setChildren(host, head, ...rows.map(scanRow));
-  }
+      }
 
   /* ----------------------------------------------------------- payload forge */
   const FAMILY_STORE = 'nexus.payload-families';
@@ -5162,8 +5230,13 @@ function renderDrawerBody() {
     renderScans(state.scans);
   }, 160));
   $('btn-scans-refresh').addEventListener('click', () => {
-    loadScans().then(() => toast('Scan log refreshed.')).catch(() => toast('Refresh failed.', true));
-  });
+      loadScans().then(() => toast('Scan log refreshed.')).catch(() => toast('Refresh failed.', true));
+    });
+    if ($('btn-scan-failure-refresh')) {
+      $('btn-scan-failure-refresh').addEventListener('click', () => {
+        loadScanFailures().then(() => toast('Failure reasons refreshed.')).catch(() => toast('Refresh failed.', true));
+      });
+    }
 
   /* payload forge */
   $('payload-search').addEventListener('input', debounce((event) => {

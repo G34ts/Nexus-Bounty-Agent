@@ -877,6 +877,21 @@ username=§admin§&password=password</textarea>
         <input class="input scan-search" id="scan-search" type="search" placeholder="Filter by target or scan id" autocomplete="off" aria-label="Filter scans" />
       </div>
 
+      <section class="card" id="scan-failure-card" aria-labelledby="scan-failure-title" hidden>
+        <div class="card-head">
+          <h2 id="scan-failure-title">Why runs failed</h2>
+          <span class="badge neutral" id="scan-failure-count">0</span>
+          <span class="spacer"></span>
+          <button class="btn ghost sm" id="btn-scan-failure-refresh" type="button">Refresh</button>
+        </div>
+        <div class="card-body" id="scan-failure-body">
+          <div class="empty">
+            <strong>No failed runs</strong>
+            <span>Every recorded run completed.</span>
+          </div>
+        </div>
+      </section>
+
       <section class="card" aria-labelledby="scan-log-title">
         <div class="card-head">
           <h2 id="scan-log-title">Run log</h2>

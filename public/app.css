@@ -3952,3 +3952,50 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 @media (max-width: 640px) {
   #view-reviews, #view-burp { max-width: 100%; overflow-x: auto; }
 }
+
+/* ---- scan failure reasons ---------------------------------------------- */
+.fail-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.85rem;
+}
+.fail-reason {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
+  border-radius: 999px;
+  font-size: 0.8rem;
+}
+.fail-reason b { font-variant-numeric: tabular-nums; }
+.fail-reason em { font-style: normal; opacity: 0.75; font-size: 0.72rem; }
+.fail-reason em.ok { color: var(--ok, #3fb950); }
+.fail-reason em.warn { color: var(--warn, #d29922); }
+
+.fail-list { display: flex; flex-direction: column; gap: 0.6rem; }
+.fail-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.22));
+  border-radius: 8px;
+}
+.fail-row-main { min-width: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.fail-row-main .muted { font-size: 0.74rem; opacity: 0.7; }
+.fail-remedy { margin: 0.15rem 0 0; font-size: 0.8rem; line-height: 1.35; }
+.fail-evidence {
+  display: block;
+  font-size: 0.72rem;
+  opacity: 0.75;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.fail-row-actions { flex: 0 0 auto; }
+
+@media (max-width: 640px) {
+  .fail-row { flex-direction: column; }
+}

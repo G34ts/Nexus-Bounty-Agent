@@ -50,6 +50,7 @@ const writeups = require('./lib/writeups');
 const programPolicy = require('./lib/program-policy');
 const writeupExport = require('./lib/writeup-export');
 const proofGate = require('./lib/proof-gate');
+const scanFailure = require('./lib/scan-failure');
 const detectorPrecision = require('./lib/detector-precision');
 const cveFeed = require('./lib/cve');
 const kbIndex = require('./lib/kb-index');
@@ -4797,6 +4798,39 @@ app.post(
   })
 );
 
+/**
+ * Why did these scans fail, and which are worth retrying?
+ *
+ * `status: failed` on its own cannot answer either question. This classifies
+ * every failed/killed run from the evidence it already recorded (stage
+ * diagnoses, timeout/kill flags) and returns a reason table plus a per-scan
+ * verdict. `unknown` is a legitimate answer and is never forced into a category.
+ */
+app.get('/api/scans/failures', (req, res) => {
+  const limit = queryLimit(req.query.limit, 200, 1000);
+  const scans = store.listScans(limit).filter((s) => ['failed', 'killed'].includes(String(s.status)));
+  const rows = scans.map((scan) => {
+    const diagnoses = (() => {
+      try { return store.diagnosesForScan(scan.id).map((d) => String(d.line || d.detail || '')); } catch (_) { return []; }
+    })();
+    const verdict = scanFailure.classify({
+      status: scan.status,
+      timedOut: Boolean(scan.timed_out),
+      wasKilled: String(scan.status) === 'killed',
+      diagnoses,
+    });
+    return {
+      scanId: scan.id,
+      targetId: scan.target_id,
+      status: scan.status,
+      startedAt: scan.started_at,
+      finishedAt: scan.finished_at,
+      ...verdict,
+    };
+  });
+  res.json({ ok: true, ...scanFailure.tally(rows), scans: rows });
+});
+
 app.get('/api/scans', (req, res) => {
   res.json({
     ok: true,
@@ -4834,6 +4868,73 @@ app.get('/api/scans/:id/resume-plan', (req, res) => {
   const plan = resume.plan({ scanId: scan.id, logDir: LOG_DIR, events, from: String(req.query.from || '') });
   res.json({ ok: true, scan: scan.id, status: scan.status, plan });
 });
+
+/**
+ * Retry a failed scan, but only when the cause is transient.
+ *
+ * A missing binary, an out-of-scope host or a TLS name mismatch will fail
+ * identically on every attempt. Re-running those burns the operator's budget
+ * and buries the real problem behind a second identical failure, so the route
+ * refuses them with the remedy instead. `force: true` is the explicit override
+ * and is audited.
+ */
+app.post('/api/scans/:id/retry', asyncRoute(async (req, res) => {
+  const scan = store.getScan(req.params.id);
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  if (!['failed', 'killed'].includes(String(scan.status))) {
+    return res.status(409).json({ ok: false, error: 'NOT_RETRYABLE', detail: `a ${scan.status} scan is not a failure` });
+  }
+  const diagnoses = (() => {
+    try { return store.diagnosesForScan(scan.id).map((d) => String(d.line || d.detail || '')); } catch (_) { return []; }
+  })();
+  const verdict = scanFailure.classify({
+    status: scan.status,
+    timedOut: Boolean(scan.timed_out),
+    wasKilled: String(scan.status) === 'killed',
+    diagnoses,
+  });
+  const force = req.body?.force === true;
+  if (!verdict.retryable && !force) {
+    return res.status(409).json({
+      ok: false,
+      error: 'PERMANENT_FAILURE',
+      reason: verdict.code,
+      label: verdict.label,
+      remedy: verdict.remedy,
+      detail: 'this cause will fail identically on every attempt; fix it first, or send force:true to override',
+    });
+  }
+
+  const target = store.getTarget(scan.target_id);
+  if (!target) return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+
+  let options = {};
+  try { options = JSON.parse(scan.options_json || '{}') || {}; } catch (_) { options = {}; }
+
+  store.audit('scan.retry', {
+    scanId: scan.id,
+    targetId: scan.target_id,
+    reason: verdict.code,
+    retryable: verdict.retryable,
+    forced: force,
+  });
+
+  /* Reuse the normal start path so a retry obeys the same scope guard, budget
+       and stage wiring as a first run. A bespoke retry path would drift.
+       startScan returns { scanId, status } and THROWS on a refusal (e.g.
+       TOO_MANY_SCANS), so the failure is translated into a JSON response here. */
+    try {
+      const started = await startScan(target, options);
+      const scanId = started.scanId || started.id;
+      res.status(202).json({ ok: true, retryOf: scan.id, reason: verdict.code, forced: force, scanId, status: started.status || 'running' });
+    } catch (err) {
+      res.status(err.code === 'TOO_MANY_SCANS' ? 429 : 409).json({
+        ok: false,
+        error: err.code || 'RETRY_FAILED',
+        detail: String(err.message || err),
+      });
+    }
+  }));
 
 app.get('/api/scans/:id', (req, res) => {
   const scan = store.getScan(req.params.id);
