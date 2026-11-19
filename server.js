@@ -51,6 +51,7 @@ const programPolicy = require('./lib/program-policy');
 const writeupExport = require('./lib/writeup-export');
 const proofGate = require('./lib/proof-gate');
 const scanFailure = require('./lib/scan-failure');
+const preflight = require('./lib/preflight');
 const detectorPrecision = require('./lib/detector-precision');
 const cveFeed = require('./lib/cve');
 const kbIndex = require('./lib/kb-index');
@@ -4223,9 +4224,45 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
     throw err;
   }
 
-  const scanId = newScanId();
-  store.createScan(scanId, target.id, summariseOptions(options));
-  store.markScanRunning(scanId);
+  /* Pre-flight BEFORE the scan row exists and before any budget is committed.
+       26 runs on the operator DB died at init after being handed a 20-minute
+       budget; a missing binary or an unresolvable name is knowable in about a
+       second. A blocker refuses the start with the remedy instead of creating a
+       scan that cannot possibly produce a result. */
+    const flight = await preflight.preflight({
+      tools: toolReport(),
+      options,
+      target: target.apex_domain,
+      scopeOk: true,
+      writable: (() => {
+        try { fs.accessSync(LOG_DIR, fs.constants.W_OK); return true; } catch (_) { return false; }
+      })(),
+      targetKind: /^[a-z]+:\/\//i.test(String(target.apex_domain)) ? 'url' : 'domain',
+          mockTools: process.env.NEXUS_ALLOW_MOCK_TOOLS === '1',
+        });
+    if (!flight.ok) {
+      store.audit('scan.preflight_blocked', {
+        targetId: target.id,
+        target: target.apex_domain,
+        blockers: flight.blockers.map((b) => ({ id: b.id, detail: b.detail })),
+      });
+      const err = new Error(flight.summary);
+      err.code = 'PREFLIGHT_FAILED';
+      err.blockers = flight.blockers;
+      throw err;
+    }
+
+    const scanId = newScanId();
+    store.createScan(scanId, target.id, summariseOptions(options));
+    store.markScanRunning(scanId);
+    if (flight.warnings.length) {
+      try {
+        store.addEvents(scanId, 'init', flight.warnings.map((w) => ({
+          stream: 'operator',
+          line: `[nexus] preflight warning · ${w.id} · ${w.detail}${w.remedy ? ` — ${w.remedy}` : ''}`,
+        })));
+      } catch (_) { /* history is a convenience */ }
+    }
 
   const scan = {
     id: scanId,

@@ -53,6 +53,12 @@ const env = {
   NEXUS_SCAN_TIMEOUT_MS: '120000',
   NEXUS_MOCK_DELAY_MS: '0',
   NEXUS_TICK_MS: '400',
+  /* This harness is one trusted local client that polls scan status every
+     150ms. Pre-flight adds a DNS lookup per start, so a run now spans more
+     polls and tripped the default 120 req/min production limiter. The limit
+     exists to protect a deployed console from a hostile client, not to throttle
+     the test that drives it. */
+  NEXUS_RATE_LIMIT: '100000',
 }
 
 /* A direct handle on the harness database, for assertions that need to set a
