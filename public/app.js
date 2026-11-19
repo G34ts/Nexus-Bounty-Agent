@@ -42,7 +42,7 @@
     /* Detector id -> { name, severity }. One fetch, used by the queue, the
        drawer and every toast that names a rule. */
     attackNames: new Map(),
-    reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', scope: 'queue', labelsOnly: false, proof: '', total: 0, rows: [], loading: false },
+    reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', scope: 'queue', labelsOnly: false, proof: '', selected: new Set(), reasonCode: '', total: 0, rows: [], loading: false },
     libraryClasses: [],
     /* Program intake: the whole exclusion catalogue (fetched once) plus the
        operator's own ticks, kept apart from the parser's detections so a
@@ -56,6 +56,7 @@
     drawerId: null,
     drawer: null,
     drawerTab: 'overview',
+    proofLab: { running: false, result: null, error: null },
     drawerFocus: null,
     ended: new Set(),
     scanFilter: 'all',
@@ -3780,6 +3781,7 @@ const PAGES = {
     state.drawerId = id;
     state.drawerFocus = trigger || document.activeElement;
     state.drawer = null;
+    state.proofLab = { running: false, result: null, error: null };
     const drawer = $('finding-drawer');
     const backdrop = $('drawer-backdrop');
     backdrop.hidden = false;
@@ -3822,7 +3824,9 @@ const PAGES = {
     const sev = $('drawer-sev');
     sev.textContent = finding.severity || 'Low';
     sev.className = 'tag ' + String(finding.severity || 'low').toLowerCase();
-    $('drawer-verified').textContent = finding.verified ? 'verified' : 'triage';
+    const stateLabel = proofStateOf(finding);
+    $('drawer-verified').textContent = stateLabel;
+    $('drawer-verified').className = `pill-note proof-${stateLabel}`;
     $('drawer-target').textContent = finding.apex_domain || 'target';
     $('drawer-title').textContent = finding.title || 'Finding';
     $('drawer-endpoint').textContent = finding.endpoint || '';
@@ -3899,6 +3903,138 @@ async function saveReview(id) {
   }
 }
 
+function proofLabSection(finding) {
+    const lab = state.proofLab || {};
+    const templates = [...(state.script.list || [])].sort((a, b) => a.name.localeCompare(b.name));
+    const candidateScript = String(finding.template_id || '').replace(/^script:/, '');
+    const selectedId = lab.templateId || (templates.some((tpl) => tpl.id === candidateScript) ? candidateScript : '');
+    const selected = templates.find((tpl) => tpl.id === selectedId) || null;
+
+    const templateSelect = h('select', { class: 'input', id: 'proof-template' },
+      h('option', { value: '', text: 'choose a technique…' }),
+      ...templates.map((tpl) => h('option', {
+        value: tpl.id,
+        selected: tpl.id === selectedId ? 'selected' : null,
+        text: `${tpl.name} · ${tpl.category}${tpl.intrusive ? ' · intrusive' : ''}`,
+      })));
+    templateSelect.addEventListener('change', () => {
+      state.proofLab.templateId = templateSelect.value;
+      renderDrawerBody();
+    });
+
+    const params = h('textarea', {
+      class: 'input', id: 'proof-params', rows: '4', spellcheck: 'false',
+      placeholder: '{"path":"/api/profile","param":"id"}',
+      text: lab.params || '{}',
+    });
+    params.addEventListener('input', () => { state.proofLab.params = params.value; });
+
+    const roles = h('textarea', {
+      class: 'input', id: 'proof-roles', rows: '2', spellcheck: 'false',
+      placeholder: '[{"name":"owner","cookie":"session=A"},{"name":"attacker","cookie":"session=B"}]',
+      text: lab.roles || '',
+    });
+    roles.addEventListener('input', () => { state.proofLab.roles = roles.value; });
+
+    const confirm = h('input', { type: 'checkbox', id: 'proof-confirm' });
+    confirm.checked = lab.confirm === true;
+    confirm.addEventListener('change', () => { state.proofLab.confirm = confirm.checked; });
+
+    const run = h('button', { class: 'btn primary sm', id: 'proof-run', type: 'button' },
+      lab.running ? 'Running…' : 'Run technique');
+    run.disabled = lab.running === true || !selectedId;
+    run.addEventListener('click', () => { void runProofLab(finding); });
+
+    const result = lab.result;
+    const diff = result?.diff || null;
+    const rows = diff ? [
+      ['Baseline', diff.baseline ? `${diff.baseline.status} · ${diff.baseline.url}` : '—'],
+      ['Test', diff.test ? `${diff.test.status} · ${diff.test.url}` : '—'],
+      ['Control', (diff.controls || []).length ? diff.controls.join(', ') : 'none — manual confirmation required'],
+      ['Outcome', `${diff.outcome} · ${diff.findings} finding(s) · ${diff.requests} request(s)`],
+    ] : [];
+
+    return h('div', null,
+      h('div', { class: 'drawer-section' },
+        h('h3', { text: 'Proof Lab' }),
+        h('p', { class: 'drawer-note', text: 'Run one technique against this endpoint. The run attaches an experiment with the baseline and any control the template emits; it does not create a second finding.' }),
+        h('label', { class: 'field field--tight' }, h('span', { text: 'Technique' }), templateSelect),
+        h('label', { class: 'field field--tight' }, h('span', { text: 'Params (JSON)' }), params),
+        h('label', { class: 'field field--tight' }, h('span', { text: 'Roles (JSON, optional)' }), roles),
+        selected?.intrusive ? h('label', { class: 'checkline' }, confirm, h('span', { text: 'Intrusive: I have read the template and confirm' })) : null,
+        h('div', { class: 'drawer-actions' }, run),
+        lab.error ? h('div', { class: 'drawer-callout' }, h('strong', { text: 'Run failed' }), h('span', { text: lab.error })) : null
+      ),
+      result ? h('div', { class: 'drawer-section' },
+        h('h3', { text: 'Run result' }),
+        h('dl', { class: 'kv' }, rows.flatMap(([key, value]) => [h('dt', { text: key }), h('dd', { text: String(value) })])),
+        result.experiment ? h('p', { class: 'drawer-note', text: `Experiment #${result.experiment.id} · ${result.experiment.outcome} · control ${result.experiment.control_ref || 'none'}` }) : null,
+        result.experiment && result.experiment.control_ref
+          ? h('div', { class: 'drawer-actions' },
+            h('button', {
+              class: 'btn primary sm', type: 'button',
+              onclick: () => { void verifyFromLab(finding); },
+              text: 'Mark verified from this run',
+            }))
+          : h('p', { class: 'drawer-note', text: 'No control ref attached. Verification requires manual-confirmation, or run a template that emits a control.' }),
+        result.result?.findings?.length
+          ? h('div', { class: 'drawer-section' },
+            h('h4', { text: `${result.result.findings.length} finding(s)` }),
+            h('pre', { class: 'rawpre', text: result.result.findings.map((row) => `${row.title}\n${JSON.stringify(row.evidence || {}, null, 2)}`).join('\n\n').slice(0, 8000) }))
+          : null,
+        h('details', { class: 'drawer-details' },
+          h('summary', { text: `Logs (${(result.result?.logs || []).length})` }),
+          h('pre', { class: 'rawpre', text: (result.result?.logs || []).join('\n').slice(0, 6000) }))
+      ) : null
+    );
+  }
+
+  async function runProofLab(finding) {
+    const lab = state.proofLab || {};
+    let params;
+    try {
+      params = (($('proof-params')?.value || '{}').trim() || '{}');
+      params = JSON.parse(params);
+      if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('params must be a JSON object');
+    } catch (err) {
+      toast(`Params: ${err.message}`, true);
+      return;
+    }
+    state.proofLab = { ...lab, running: true, error: null, params: ($('proof-params')?.value || '{}'), roles: ($('proof-roles')?.value || ''), confirm: Boolean($('proof-confirm')?.checked) };
+    renderDrawerBody();
+    try {
+      const body = await api(`/api/proof/${encodeURIComponent(finding.id)}/run`, {
+        method: 'POST',
+        body: JSON.stringify({
+          templateId: state.proofLab.templateId,
+          params,
+          roles: state.proofLab.roles || undefined,
+          confirm: state.proofLab.confirm === true,
+        }),
+      });
+      state.proofLab = { ...state.proofLab, running: false, result: body };
+      renderDrawerBody();
+    } catch (err) {
+      state.proofLab = { ...state.proofLab, running: false, error: `${err.body?.error || 'RUN_FAILED'}: ${err.body?.detail || err.message}` };
+      renderDrawerBody();
+    }
+  }
+
+  async function verifyFromLab(finding) {
+    try {
+      await api(`/api/findings/${encodeURIComponent(finding.id)}/proof`, {
+        method: 'POST',
+        body: JSON.stringify({ state: 'verified', reviewer: 'operator' }),
+      });
+      state.drawer = await api(`/api/findings/${encodeURIComponent(finding.id)}`);
+      renderDrawer();
+      loadFindings().catch(() => {});
+      toast('Verified from the control-linked run.');
+    } catch (err) {
+      toast(`${err.body?.error || 'Verification failed'}: ${err.body?.detail || err.message}`, true);
+    }
+  }
+
 function renderDrawerBody() {
     const host = $('drawer-body');
     const data = state.drawer;
@@ -3906,6 +4042,7 @@ function renderDrawerBody() {
     const finding = data.finding || {};
     const proof = data.proof || null;
     const rec = data.recommendation || {};
+    const stateLabel = proofStateOf(finding);
 
     if (state.drawerTab === 'overview') {
       const rows = [
@@ -3915,11 +4052,11 @@ function renderDrawerBody() {
         ['Template', proof?.template || '—'],
         ['Matcher', proof?.matcher || '—'],
         ['Detected', when(finding.created_at) || '—'],
-        ['Status', finding.verified ? 'verified' : 'unverified (triage)'],
+        ['Status', stateLabel],
         ['Finding ID', String(finding.id ?? '—')],
       ];
       setChildren(host,
-        finding.verified ? null : h('div', { class: 'drawer-callout' },
+        stateLabel === 'verified' ? null : h('div', { class: 'drawer-callout' },
           h('strong', { text: 'Unverified' }),
           h('span', { text: 'Reproduce the match before it goes into a report; severity is the template’s, not this host’s.' })
         ),
@@ -3952,6 +4089,14 @@ function renderDrawerBody() {
         reviewSection(finding),
         h('p', { class: 'drawer-note', text: 'Findings are unverified until you reproduce them. Severity comes from the template, not from this host.' })
       );
+      return;
+    }
+
+    if (state.drawerTab === 'proof') {
+      if (!state.script.list.length) {
+        loadScripts().then(() => { if (state.drawerTab === 'proof') renderDrawerBody(); }).catch(() => {});
+      }
+      host.replaceChildren(proofLabSection(finding));
       return;
     }
 
@@ -5505,10 +5650,63 @@ function renderDrawerBody() {
   /* The console panel is a quick look at the first 100 candidates. This page
      is the working surface: server-side filters and paging, with the evidence
      for each row one click away. Every verdict recorded here is a P5 label. */
+  const PROOF_REASON_CODES = [
+    ['waf-block', 'WAF block'],
+    ['soft-404', 'soft 404'],
+    ['reflection-not-execution', 'reflection only'],
+    ['status-only', 'status only'],
+    ['auth-redirect', 'auth redirect'],
+    ['shared-state', 'shared state'],
+    ['timing-noise', 'timing noise'],
+    ['lab-artifact', 'lab artifact'],
+    ['duplicate', 'duplicate'],
+    ['missing-control', 'missing control'],
+    ['manual-confirmation', 'manual confirm'],
+    ['other', 'other'],
+  ];
+
+  function renderProofReasons() {
+    const host = $('proof-reasons');
+    if (!host) return;
+    host.replaceChildren(...PROOF_REASON_CODES.map(([code, label]) => h('button', {
+      class: `reason-chip${state.reviews.reasonCode === code ? ' active' : ''}`,
+      type: 'button',
+      'data-code': code,
+      text: label,
+      onclick: () => {
+        state.reviews.reasonCode = state.reviews.reasonCode === code ? '' : code;
+        renderProofReasons();
+      },
+    })));
+  }
+
+  function updateProofBatchBar() {
+    const bar = $('proof-batch');
+    if (!bar) return;
+    const s = state.reviews;
+    s.selected = new Set([...s.selected].filter((id) => s.rows.some((row) => row.id === id)));
+    const count = s.selected.size;
+    $('proof-selected').textContent = String(count);
+    bar.hidden = count === 0;
+    const boxes = [...document.querySelectorAll('#review-rows .proof-row-check')];
+    if ($('proof-select-all')) $('proof-select-all').checked = boxes.length > 0 && boxes.every((box) => box.checked);
+  }
+
   function reviewRow(row) {
     const sev = String(row.severity || 'Low');
-    return h('div', { class: 'review-row', 'data-sev': sev, 'data-why': /^closed:/.test(String(row.triage || '')) ? 'closed' : 'review' },
-      h('span', { class: `pill sev-${sev.toLowerCase()}`, text: sev }),
+    const check = h('input', {
+      type: 'checkbox',
+      class: 'proof-row-check',
+      'aria-label': `Select ${row.title || 'candidate'}`,
+      checked: state.reviews.selected.has(row.id) ? 'checked' : null,
+    });
+    check.addEventListener('change', () => {
+      if (check.checked) state.reviews.selected.add(row.id);
+      else state.reviews.selected.delete(row.id);
+      updateProofBatchBar();
+    });
+    return h('div', { class: 'review-row', 'data-id': String(row.id), 'data-sev': sev, 'data-why': /^closed:/.test(String(row.triage || '')) ? 'closed' : 'review' },
+      h('span', { class: 'review-sev-cell' }, check, h('span', { class: `pill sev-${sev.toLowerCase()}`, text: sev })),
       h('div', { class: 'review-main' },
         h('button', { class: 'review-title', type: 'button', onclick: () => openFinding(row.id) }, row.title || '(untitled)'),
         h('span', { class: 'review-attack', text: attackName(row.template_id) }),
@@ -5547,6 +5745,8 @@ function renderDrawerBody() {
     host.replaceChildren(...(s.rows.length
       ? s.rows.map(reviewRow)
       : [h('div', { class: 'empty' }, h('span', { text: s.total ? 'No row on this page.' : 'Nothing waiting for review.' }))]));
+    renderProofReasons();
+    updateProofBatchBar();
   }
 
   async function loadReviewPage({ quiet = false } = {}) {
@@ -5572,6 +5772,7 @@ function renderDrawerBody() {
       ]);
       s.total = Number(body.total) || 0;
       s.rows = body.candidates || [];
+      s.selected = new Set([...s.selected].filter((id) => s.rows.some((row) => row.id === id)));
       const proof = body.proofCounts || {};
       if ($('review-chip-reportable')) $('review-chip-reportable').textContent = String(proof.reportable || 0);
       /* A filtered page can be empty while total > 0 only if the offset ran
@@ -5606,6 +5807,46 @@ function renderDrawerBody() {
     s.page = 0;
     loadReviewPage().catch(() => {});
   }
+
+  async function runProofBatch(nextState) {
+    const s = state.reviews;
+    const ids = [...s.selected];
+    if (!ids.length) return toast('Select at least one candidate first.', true);
+    const note = ($('proof-note')?.value || '').trim();
+    const code = s.reasonCode || (nextState === 'verified' ? 'manual-confirmation' : '');
+    if ((nextState === 'refuted' || nextState === 'untestable') && !code && !note) {
+      return toast('Pick a reason chip or add a note first.', true);
+    }
+    try {
+      const body = await api('/api/findings/proof/batch', {
+        method: 'POST',
+        body: JSON.stringify({ ids, state: nextState, reason_code: code, reason: note, reviewer: 'operator' }),
+      });
+      const failed = body.failed || [];
+      toast(`${body.updated || 0} updated${failed.length ? ` · ${failed.length} failed` : ''}`, failed.length > 0);
+      s.selected.clear();
+      s.reasonCode = '';
+      if ($('proof-note')) $('proof-note').value = '';
+      await loadReviewPage({ quiet: true });
+      loadFindings().catch(() => {});
+    } catch (err) {
+      toast(`${err.body?.error || 'Batch failed'}: ${err.body?.detail || err.message}`, true);
+    }
+  }
+
+  $('proof-select-all').addEventListener('change', (event) => {
+    document.querySelectorAll('#review-rows .proof-row-check').forEach((box) => {
+      box.checked = event.target.checked;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  });
+  $('proof-batch-clear').addEventListener('click', () => {
+    state.reviews.selected.clear();
+    renderReviewPage();
+  });
+  $('proof-verify').addEventListener('click', () => { void runProofBatch('verified'); });
+  $('proof-refute').addEventListener('click', () => { void runProofBatch('refuted'); });
+  $('proof-untestable').addEventListener('click', () => { void runProofBatch('untestable'); });
 
   $('review-scope-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.scope = event.target.value === 'all' ? 'all' : 'queue'; }));
   $('review-labels-only').addEventListener('change', (event) => setReviewFilter((s) => { s.labelsOnly = event.target.checked === true; }));

@@ -48,6 +48,7 @@ const writeups = require('./lib/writeups');
 const programPolicy = require('./lib/program-policy');
 const writeupExport = require('./lib/writeup-export');
 const proofGate = require('./lib/proof-gate');
+const detectorPrecision = require('./lib/detector-precision');
 const cveFeed = require('./lib/cve');
 const kbIndex = require('./lib/kb-index');
 const cveRef = require('./lib/cve-reference');
@@ -2254,6 +2255,7 @@ function normaliseScanOptions(raw) {
   /* Bounded adaptation is opt-in: the ranking reorders family probes only, and
      only when the operator asks for it. Shadow mode stays the default. */
   options.adaptiveRanking = body.adaptiveRanking === true;
+  options.includeDemoted = body.includeDemoted === true;
   options.libraryClasses = [];
   if (body.libraryClasses !== undefined) {
     const raw = Array.isArray(body.libraryClasses)
@@ -3973,6 +3975,7 @@ function summariseOptions(options) {
         libraryBudget: options.libraryBudget,
         proxy: options.proxy ? proxyLabel(options.proxy) : null,
         paramMineAuto: options.paramMineAuto !== false,
+        includeDemoted: options.includeDemoted === true,
   };
 }
 
@@ -5325,6 +5328,18 @@ app.patch('/api/findings/:id/review', (req, res) => {
     return res.status(400).json({ ok: false, error: 'REASON_REQUIRED', detail: 'refuted/excluded/duplicate needs a reason' });
   }
 
+  /* The detailed form is a second door to the same verdict; it must obey the
+     same control contract as the one-button path. */
+  if (assessment === 'confirmed' && disposition === 'eligible'
+      && !store.hasControlEvidence(finding.id)
+      && !/manual-confirmation/i.test(reason)) {
+    return res.status(400).json({
+      ok: false,
+      error: 'CONTROL_REQUIRED',
+      detail: 'verified + eligible needs a linked experiment with a control_ref, or a reason containing manual-confirmation',
+    });
+  }
+
   try {
     const updated = store.setReview(finding.id, {
       technical_assessment: assessment,
@@ -5351,6 +5366,87 @@ app.patch('/api/findings/:id/review', (req, res) => {
   }
 });
 
+/* Shared by single and bulk verdicts: validate the wire shape once, then write
+   the same review row. The control contract lives here, not in the UI. */
+function parseProofRequest(body = {}) {
+  const state = String(body.state || '').toLowerCase();
+  if (!proofGate.STATES.includes(state)) {
+    return { ok: false, status: 400, error: 'INVALID_PROOF_STATE', detail: `one of ${proofGate.STATES.join(', ')}` };
+  }
+  const code = body.reason_code ? String(body.reason_code).toLowerCase() : '';
+  if (code && !PROOF_REASONS.includes(code)) {
+    return { ok: false, status: 400, error: 'INVALID_REASON_CODE', detail: `one of ${PROOF_REASONS.join(', ')}` };
+  }
+  const note = body.reason ? String(body.reason).trim().slice(0, 1900) : '';
+  if ((state === 'refuted' || state === 'untestable') && !note && !code) {
+    return { ok: false, status: 400, error: 'REASON_REQUIRED', detail: 'refuted/untestable needs a reason code or note' };
+  }
+  if (code === 'other' && !note) {
+    return { ok: false, status: 400, error: 'REASON_REQUIRED', detail: 'reason_code=other needs a note' };
+  }
+  return {
+    ok: true,
+    state,
+    code,
+    note,
+    reason: [code, note].filter(Boolean).join(': ').slice(0, 2000),
+    reviewer: body.reviewer || 'operator',
+  };
+}
+
+function writeProof(finding, parsed) {
+  /* A verified verdict without a control is a guess with a badge. Accept it
+     only when the reviewer explicitly takes manual responsibility. */
+  if (parsed.state === 'verified' && parsed.code !== 'manual-confirmation' && !store.hasControlEvidence(finding.id)) {
+    const err = new Error('verified needs a linked experiment with a control_ref, or reason_code=manual-confirmation');
+    err.code = 'CONTROL_REQUIRED';
+    throw err;
+  }
+  return store.setReview(finding.id, {
+    ...PROOF_TO_REVIEW[parsed.state],
+    reason: parsed.reason,
+    reviewer: parsed.reviewer,
+  });
+}
+
+app.post('/api/findings/proof/batch', (req, res) => {
+  const body = req.body || {};
+  const ids = Array.isArray(body.ids) ? [...new Set(body.ids.map((id) => Number(id)))] : [];
+  if (!ids.length || ids.length > 200 || ids.some((id) => !Number.isInteger(id) || id < 1)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_IDS', detail: 'ids must be 1-200 positive integers' });
+  }
+  const parsed = parseProofRequest(body);
+  if (!parsed.ok) return res.status(parsed.status).json({ ok: false, error: parsed.error, detail: parsed.detail });
+
+  const updated = [];
+  const failed = [];
+  for (const id of ids) {
+    const finding = store.getFinding(id);
+    if (!finding) { failed.push({ id, error: 'FINDING_NOT_FOUND' }); continue; }
+    try {
+      const row = writeProof(finding, parsed);
+      updated.push({ id, state: row.proof_state });
+    } catch (err) {
+      failed.push({ id, error: err.code || 'PROOF_FAILED' });
+    }
+  }
+  store.audit('finding.proof.batch', {
+    requested: ids.length,
+    updated: updated.length,
+    failed: failed.length,
+    state: parsed.state,
+    reason_code: parsed.code || null,
+  });
+  const status = updated.length ? 200 : (failed.length ? 400 : 200);
+  res.status(status).json({
+    ok: failed.length === 0,
+    updated: updated.length,
+    failed,
+    state: parsed.state,
+    proofCounts: store.proofCounts(),
+  });
+});
+
 /* The one-button verdict for the proof queue. It writes the same review row as
    the detailed form, so there is a single source of truth and one audit path. */
 app.post('/api/findings/:id/proof', (req, res) => {
@@ -5359,34 +5455,16 @@ app.post('/api/findings/:id/proof', (req, res) => {
   const finding = store.getFinding(findingId);
   if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
 
-  const state = String((req.body || {}).state || '').toLowerCase();
-  if (!proofGate.STATES.includes(state)) {
-    return res.status(400).json({ ok: false, error: 'INVALID_PROOF_STATE', detail: `one of ${proofGate.STATES.join(', ')}` });
-  }
-  const code = req.body && req.body.reason_code ? String(req.body.reason_code).toLowerCase() : '';
-  if (code && !PROOF_REASONS.includes(code)) {
-    return res.status(400).json({ ok: false, error: 'INVALID_REASON_CODE', detail: `one of ${PROOF_REASONS.join(', ')}` });
-  }
-  const note = req.body && req.body.reason ? String(req.body.reason).trim().slice(0, 1900) : '';
-  if ((state === 'refuted' || state === 'untestable') && !note && !code) {
-    return res.status(400).json({ ok: false, error: 'REASON_REQUIRED', detail: 'refuted/untestable needs a reason code or note' });
-  }
-  if (code === 'other' && !note) {
-    return res.status(400).json({ ok: false, error: 'REASON_REQUIRED', detail: 'reason_code=other needs a note' });
-  }
-  const reason = [code, note].filter(Boolean).join(': ').slice(0, 2000);
+  const parsed = parseProofRequest(req.body || {});
+  if (!parsed.ok) return res.status(parsed.status).json({ ok: false, error: parsed.error, detail: parsed.detail });
 
   try {
-    const updated = store.setReview(finding.id, {
-      ...PROOF_TO_REVIEW[state],
-      reason,
-      reviewer: (req.body && req.body.reviewer) || 'operator',
-    });
+    const updated = writeProof(finding, parsed);
     store.audit('finding.proof', {
       id: finding.id,
-      state,
-      reason_code: code || null,
-      reviewer: String((req.body && req.body.reviewer) || 'operator').slice(0, 80),
+      state: parsed.state,
+      reason_code: parsed.code || null,
+      reviewer: String(parsed.reviewer).slice(0, 80),
     });
     res.json({
       ok: true,
@@ -5399,6 +5477,158 @@ app.post('/api/findings/:id/proof', (req, res) => {
     const status = err.code === 'NOT_FOUND' ? 404 : 400;
     res.status(status).json({ ok: false, error: err.code || 'PROOF_FAILED', detail: err.message });
   }
+});
+
+/* Proof Lab: run one technique against the candidate's endpoint and attach the
+   attempt to that candidate. The run does not create a new finding; it records
+   what was sent, what came back, and which control was used. */
+app.post('/api/proof/:id/run', asyncRoute(async (req, res) => {
+  const findingId = parsePositiveInt(req.params.id);
+  if (findingId === null) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+  const finding = store.getFinding(findingId);
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+
+  const body = req.body || {};
+  const template = scriptRegistry.get(body.templateId || body.id);
+  if (!template) return res.status(404).json({ ok: false, error: 'UNKNOWN_SCRIPT' });
+  if (template.intrusive && body.confirm !== true) {
+    return res.status(400).json({
+      ok: false,
+      error: 'CONFIRM_REQUIRED',
+      detail: `${template.name} is intrusive. Read the template description and send confirm:true.`,
+    });
+  }
+
+  let target;
+  try {
+    target = scriptEngine.normalizeTarget(finding.endpoint);
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: 'INVALID_TARGET', detail: err.message });
+  }
+  const vet = await vetTarget(target.hostname);
+  if (!vet.ok) return res.status(403).json({ ok: false, error: vet.code, detail: vet.reason });
+
+  let roles;
+  if (body.roles !== undefined && body.roles !== null && body.roles !== '') {
+    try {
+      const parsed = scriptRoles.parseRoles(body.roles);
+      if (!parsed.size) throw new Error('roles: no identity found');
+      roles = body.roles;
+    } catch (err) {
+      return res.status(400).json({ ok: false, error: 'INVALID_ROLES', detail: String(err.message || err).slice(0, 200) });
+    }
+  }
+
+  const runId = newScriptRunId();
+  const params = body.params && typeof body.params === 'object' ? body.params : {};
+  const started = Date.now();
+  let result;
+  try {
+    result = await scriptEngine.runScript(template.id, {
+      target: target.toString(),
+      params,
+      maxRequests: Math.min(1000, Math.max(1, Number(body.maxRequests) || 120)),
+      timeoutMs: Math.min(60_000, Math.max(1000, Number(body.timeoutMs) || 12_000)),
+      runTimeoutMs: Math.min(300_000, Math.max(5000, Number(body.runTimeoutMs) || 120_000)),
+      cookie: typeof body.cookie === 'string' ? body.cookie.slice(0, 4096) : '',
+      headers: body.headers && typeof body.headers === 'object' ? body.headers : {},
+      roles,
+      delayMs: Math.min(5000, Math.max(0, Number(body.delayMs) || 0)),
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: 'RUN_FAILED', detail: String(err.message || err).slice(0, 300) });
+  }
+
+  const responses = Array.isArray(result.responses) ? result.responses : [];
+  const findings = Array.isArray(result.findings) ? result.findings : [];
+  const controls = Array.isArray(result.controls) ? result.controls : [];
+  const blocked = responses.some((row) => row.blocked);
+  const outcome = findings.length ? 'proven' : blocked ? 'filtered' : 'no-signal';
+  const baseline = responses[0] || null;
+  const test = responses[responses.length - 1] || null;
+  /* Templates that call ctx.control produce a named control. For the rest the
+     reviewer must use manual-confirmation; an absent control is not invented. */
+  const controlRef = controls[0] || null;
+  const diff = {
+    baseline: baseline ? { status: baseline.status, url: baseline.url, blocked: baseline.blocked === true } : null,
+    test: test ? { status: test.status, url: test.url, blocked: test.blocked === true } : null,
+    controls,
+    findings: findings.length,
+    requests: result.requests || responses.length,
+    blocked,
+    outcome,
+  };
+
+  const experiment = store.addExperiment({
+    scanId: finding.scan_id || null,
+    targetId: finding.target_id,
+    findingId: finding.id,
+    stage: 'proof-lab',
+    detector: `script:${template.id}`,
+    detectorVersion: require('./package.json').version,
+    endpoint: finding.endpoint,
+    param: findings[0]?.param || null,
+    outcome,
+    reason: controls.length ? 'control observed' : 'no control emitted by this template',
+    evidence: {
+      source: 'proof-lab',
+      runId,
+      templateId: template.id,
+      params,
+      diff,
+      findings: findings.slice(0, 20),
+      responses: responses.slice(-20),
+      logs: (result.logs || []).slice(-50),
+    },
+    baselineRef: baseline ? `response:${baseline.status}:${baseline.url}` : null,
+    testRef: findings.length ? `finding:${finding.id}` : (test ? `response:${test.status}:${test.url}` : null),
+    controlRef,
+    contentType: test?.contentType || null,
+    timingMs: Date.now() - started,
+    budget: { requests: result.requests || responses.length },
+  });
+
+  store.audit('proof.run', {
+    findingId: finding.id,
+    templateId: template.id,
+    outcome,
+    requests: result.requests || responses.length,
+    findings: findings.length,
+    control: controlRef,
+  });
+
+  res.json({
+    ok: true,
+    findingId: finding.id,
+    runId,
+    template: { id: template.id, name: template.name, intrusive: Boolean(template.intrusive) },
+    diff,
+    experiment: {
+      id: experiment.id,
+      outcome: experiment.outcome,
+      baseline_ref: experiment.baseline_ref,
+      test_ref: experiment.test_ref,
+      control_ref: experiment.control_ref,
+    },
+    result: {
+      findings,
+      logs: (result.logs || []).slice(-200),
+      requests: result.requests || responses.length,
+      responses: responses.slice(-20),
+      controls,
+    },
+  });
+}));
+
+app.get('/api/precision', (req, res) => {
+  const rows = detectorPrecision.compute(store.reviewLabelRows());
+  res.json({
+    ok: true,
+    minLabels: detectorPrecision.MIN_LABELS,
+    threshold: detectorPrecision.DEMOTE_BELOW,
+    demoted: rows.filter((row) => row.status === 'demote').map((row) => row.detector),
+    rows,
+  });
 });
 
 app.get('/api/proof/summary', (req, res) => {

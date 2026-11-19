@@ -158,7 +158,7 @@ Express server (server.js, 117 routes, binds 127.0.0.1 by default)
 | `httpx` | probe live URLs, tech/challenge fingerprint | yes |
 | `katana` | crawl URLs | yes |
 | `script` | family payload probes (19 families) on ranked endpoints | yes (`scriptStage`) |
-| `library` | reviewed Script Library templates (98 detectors) | yes (`libraryStage`) |
+| `library` | reviewed Script Library templates (100 detectors) | yes (`libraryStage`) |
 | `nuclei` | template scan over the ranked endpoint list | yes |
 | active probe | post-nuclei payload injector (optional, `activeProbe`) | yes (default off) |
 

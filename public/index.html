@@ -1020,9 +1020,25 @@ username=§admin§&password=password</textarea>
           </label>
           <button class="btn ghost sm" id="btn-review-refresh" type="button">Refresh</button>
         </div>
+        <div class="proof-batch" id="proof-batch" hidden>
+          <div class="proof-batch-head">
+            <b id="proof-selected">0</b> selected
+            <span class="spacer"></span>
+            <button class="btn ghost sm" id="proof-batch-clear" type="button">Clear</button>
+          </div>
+          <div class="proof-reasons" id="proof-reasons" aria-label="Reason chips"></div>
+          <div class="proof-batch-actions">
+            <input class="input" id="proof-note" type="text" maxlength="1900" placeholder="Optional note (required for other)" />
+            <button class="btn ghost sm" id="proof-verify" type="button">Verify selected</button>
+            <button class="btn ghost sm" id="proof-refute" type="button">Refute selected</button>
+            <button class="btn ghost sm" id="proof-untestable" type="button">Untestable</button>
+          </div>
+          <p class="hint">Verification without a proof run uses the manual-confirmation label. Refute/untestable need a reason chip or note.</p>
+        </div>
+
         <div class="review-table" id="review-table">
           <div class="review-row review-row--head" aria-hidden="true">
-            <span>Sev</span><span>Candidate</span><span>Host</span><span>Suppressed by</span><span>Detected</span><span>Evidence</span>
+            <span class="review-sev-head"><input type="checkbox" id="proof-select-all" aria-label="Select all rows on this page" /> Sev</span><span>Candidate</span><span>Host</span><span>Suppressed by</span><span>Detected</span><span>Evidence</span>
           </div>
           <div id="review-rows"></div>
         </div>
@@ -1498,6 +1514,7 @@ username=§admin§&password=password</textarea>
 
   <div class="drawer-tabs" role="tablist" aria-label="Finding detail">
     <button class="drawer-tab" type="button" role="tab" data-dtab="overview" aria-selected="true">Overview</button>
+    <button class="drawer-tab" type="button" role="tab" data-dtab="proof" aria-selected="false">Proof Lab</button>
     <button class="drawer-tab" type="button" role="tab" data-dtab="remediation" aria-selected="false">Remediation</button>
     <button class="drawer-tab" type="button" role="tab" data-dtab="parsed" aria-selected="false">Parsed</button>
     <button class="drawer-tab" type="button" role="tab" data-dtab="raw" aria-selected="false">Raw JSON</button>

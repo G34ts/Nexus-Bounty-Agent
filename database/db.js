@@ -255,7 +255,10 @@ try {
   /* Proof state is derived, never written. A stored flag would drift the first
      time a review row changed without a second UPDATE; this column cannot.
      Reportability is still a separate decision: verified + eligible. */
-  if (!columns.includes('proof_state')) {
+  /* table_info omits generated columns, so a restart would try to add this a
+     second time. table_xinfo includes them. */
+  const proofColumns = db.prepare('PRAGMA table_xinfo(findings)').all().map((column) => column.name);
+  if (!proofColumns.includes('proof_state')) {
     db.exec(`ALTER TABLE findings ADD COLUMN proof_state TEXT GENERATED ALWAYS AS (
       CASE
         WHEN technical_assessment = 'confirmed' THEN 'verified'
@@ -1293,6 +1296,29 @@ const api = {
 
   /* Proof totals come from the derived column, so the console cannot disagree
      with the review rows. `reportable` applies the second gate: eligible only. */
+  /* A verified verdict is only trustworthy when something reproduced it. The
+     proof-run path attaches an experiment with a baseline and control ref; a
+     manual confirmation is the explicit override, not the default. */
+  /* Reviewed outcomes only. The precision module owns the denominator and the
+     demotion threshold; this query just returns the label columns. */
+  reviewLabelRows() {
+    return db.prepare(
+      `SELECT template_id, technical_assessment, reporting_disposition
+         FROM findings
+        WHERE technical_assessment IN ('confirmed', 'refuted', 'inconclusive')`
+    ).all();
+  },
+
+  hasControlEvidence(findingId) {
+    const row = db.prepare(
+      `SELECT 1 AS ok FROM experiments
+        WHERE finding_id = ? AND control_ref IS NOT NULL AND TRIM(control_ref) != ''
+        LIMIT 1`
+    ).get(Number(findingId));
+    return Boolean(row && row.ok);
+  },
+
+
   proofCounts(targetId = null) {
     const where = targetId ? 'WHERE target_id = ?' : '';
     const args = targetId ? [Number(targetId)] : [];

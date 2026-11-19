@@ -177,6 +177,49 @@ function request(port, method, pathname, body) {
     && leaked.length === 0,
     `HTTP ${writeup.status} bytes=${writeup.text.length} leaked=${leaked.join(',') || 'none'}`);
 
+  /* ---- batch verdicts + control contract ---- */
+  const batchA = make('Batch candidate A');
+  const batchB = make('Batch candidate B');
+  const batch = await request(port, 'POST', '/api/findings/proof/batch', {
+    ids: [batchA.id, batchB.id],
+    state: 'refuted',
+    reason_code: 'soft-404',
+    reason: 'same soft-404 body as the nonexistent path',
+  });
+  check('the batch endpoint applies one verdict to many rows',
+    batch.status === 200 && batch.body.updated === 2
+    && fresh(batchA.id).proof_state === 'refuted' && fresh(batchB.id).proof_state === 'refuted',
+    `HTTP ${batch.status} updated=${batch.body.updated}`);
+
+  const batchNoReason = await request(port, 'POST', '/api/findings/proof/batch', {
+    ids: [make('Batch candidate C').id],
+    state: 'refuted',
+  });
+  check('the batch endpoint enforces the reason rule', batchNoReason.status === 400 && batchNoReason.body.error === 'REASON_REQUIRED',
+    `HTTP ${batchNoReason.status}`);
+
+  const controlRow = make('Control contract row');
+  const noControl = await request(port, 'POST', `/api/findings/${controlRow.id}/proof`, { state: 'verified' });
+  check('verified without a control or manual override is refused',
+    noControl.status === 400 && noControl.body.error === 'CONTROL_REQUIRED', `HTTP ${noControl.status}`);
+
+  store.addExperiment({
+    scanId: scan.id,
+    targetId: target.id,
+    findingId: controlRow.id,
+    stage: 'proof-lab',
+    detector: 'fixture',
+    detectorVersion: 'test/1',
+    outcome: 'proven',
+    baselineRef: 'baseline:contract',
+    controlRef: 'control:contract',
+  });
+  const withControl = await request(port, 'POST', `/api/findings/${controlRow.id}/proof`, { state: 'verified' });
+  check('verified is accepted once a control experiment exists',
+    withControl.status === 200 && withControl.body.finding.proof_state === 'verified'
+    && withControl.body.finding.reporting_disposition === 'eligible',
+    `HTTP ${withControl.status}`);
+
   console.log(`\n  ${passed} passed, ${failures.length} failed`);
   try { server.close(); } catch (_) { /* already closed */ }
   process.exit(failures.length ? 1 : 0);
