@@ -2734,6 +2734,17 @@ async function runPipeline(scan, target) {
   })();
   const importedScope = scopeTargets.enforced() ? scopeTargets.readDoc() : null;
 
+  /* Apex host for URL-level scope. A target may be stored as a URL, so take its
+     hostname and compare host-to-host. */
+  const apexHost = (() => {
+    const raw = String(apex || '').trim().toLowerCase();
+    if (!raw) return '';
+    if (/^[a-z]+:\/\//i.test(raw)) {
+      try { return new URL(raw).hostname.toLowerCase(); } catch (_) { return ''; }
+    }
+    return raw.replace(/\/.*$/, '');
+  })();
+
   /** URL-level gate. Hosts are checked by validateDiscoveredHost; this adds the
       path prefix for a submitted URL and the imported list for everything. */
   const allowUrl = (rawUrl) => {
@@ -2746,6 +2757,16 @@ async function runPipeline(scan, target) {
         if (!(pathname === seedPath || pathname.startsWith(`${seedPath}/`))) return false;
       }
     }
+    /* Apex discipline in EVERY mode, not only exact/imported.
+       The crawler has had this since `-fs fqdn -cs <apex regex>`; the browser
+       harvest did not, and it captures the page's THIRD-PARTY traffic. Measured
+       on a live run: all 30 mined injection points were on global.ketchcdn.com,
+       a consent-management CDN the target merely loads. With no imported program
+       scope this gate returned true for every origin, so those points were one
+       wiring change away from being probed. A page loading a third party does
+       not authorise testing it. */
+    if (!exactScope && apexHost && !inApexScope(parsed.hostname, apexHost)) return false;
+    if (isOutOfScope(parsed.hostname)) return false;
     if (importedScope && !scopeTargets.match(importedScope.entries, parsed.href)) return false;
     return true;
   };
@@ -3747,7 +3768,14 @@ async function runPipeline(scan, target) {
               libraryResult = await runLibraryStage({
                 scan,
                 target,
-                options: egressHttp ? { ...options, egressHttp, egress: 'browser' } : options,
+                /* The mined injectable surface must reach the stage that uses it.
+             Writing surface.json and never passing it on is how 29 body points
+             were mined and 0 probed. */
+          options: {
+            ...options,
+            surface: scan.surface || null,
+            ...(egressHttp ? { egressHttp, egress: 'browser' } : {}),
+          },
                 logDir: LOG_DIR,
                 store,
                 broadcast,
