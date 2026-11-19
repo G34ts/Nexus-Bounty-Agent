@@ -4518,6 +4518,7 @@ function renderDrawerBody() {
       paramMine: Boolean($('param-mine')?.checked),
       jsMine: $('js-mine') ? Boolean($('js-mine').checked) : true,
       includeDemoted: Boolean($('include-demoted')?.checked),
+      authProfile: $('auth-profile')?.value || undefined,
       netHarvestAuto: $('net-harvest') ? Boolean($('net-harvest').checked) : true,
       oobDomain: $('oob-domain')?.value.trim() || undefined,
       scopeMode: $('scope-exact')?.checked ? 'exact' : 'apex',
@@ -4864,6 +4865,7 @@ function renderDrawerBody() {
     if ($('xss-proof')) $('xss-proof').checked = options.xssProof === true;
     if ($('param-mine')) $('param-mine').checked = options.paramMine === true;
     if ($('include-demoted')) $('include-demoted').checked = options.includeDemoted === true;
+    if ($('auth-profile')) $('auth-profile').value = options.authProfile || '';
     if ($('js-mine')) $('js-mine').checked = options.jsMine !== false;
     if ($('oob-domain')) $('oob-domain').value = options.oobDomain || '';
     if ($('library-scripts')) $('library-scripts').value = (profile.config?.libraryScripts || []).join(',');
@@ -5913,6 +5915,22 @@ function renderDrawerBody() {
     loadReviewPage().catch(() => {});
   }
 
+  /** Populate the auth-profile dropdown from the saved profiles. */
+  async function loadAuthProfiles() {
+    const sel = $('auth-profile');
+    if (!sel) return;
+    try {
+      const body = await api('/api/auth/profiles');
+      const current = sel.value;
+      const opts = [h('option', { value: '', text: 'Anonymous — no login' })];
+      for (const p of body.profiles || []) {
+        opts.push(h('option', { value: p.name, text: `${p.name} · ${p.username} @ ${p.host}` }));
+      }
+      sel.replaceChildren(...opts);
+      sel.value = current;
+    } catch (_) { /* the dropdown simply stays anonymous-only */ }
+  }
+
   /** One-click revert of the last bulk verdict. */
   function renderUndoBar() {
     const bar = $('proof-undo');
@@ -6025,6 +6043,7 @@ function renderDrawerBody() {
       });
           });
         if ($('proof-undo-btn')) $('proof-undo-btn').addEventListener('click', undoProofBatch);
+  loadAuthProfiles().catch(() => {});
         document.addEventListener('keydown', proofKeyboard);
   $('proof-batch-clear').addEventListener('click', () => {
     state.reviews.selected.clear();

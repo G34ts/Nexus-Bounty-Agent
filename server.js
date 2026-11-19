@@ -52,6 +52,7 @@ const writeupExport = require('./lib/writeup-export');
 const proofGate = require('./lib/proof-gate');
 const scanFailure = require('./lib/scan-failure');
 const preflight = require('./lib/preflight');
+const authProfile = require('./lib/auth-profile');
 const detectorPrecision = require('./lib/detector-precision');
 const cveFeed = require('./lib/cve');
 const kbIndex = require('./lib/kb-index');
@@ -2316,9 +2317,15 @@ function normaliseScanOptions(raw) {
   if (options.cveYears) options.libraryStage = true;
 
   /* Login credentials. Held in memory for this scan only: they are handed to
-     the browser, never written to the database or the log. */
-  const creds = body.credentials || {};
-  if (creds && (creds.username || creds.password)) {
+       the browser, never written to the database or the log. */
+    const creds = body.credentials || {};
+    /* A saved auth profile supplies the credentials instead. The name is not a
+       secret; the password stays in the gitignored profile file. */
+    if (typeof body.authProfile === 'string' && body.authProfile.trim()) {
+      options.authProfile = body.authProfile.trim().toLowerCase().slice(0, 32);
+      options.browserSession = true;
+    }
+    if (creds && (creds.username || creds.password)) {
     const username = String(creds.username || '');
     const password = String(creds.password || '');
     if (!username || !password) {
@@ -3053,11 +3060,28 @@ async function runPipeline(scan, target) {
     };
 
     let session;
-    if (options.credentials) {
-      const loginUrl = options.credentials.loginUrl || `${bootHost}/login.php`;
-      say(`login · POSTing the form at ${loginUrl} as ${options.credentials.username}`);
-      const auth = await browserSession.login(loginUrl, options.credentials.username, options.credentials.password, { proxy: options.proxy });
-      if (auth.ok) {
+        /* A saved profile supplies the credentials so an authenticated scan is a
+           dropdown choice rather than a form to re-fill every run. Explicit
+           options.credentials still wins — an operator overriding a profile for
+           one run must not be silently ignored. */
+        let credentials = options.credentials || null;
+        let usedProfile = null;
+        if (!credentials && options.authProfile) {
+          const profile = authProfile.get(options.authProfile);
+          if (!profile) {
+            say(`auth profile "${options.authProfile}" not found — running anonymously`, true);
+          } else {
+            credentials = { loginUrl: profile.loginUrl, username: profile.username, password: profile.password };
+            usedProfile = profile;
+            say(`auth profile "${profile.name}" · ${profile.username} @ ${profile.host}`);
+          }
+        }
+        if (credentials) {
+          const loginUrl = credentials.loginUrl || `${bootHost}/login.php`;
+          say(`login · POSTing the form at ${loginUrl} as ${credentials.username}`);
+          const auth = await browserSession.login(loginUrl, credentials.username, credentials.password, { proxy: options.proxy });
+          if (usedProfile) authProfile.noteUse(usedProfile.name, auth);
+          if (auth.ok) {
         session = auth;
         say(`login ${auth.signedIn ? 'ok' : 'UNCERTAIN'} · ${(auth.cookies || []).length} cookie(s) · landed on ${auth.url}`);
         if (!auth.signedIn) {
@@ -4878,6 +4902,55 @@ app.post(
  * diagnoses, timeout/kill flags) and returns a reason table plus a per-scan
  * verdict. `unknown` is a legitimate answer and is never forced into a category.
  */
+/**
+ * Reusable authenticated scan profiles.
+ *
+ * The password is accepted on PUT and never returned by any route: `describe()`
+ * exposes `hasSecret`, not the secret. The file is gitignored.
+ */
+app.get('/api/auth/profiles', (req, res) => {
+  res.json({ ok: true, profiles: authProfile.list() });
+});
+
+app.put('/api/auth/profiles/:name', (req, res) => {
+  try {
+    const saved = authProfile.put({ ...(req.body || {}), name: req.params.name });
+    store.audit('auth.profile.saved', { name: saved.name, host: saved.host, username: saved.username });
+    res.json({ ok: true, profile: saved });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.code || 'INVALID_PROFILE', detail: String(err.message || err) });
+  }
+});
+
+app.delete('/api/auth/profiles/:name', (req, res) => {
+  const removed = authProfile.remove(req.params.name);
+  if (!removed) return res.status(404).json({ ok: false, error: 'PROFILE_NOT_FOUND' });
+  store.audit('auth.profile.removed', { name: String(req.params.name) });
+  res.json({ ok: true, removed: req.params.name });
+});
+
+/** Is the stored session for this profile still authenticated? */
+app.post('/api/auth/profiles/:name/verify', asyncRoute(async (req, res) => {
+  const profile = authProfile.get(req.params.name);
+  if (!profile) return res.status(404).json({ ok: false, error: 'PROFILE_NOT_FOUND' });
+  const entry = browserSession.get(profile.host);
+  const headers = entry ? browserSession.scannerHeaders(entry) : [];
+  const headerMap = {};
+  for (const line of headers) {
+    const idx = String(line).indexOf(':');
+    if (idx > 0) headerMap[String(line).slice(0, idx).trim()] = String(line).slice(idx + 1).trim();
+  }
+  const verdict = await authProfile.verify(profile, {
+    verifyUrl: req.body?.verifyUrl || profile.verifyUrl,
+    http: async (url) => {
+      const r = await fetch(url, { headers: headerMap, redirect: 'manual' });
+      const body = await r.text().catch(() => '');
+      return { ok: true, status: r.status, location: r.headers.get('location') || '', body: body.slice(0, 4000) };
+    },
+  });
+  res.json({ ok: true, profile: profile.name, ...verdict });
+}));
+
 app.get('/api/scans/failures', (req, res) => {
   const limit = queryLimit(req.query.limit, 200, 1000);
   const scans = store.listScans(limit).filter((s) => ['failed', 'killed'].includes(String(s.status)));

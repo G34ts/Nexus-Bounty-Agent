@@ -386,7 +386,14 @@
                       <span>Headless network harvest when the crawl is thin (captures XHR/fetch endpoints a link crawler misses)</span>
                     </label>
                     <div class="field field--tight">
-                      <label for="oob-domain">Out-of-band callback host (optional)</label>
+                                          <label for="auth-profile">Authenticated scan profile (optional)</label>
+                                          <select class="input" id="auth-profile">
+                                            <option value="">Anonymous — no login</option>
+                                          </select>
+                                          <p class="hint">A saved login. The password stays in the gitignored profile file and is never logged. Most bounty value is behind auth; an expired session is re-authenticated once, then reported rather than silently scanned anonymously.</p>
+                                        </div>
+                                        <div class="field field--tight">
+                                          <label for="oob-domain">Out-of-band callback host (optional)</label>
                       <input class="input" id="oob-domain" type="text" placeholder="oob.yourdomain.tld" autocomplete="off" />
                       <p class="hint">A hostname that resolves to this machine. Proves blind SSRF/XXE/CMDI/JNDI by making the target call back. Leave empty to keep those classes unproven.</p>
                     </div>
