@@ -3999,3 +3999,21 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 @media (max-width: 640px) {
   .fail-row { flex-direction: column; }
 }
+
+/* ---- proof queue: keyboard cursor + batch undo ------------------------- */
+.review-row--cursor {
+  outline: 2px solid var(--accent, #f0883e);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+.proof-undo {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.7rem;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
+  border-radius: 8px;
+  font-size: 0.8rem;
+}
+.proof-undo span:first-child { opacity: 0.8; font-variant-numeric: tabular-nums; }

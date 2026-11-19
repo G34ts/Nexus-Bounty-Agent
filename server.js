@@ -5597,33 +5597,105 @@ app.post('/api/findings/proof/batch', (req, res) => {
   if (!parsed.ok) return res.status(parsed.status).json({ ok: false, error: parsed.error, detail: parsed.detail });
 
   const updated = [];
-  const failed = [];
-  for (const id of ids) {
-    const finding = store.getFinding(id);
-    if (!finding) { failed.push({ id, error: 'FINDING_NOT_FOUND' }); continue; }
-    try {
-      const row = writeProof(finding, parsed);
-      updated.push({ id, state: row.proof_state });
-    } catch (err) {
-      failed.push({ id, error: err.code || 'PROOF_FAILED' });
+    const failed = [];
+    /* Undo needs the BEFORE state, not just the ids. A batch that only records
+       what it changed cannot be reverted: the previous assessment is gone. Capture
+       it per row so a one-click revert restores exactly what was there. */
+    const before = [];
+    for (const id of ids) {
+      const finding = store.getFinding(id);
+      if (!finding) { failed.push({ id, error: 'FINDING_NOT_FOUND' }); continue; }
+      try {
+        const prior = {
+          id,
+          technical_assessment: finding.technical_assessment ?? null,
+          reporting_disposition: finding.reporting_disposition ?? null,
+          review_reason: finding.review_reason ?? null,
+        };
+        const row = writeProof(finding, parsed);
+        updated.push({ id, state: row.proof_state });
+        before.push(prior);
+      } catch (err) {
+        failed.push({ id, error: err.code || 'PROOF_FAILED' });
+      }
     }
-  }
-  store.audit('finding.proof.batch', {
-    requested: ids.length,
-    updated: updated.length,
-    failed: failed.length,
-    state: parsed.state,
-    reason_code: parsed.code || null,
+    const batchId = `batch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    store.audit('finding.proof.batch', {
+      batchId,
+      requested: ids.length,
+      updated: updated.length,
+      failed: failed.length,
+      state: parsed.state,
+      reason_code: parsed.code || null,
+      before,
+    });
+    const status = updated.length ? 200 : (failed.length ? 400 : 200);
+    res.status(status).json({
+      ok: failed.length === 0,
+      batchId,
+      updated: updated.length,
+      failed,
+      state: parsed.state,
+      undoable: before.length > 0,
+      proofCounts: store.proofCounts(),
+    });
   });
-  const status = updated.length ? 200 : (failed.length ? 400 : 200);
-  res.status(status).json({
-    ok: failed.length === 0,
-    updated: updated.length,
-    failed,
-    state: parsed.state,
-    proofCounts: store.proofCounts(),
+
+  /**
+   * Revert one batch verdict.
+   *
+   * Reads the `before` snapshot the batch recorded and restores each row to it.
+   * A row that has been reviewed AGAIN since the batch is skipped rather than
+   * overwritten - undoing an old batch must not silently erase a newer decision.
+   */
+  app.post('/api/findings/proof/batch/:batchId/undo', (req, res) => {
+    const batchId = String(req.params.batchId || '');
+    if (!/^batch_[a-z0-9_]+$/i.test(batchId)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_BATCH_ID' });
+    }
+    const entries = store.listAudit(500) || [];
+    const row = entries.find((e) => e.event === 'finding.proof.batch' && String(e.detail || '').includes(`"${batchId}"`));
+    if (!row) return res.status(404).json({ ok: false, error: 'BATCH_NOT_FOUND', detail: 'no audit row for that batch (it may be older than the audit window)' });
+
+    let detail;
+    try { detail = JSON.parse(row.detail); } catch (_) { detail = null; }
+    const before = Array.isArray(detail?.before) ? detail.before : [];
+    if (!before.length) {
+      return res.status(409).json({ ok: false, error: 'NOT_UNDOABLE', detail: 'that batch recorded no prior state' });
+    }
+
+    const restored = [];
+    const skipped = [];
+    for (const prior of before) {
+      const finding = store.getFinding(Number(prior.id));
+      if (!finding) { skipped.push({ id: prior.id, reason: 'FINDING_NOT_FOUND' }); continue; }
+      /* Only revert rows still carrying the verdict THIS batch wrote. The
+               batch recorded its target state; a row whose assessment has since moved
+               to something else was reviewed again and must not be overwritten. */
+            const expected = { verified: 'confirmed', refuted: 'refuted', untestable: 'inconclusive', candidate: 'unreviewed' }[String(detail.state || '')];
+            const current = String(finding.technical_assessment || 'unreviewed').toLowerCase();
+            if (expected && current !== expected) {
+              skipped.push({ id: prior.id, reason: 'REVIEWED_AGAIN', current });
+              continue;
+            }
+      try {
+            /* setReview validates against an enum and has no "clear" path: a row that
+               was unreviewed before the batch is restored to 'unreviewed', which is
+               the assessment the schema uses for that state. */
+            store.setReview(finding.id, {
+              technical_assessment: prior.technical_assessment || 'unreviewed',
+              reporting_disposition: prior.reporting_disposition || 'not_assessed',
+              reason: prior.review_reason || `undo of ${batchId}`,
+              reviewer: 'operator',
+            });
+            restored.push(prior.id);
+          } catch (err) {
+            skipped.push({ id: prior.id, reason: err.code || 'RESTORE_FAILED' });
+          }
+    }
+    store.audit('finding.proof.batch.undo', { batchId, restored: restored.length, skipped });
+    res.json({ ok: true, batchId, restored: restored.length, skipped, proofCounts: store.proofCounts() });
   });
-});
 
 /* The one-button verdict for the proof queue. It writes the same review row as
    the detailed form, so there is a single source of truth and one audit path. */
@@ -6970,6 +7042,78 @@ function sendAttachment(res, buffer, filename, contentType) {
   res.setHeader('Content-Length', String(Buffer.byteLength(buffer)));
   res.send(buffer);
 }
+
+/**
+ * The withheld-candidates appendix.
+ *
+ * A report is empty until triage, and an empty report on its own reads as "the
+ * target is clean" - which is the one thing a scan must never imply. This is a
+ * SEPARATE export listing what was found but not confirmed, with the reason each
+ * row is withheld, so the operator can hand over an honest picture without
+ * smuggling unverified rows into the findings report.
+ *
+ * Deliberately not merged into writeup.md: a bounty submission must contain only
+ * verified + eligible findings. Mixing candidates in is how a scanner guess ends
+ * up in front of a triager.
+ */
+app.get('/api/scans/:id/candidates.md', asyncRoute(async (req, res) => {
+  const scan = store.getScan(req.params.id);
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  const target = store.getTarget(scan.target_id);
+  const all = store.findingsForScan(scan.id);
+  const reportable = proofGate.reportable(all);
+  const withheld = all.filter((f) => !proofGate.isReportable(f));
+
+  const why = (f) => {
+    const state = proofGate.stateOf(f);
+    const disposition = String(f.reporting_disposition || '').toLowerCase();
+    if (state === 'candidate') return 'unreviewed — no human verdict yet';
+    if (state === 'untestable') return 'inconclusive — the class could not be tested to a verdict';
+    if (state === 'refuted') return `refuted${f.review_reason ? ` — ${f.review_reason}` : ''}`;
+    if (state === 'verified' && disposition !== 'eligible') {
+      return `technically confirmed but not reportable (${disposition || 'no disposition set'})`;
+    }
+    return state;
+  };
+
+  const lines = [
+    `# Withheld candidates — ${target?.apex_domain || scan.target_id}`,
+    '',
+    `Scan \`${scan.id}\` · ${scan.status} · started ${scan.started_at}`,
+    '',
+    '> This appendix is **not a findings report**. Every row below was withheld',
+    '> because it is unreviewed, inconclusive, refuted, or confirmed-but-excluded.',
+    '> None of it should be submitted as a vulnerability without a human verdict.',
+    '',
+    `**Reportable findings:** ${reportable.length} · **Withheld:** ${withheld.length}`,
+    '',
+  ];
+
+  if (!withheld.length) {
+    lines.push('Nothing was withheld on this scan.', '');
+  } else {
+    const byReason = new Map();
+    for (const f of withheld) {
+      const key = proofGate.stateOf(f);
+      byReason.set(key, (byReason.get(key) || 0) + 1);
+    }
+    lines.push('| State | Count |', '|---|---:|');
+    for (const [state, n] of [...byReason.entries()].sort((a, b) => b[1] - a[1])) {
+      lines.push(`| ${state} | ${n} |`);
+    }
+    lines.push('', '## Rows', '');
+    lines.push('| # | Severity | Title | Endpoint | Why withheld |', '|---|---|---|---|---|');
+    for (const f of withheld) {
+      const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').slice(0, 160);
+      lines.push(`| ${f.id} | ${cell(f.severity)} | ${cell(f.title)} | ${cell(f.endpoint)} | ${cell(why(f))} |`);
+    }
+    lines.push('');
+  }
+
+  const markdown = lines.join('\n');
+  store.audit('report.export', { scanId: scan.id, format: 'candidates.md', withheld: withheld.length, bytes: Buffer.byteLength(markdown) });
+  sendAttachment(res, markdown, `nexus-${scan.id}-candidates.md`, 'text/markdown');
+}));
 
 app.get('/api/scans/:id/writeup.md', asyncRoute(async (req, res) => {
   const ctx = await writeupContext(req);

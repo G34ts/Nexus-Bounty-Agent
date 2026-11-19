@@ -42,7 +42,7 @@
     /* Detector id -> { name, severity }. One fetch, used by the queue, the
        drawer and every toast that names a rule. */
     attackNames: new Map(),
-    reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', scope: 'queue', labelsOnly: false, proof: '', selected: new Set(), reasonCode: '', total: 0, rows: [], loading: false },
+    reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', scope: 'queue', labelsOnly: false, proof: '', selected: new Set(), reasonCode: '', total: 0, rows: [], loading: false, cursor: -1, lastBatch: null },
     libraryClasses: [],
     /* Program intake: the whole exclusion catalogue (fetched once) plus the
        operator's own ticks, kept apart from the parser's detections so a
@@ -3521,8 +3521,9 @@ const PAGES = {
     parts.push(h('div', { class: 'rm-actions' },
           h('a', { class: 'btn primary sm', href: `/api/scans/${encodeURIComponent(scan.id)}/writeup.md${programSuffix}`, text: 'Export writeup (.md)' }),
           h('a', { class: 'btn sm', href: `/api/scans/${encodeURIComponent(scan.id)}/writeup.html${programSuffix}`, text: 'Export writeup (.html)' }),
-          h('a', { class: 'btn ghost sm', href: `/api/scans/${encodeURIComponent(scan.id)}/export.pdf`, text: 'Export evidence PDF' })
-        ));
+          h('a', { class: 'btn ghost sm', href: `/api/scans/${encodeURIComponent(scan.id)}/export.pdf`, text: 'Export evidence PDF' }),
+                    h('a', { class: 'btn ghost sm', href: `/api/scans/${encodeURIComponent(scan.id)}/candidates.md`, text: 'Withheld candidates (.md)', title: 'What was found but not confirmed — not a findings report' })
+                  ));
 
     /* Challenge banner: the single most useful line in the report when a CDN
        answered the scanner instead of the application. */
@@ -4516,6 +4517,7 @@ function renderDrawerBody() {
       xssProof: Boolean($('xss-proof')?.checked),
       paramMine: Boolean($('param-mine')?.checked),
       jsMine: $('js-mine') ? Boolean($('js-mine').checked) : true,
+      includeDemoted: Boolean($('include-demoted')?.checked),
       netHarvestAuto: $('net-harvest') ? Boolean($('net-harvest').checked) : true,
       oobDomain: $('oob-domain')?.value.trim() || undefined,
       scopeMode: $('scope-exact')?.checked ? 'exact' : 'apex',
@@ -4861,6 +4863,7 @@ function renderDrawerBody() {
     if ($('active-probe')) $('active-probe').checked = options.activeProbe === true;
     if ($('xss-proof')) $('xss-proof').checked = options.xssProof === true;
     if ($('param-mine')) $('param-mine').checked = options.paramMine === true;
+    if ($('include-demoted')) $('include-demoted').checked = options.includeDemoted === true;
     if ($('js-mine')) $('js-mine').checked = options.jsMine !== false;
     if ($('oob-domain')) $('oob-domain').value = options.oobDomain || '';
     if ($('library-scripts')) $('library-scripts').value = (profile.config?.libraryScripts || []).join(',');
@@ -5012,6 +5015,7 @@ function renderDrawerBody() {
     setLink('report-md-link', id ? `/api/scans/${encodeURIComponent(id)}/writeup.md${suffix}` : '');
     setLink('report-html-link', id ? `/api/scans/${encodeURIComponent(id)}/writeup.html${suffix}` : '');
     setLink('report-pdf-link', id ? `/api/scans/${encodeURIComponent(id)}/export.pdf` : '');
+    setLink('report-candidates-link', id ? `/api/scans/${encodeURIComponent(id)}/candidates.md` : '');
     if (slug) localStorage.setItem('nexus.programSlug', slug);
   }
 
@@ -5909,6 +5913,81 @@ function renderDrawerBody() {
     loadReviewPage().catch(() => {});
   }
 
+  /** One-click revert of the last bulk verdict. */
+  function renderUndoBar() {
+    const bar = $('proof-undo');
+    if (!bar) return;
+    const id = state.reviews.lastBatch;
+    bar.hidden = !id;
+    if ($('proof-undo-label')) $('proof-undo-label').textContent = id ? `Last bulk verdict · ${id}` : '';
+  }
+
+  async function undoProofBatch() {
+    const id = state.reviews.lastBatch;
+    if (!id) return toast('Nothing to undo.', true);
+    try {
+      const body = await api(`/api/findings/proof/batch/${encodeURIComponent(id)}/undo`, { method: 'POST' });
+      const skipped = body.skipped || [];
+      toast(`${body.restored || 0} restored${skipped.length ? ` · ${skipped.length} skipped (reviewed again)` : ''}`, skipped.length > 0);
+      state.reviews.lastBatch = null;
+      renderUndoBar();
+      await loadReviewPage({ quiet: true });
+      loadFindings().catch(() => {});
+    } catch (err) {
+      toast(`${err.body?.error || 'Undo failed'}: ${err.body?.detail || err.message}`, true);
+    }
+  }
+
+  /**
+   * Keyboard triage: j/k move the cursor, x selects, v/r/u apply a verdict.
+   *
+   * Disabled while a text field has focus so typing a note never fires a
+   * verdict, and only active on the proof view so the keys do not hijack the
+   * rest of the console.
+   */
+  function proofKeyboard(event) {
+    const view = $('view-reviews');
+    if (!view || view.hidden) return;
+    const tag = String(event.target?.tagName || '').toLowerCase();
+    if (['input', 'textarea', 'select'].includes(tag) || event.target?.isContentEditable) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    const rows = state.reviews.rows || [];
+    if (!rows.length) return;
+    const key = event.key.toLowerCase();
+    const s = state.reviews;
+    if (s.cursor === undefined || s.cursor === null) s.cursor = -1;
+
+    const paint = () => {
+      document.querySelectorAll('#review-rows .review-row').forEach((el, i) => {
+        el.classList.toggle('review-row--cursor', i === s.cursor);
+      });
+      const el = document.querySelectorAll('#review-rows .review-row')[s.cursor];
+      if (el) el.scrollIntoView({ block: 'nearest' });
+    };
+
+    if (key === 'j') { s.cursor = Math.min(rows.length - 1, s.cursor + 1); paint(); event.preventDefault(); return; }
+    if (key === 'k') { s.cursor = Math.max(0, s.cursor - 1); paint(); event.preventDefault(); return; }
+    if (s.cursor < 0 || s.cursor >= rows.length) return;
+    const row = rows[s.cursor];
+
+    if (key === 'x') {
+      if (s.selected.has(row.id)) s.selected.delete(row.id); else s.selected.add(row.id);
+      renderReviewPage();
+      paint();
+      event.preventDefault();
+      return;
+    }
+    if (key === 'enter') { openFinding(row.id); event.preventDefault(); return; }
+    if (key === 'v' || key === 'r' || key === 'u') {
+      /* Act on the selection if there is one, otherwise on the cursor row. */
+      if (!s.selected.size) s.selected.add(row.id);
+      const next = key === 'v' ? 'verified' : key === 'r' ? 'refuted' : 'untestable';
+      runProofBatch(next);
+      event.preventDefault();
+    }
+  }
+
   async function runProofBatch(nextState) {
     const s = state.reviews;
     const ids = [...s.selected];
@@ -5924,8 +6003,12 @@ function renderDrawerBody() {
         body: JSON.stringify({ ids, state: nextState, reason_code: code, reason: note, reviewer: 'operator' }),
       });
       const failed = body.failed || [];
-      toast(`${body.updated || 0} updated${failed.length ? ` · ${failed.length} failed` : ''}`, failed.length > 0);
-      s.selected.clear();
+            /* Keep the batch id so the operator can revert this exact action. Without
+               it a bulk refute is irreversible from the console. */
+            state.reviews.lastBatch = body.batchId && body.undoable ? body.batchId : null;
+            renderUndoBar();
+            toast(`${body.updated || 0} updated${failed.length ? ` · ${failed.length} failed` : ''}${state.reviews.lastBatch ? ' · undo available' : ''}`, failed.length > 0);
+            s.selected.clear();
       s.reasonCode = '';
       if ($('proof-note')) $('proof-note').value = '';
       await loadReviewPage({ quiet: true });
@@ -5936,11 +6019,13 @@ function renderDrawerBody() {
   }
 
   $('proof-select-all').addEventListener('change', (event) => {
-    document.querySelectorAll('#review-rows .proof-row-check').forEach((box) => {
-      box.checked = event.target.checked;
-      box.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-  });
+      document.querySelectorAll('#review-rows .proof-row-check').forEach((box) => {
+        box.checked = event.target.checked;
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+          });
+        if ($('proof-undo-btn')) $('proof-undo-btn').addEventListener('click', undoProofBatch);
+        document.addEventListener('keydown', proofKeyboard);
   $('proof-batch-clear').addEventListener('click', () => {
     state.reviews.selected.clear();
     renderReviewPage();

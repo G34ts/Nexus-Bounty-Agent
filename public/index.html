@@ -1039,6 +1039,12 @@ username=§admin§&password=password</textarea>
           </label>
           <button class="btn ghost sm" id="btn-review-refresh" type="button">Refresh</button>
         </div>
+        <div class="proof-undo" id="proof-undo" hidden>
+          <span id="proof-undo-label"></span>
+          <span class="spacer"></span>
+          <button class="btn ghost sm" id="proof-undo-btn" type="button">Undo this batch</button>
+        </div>
+        <p class="hint">Keyboard: <b>j</b>/<b>k</b> move · <b>x</b> select · <b>Enter</b> open · <b>v</b> verify · <b>r</b> refute · <b>u</b> untestable. Keys are ignored while typing in a field.</p>
         <div class="proof-batch" id="proof-batch" hidden>
           <div class="proof-batch-head">
             <b id="proof-selected">0</b> selected
@@ -1073,9 +1079,16 @@ username=§admin§&password=password</textarea>
           <span class="hint" id="precision-note">labels / precision / status</span>
         </div>
         <div class="precision-list" id="precision-rows">
-          <div class="empty"><span>Loading…</span></div>
-        </div>
-      </section>
+                  <div class="empty"><span>Loading…</span></div>
+                </div>
+                <div class="card-foot">
+                  <label class="check">
+                    <input type="checkbox" id="include-demoted" />
+                    <span>Run demoted detectors anyway</span>
+                  </label>
+                  <p class="hint">A detector with ≥10 reviewed labels and precision below the threshold is skipped by default. Ticking this overrides that for the next scan and is recorded in the audit log.</p>
+                </div>
+              </section>
     </section>
 
     <section class="view" id="view-payloads" hidden aria-label="Payloads">
@@ -1489,7 +1502,9 @@ username=§admin§&password=password</textarea>
               <a class="btn ghost block" id="report-md-link" href="#" aria-disabled="true">Export writeup (.md)</a>
               <a class="btn ghost block" id="report-html-link" href="#" aria-disabled="true">Export writeup (.html)</a>
               <a class="btn ghost block" id="report-pdf-link" href="#" aria-disabled="true">Export evidence PDF</a>
-            </div>
+                            <a class="btn ghost block" id="report-candidates-link" href="#" aria-disabled="true">Withheld candidates (.md)</a>
+                          </div>
+                          <p class="hint">The candidates appendix lists what was found but not confirmed. It is not a findings report and must not be submitted as one.</p>
             <p class="hint" id="report-build-hint">Pick a scan. The writeup carries the required sections, the probe evidence and the program’s excluded-class gate.</p>
             <div class="report-preview" id="report-preview"></div>
           </div>

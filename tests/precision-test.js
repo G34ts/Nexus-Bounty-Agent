@@ -52,5 +52,27 @@ check('only the threshold-crossing detector is in the demotion set',
 check('an empty table does not invent precision', precision.compute([]).length === 0);
 check('the threshold is explicit', precision.MIN_LABELS === 10 && precision.DEMOTE_BELOW === 0.5);
 
+/* ---- the override must be a real, wired, audited path -------------------
+ * A capability that exists is not a capability that runs. `includeDemoted`
+ * was accepted by the server and honoured by the stage, but nothing in the UI
+ * sent it and nothing recorded that a demotion had been overridden. These
+ * assertions pin all three links: the option is read, the audit fires, and the
+ * console actually transmits it. */
+const fs = require('node:fs');
+const path = require('node:path');
+const stageSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'library-stage.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+
+check('the stage audits a demotion', /store\.audit\([\s\S]{0,80}precision\.demotion/.test(stageSrc));
+check('the stage audits an override distinctly', /precision\.demotion\.override/.test(stageSrc));
+check('the audit records which detectors were demoted', /demoted: removed\.map\(/.test(stageSrc));
+check('the server reads includeDemoted from the request body', /options\.includeDemoted = body\.includeDemoted === true/.test(serverSrc));
+check('the console sends includeDemoted in the scan payload', /includeDemoted: Boolean\(\$\('include-demoted'\)/.test(appSrc));
+check('the console restores includeDemoted from a saved preset', /\$\('include-demoted'\)\.checked = options\.includeDemoted === true/.test(appSrc));
+check('the override control exists in the markup', /id="include-demoted"/.test(htmlSrc));
+check('the control explains that it is audited', /recorded in the audit log/i.test(htmlSrc));
+
 console.log(`\n  ${passed} passed, ${failures.length} failed`);
 process.exit(failures.length ? 1 : 0);
