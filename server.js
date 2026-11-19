@@ -53,6 +53,7 @@ const proofGate = require('./lib/proof-gate');
 const scanFailure = require('./lib/scan-failure');
 const preflight = require('./lib/preflight');
 const browserEgress = require('./lib/browser-egress');
+const nucleiControlMod = require('./lib/nuclei-control');
 const authProfile = require('./lib/auth-profile');
 const detectorPrecision = require('./lib/detector-precision');
 const cveFeed = require('./lib/cve');
@@ -4010,23 +4011,40 @@ async function runPipeline(scan, target) {
         triage: matchTriage,
       });
       inserted += 1;
-      /* Last producer to get a record. A nuclei match has no control request
-         of its own, so `controlRef` stays null and the reconstruction says so
-         instead of pretending completeness. The row shape lives in
-         lib/nuclei-ingest.js so it can be tested without a real nuclei run. */
-      try {
-        store.addExperiment(nucleiIngest.experimentFor(rec, {
-          scanId: scan.id,
-          targetId: target.id,
-          findingId: storedNuclei && storedNuclei.id ? storedNuclei.id : null,
-          templateId,
-          triage: matchTriage,
-          /* The label context is the exit the attempt used. Without this a
-             nuclei finding from a proxied scan is labelled "direct" and the
-             P5 context bucket is wrong. */
-          egress: options.proxy ? 'proxy' : 'direct',
-        }));
-      } catch (_) { /* the finding is stored; the record is best effort */ }
+            /* Paired benign control. A nuclei match is a string that appeared in a
+               response; a fabricated sibling on the same host shows whether that
+               string is page furniture or a catch-all. Only claims a sibling can
+               falsify get one — a behavioural/injection claim keeps controlRef null
+               rather than being handed an invented reference. */
+            let nucleiControl = null;
+            if (options.nucleiControl !== false) {
+              try {
+                nucleiControl = await nucleiControlMod.runControl(rec, {
+                  http: async (url) => {
+                    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+                    const body = await r.text().catch(() => '');
+                    return { ok: true, status: r.status, body: body.slice(0, 200_000) };
+                  },
+                });
+                if (nucleiControl.outcome === 'refuted') {
+                  say(`nuclei control refuted ${templateId} · ${nucleiControl.detail}`, true);
+                }
+              } catch (_) { nucleiControl = null; }
+            }
+            try {
+              store.addExperiment(nucleiIngest.experimentFor(rec, {
+                scanId: scan.id,
+                targetId: target.id,
+                findingId: storedNuclei && storedNuclei.id ? storedNuclei.id : null,
+                templateId,
+                triage: matchTriage,
+                control: nucleiControl,
+                /* The label context is the exit the attempt used. Without this a
+                   nuclei finding from a proxied scan is labelled "direct" and the
+                   P5 context bucket is wrong. */
+                egress: options.browserEgress ? 'browser' : (options.proxy ? 'proxy' : 'direct'),
+              }));
+            } catch (_) { /* the finding is stored; the record is best effort */ }
       scan.counts.findings = inserted;
 
             /* Queue the same finding into Burp as a Repeater tab. Fire-and-forget: the
