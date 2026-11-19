@@ -3401,12 +3401,21 @@ async function runPipeline(scan, target) {
       }
     }
 
-    /* Headless network harvest: when the crawl is thin, open the live pages in
-       a real browser and record the XHR/fetch endpoints the HTML never links.
-       Bounded, scope-gated, and skipped under a proxy (the browser would need
-       its own egress path). Additive: a failure never removes crawler results. */
-    const harvestWanted = options.netHarvest === true
-      || (options.netHarvestAuto !== false && endpoints.length < 5);
+    /* Headless network harvest: when the *injectable* surface is thin, open the
+           live pages in a real browser and mine the XHR/fetch bodies, forms and
+           GraphQL variables the HTML never links.
+
+           The trigger counts PARAMETERISED endpoints, not raw ones. A crawl can
+           return 3,329 URLs of which 4 take a parameter (measured), and an
+           `endpoints.length < 5` test would call that plenty and skip the only
+           stage that could find the rest. Bounded, scope-gated, and skipped under
+           a proxy (the browser would need its own egress path). Additive: a failure
+           never removes crawler results. */
+        const parameterised = endpoints.filter((url) => {
+          try { return [...new URL(url).searchParams.keys()].length > 0; } catch (_) { return false; }
+        }).length;
+        const harvestWanted = options.netHarvest === true
+          || (options.netHarvestAuto !== false && (endpoints.length < 5 || parameterised < 5));
     if (harvestWanted && !options.proxy && live.length) {
       try {
         const headerMap = {};
@@ -3425,8 +3434,34 @@ async function runPipeline(scan, target) {
           headers: headerMap,
         });
         const fresh = (harvested.endpoints || []).filter((url) => !endpoints.includes(url));
-        endpoints.push(...fresh);
-        const line = harvested.skipped
+                endpoints.push(...fresh);
+
+                /* The mined injection points are the reason this stage exists. A URL
+                   with no query parameter still has a JSON body, a form field or a
+                   GraphQL variable, and those are where the payloads go. Persist them
+                   so the probe stage can target the exact parameter instead of
+                   guessing one from the path. */
+                const mined = harvested.surface || { points: [], urls: [], extraUrls: [], counts: {} };
+                for (const url of [...(mined.urls || []), ...(mined.extraUrls || [])]) {
+                  if (!endpoints.includes(url) && allowUrl(url)) endpoints.push(url);
+                }
+                if (mined.points && mined.points.length) {
+                  try {
+                    fs.writeFileSync(
+                      path.join(LOG_DIR, `${scan.id}.surface.json`),
+                      JSON.stringify({ scanId: scan.id, counts: mined.counts, points: mined.points }, null, 1),
+                      'utf8',
+                    );
+                  } catch (_) { /* the artifact is a convenience, not a dependency */ }
+                  scan.surface = mined;
+                }
+                const c = mined.counts || {};
+                const surfaceLine = `[nexus] injectable surface · ${mined.points?.length || 0} point(s) on ${mined.urls?.length || 0} URL(s)`
+                  + ` · query ${c.query || 0} · json ${c.bodyJson || 0} · form ${c.bodyForm || 0} · graphql ${c.graphql || 0} · path-id ${c.pathIds || 0}`;
+                broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'katana', raw: false, data: surfaceLine, ts: new Date().toISOString() });
+                try { store.addEvents(scan.id, 'katana', [{ stream: 'operator', line: surfaceLine }]); } catch (_) { /* history */ }
+
+                const line = harvested.skipped
           ? `[nexus] net harvest skipped · ${String(harvested.skipped).slice(0, 160)}`
           : `[nexus] net harvest · ${harvested.requests || 0} request(s) · ${fresh.length} new endpoint(s) from ${harvested.pages || 0} page(s)`;
         broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'katana', raw: false, data: line, ts: new Date().toISOString() });
