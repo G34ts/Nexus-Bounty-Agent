@@ -52,6 +52,7 @@ const writeupExport = require('./lib/writeup-export');
 const proofGate = require('./lib/proof-gate');
 const scanFailure = require('./lib/scan-failure');
 const preflight = require('./lib/preflight');
+const browserEgress = require('./lib/browser-egress');
 const authProfile = require('./lib/auth-profile');
 const detectorPrecision = require('./lib/detector-precision');
 const cveFeed = require('./lib/cve');
@@ -2210,6 +2211,11 @@ function normaliseScanOptions(raw) {
   /* Optional headless-browser pass: solves a JS challenge and reuses the cookies
      for httpx/katana/nuclei. Off by default; it costs a browser launch. */
   options.browserSession = body.browserSession === true;
+  /* Browser egress: run probes from a real browser instead of Node's fetch.
+     The only answer to a WAF that fingerprints the CLIENT (Cloudflare bot
+     management, DataDome). Opt-in and bounded — it is slower than a socket and
+     cannot send framing headers, so smuggling must never use it. */
+  options.browserEgress = body.browserEgress === true;
 
   /* Optional payload-injector pass after nuclei. Off by default: it turns a
      passive recon run into an active one, and the operator should choose that. */
@@ -3707,16 +3713,51 @@ async function runPipeline(scan, target) {
       const libraryEndpoints = fs.existsSync(endpointFile)
         ? readLines(endpointFile)
         : live.map((entry) => entry.url);
-      const libraryResult = await runLibraryStage({
-        scan,
-        target,
-        options,
-        logDir: LOG_DIR,
-        store,
-        broadcast,
-        endpoints: libraryEndpoints,
-        budget: options.libraryBudget,
-      });
+      /* Browser egress for the library stage. Opened only when the operator
+               asked for it, closed in a finally so a failed template cannot leak a
+               browser. The client is same-origin and budgeted; templates that need
+               raw framing (smuggling) keep using the socket transport. */
+            let egressSession = null;
+            let egressHttp = null;
+            if (options.browserEgress === true && libraryEndpoints.length) {
+              try {
+                const origin = new URL(libraryEndpoints[0]).origin;
+                egressSession = await browserEgress.open({
+                  launch: () => browserLauncher.launch({ proxy: options.proxy }),
+                  origin,
+                  maxRequests: Math.max(20, Math.min(200, Number(options.libraryBudget) || 60)),
+                  waitMs: 2500,
+                });
+                if (egressSession.ok) {
+                  egressHttp = egressSession.http;
+                  broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'library', raw: false, data: `[nexus] browser egress ready · probes run from a real browser on ${origin}`, ts: new Date().toISOString() });
+                } else {
+                  broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'library', data: `browser egress unavailable · ${egressSession.error} — falling back to direct transport` });
+                  egressSession = null;
+                }
+              } catch (err) {
+                broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'library', data: `browser egress failed · ${String(err.message || err).slice(0, 140)}` });
+                egressSession = null;
+              }
+            }
+
+            let libraryResult;
+            try {
+              libraryResult = await runLibraryStage({
+                scan,
+                target,
+                options: egressHttp ? { ...options, egressHttp, egress: 'browser' } : options,
+                logDir: LOG_DIR,
+                store,
+                broadcast,
+                endpoints: libraryEndpoints,
+                budget: options.libraryBudget,
+              });
+            } finally {
+              if (egressSession && egressSession.close) {
+                try { await egressSession.close(); } catch (_) { /* already gone */ }
+              }
+            }
       stageState(scan.id, 'library', libraryResult.ok ? 'done' : 'skipped', {
         count: libraryResult.findings || 0,
         durationMs: Date.now() - libraryStartedAt,
