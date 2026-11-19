@@ -107,6 +107,11 @@
             <a href="#failures">Failure reasons</a>
             <a href="#funnel">Coverage ledger</a>
             <a href="#api">API reference</a>
+      <a href="#surface">Injectable surface</a>
+      <a href="#auth">Authenticated scanning</a>
+      <a href="#egress">Browser egress</a>
+      <a href="#preflight">Pre-flight</a>
+      <a href="#nuclei-control">Nuclei controls</a>
             <a href="#progress">Progress &amp; diagnostics</a>
       <a href="#data">Where data lands</a>
       <a href="#safety">Safety model</a>
@@ -1493,6 +1498,179 @@ Reportable                0</code></pre>
         The candidates appendix exists because an empty writeup on its own reads as "the
         target is clean". It is a <b>separate</b> export by design: mixing unverified rows
         into a submission is how a scanner guess ends up in front of a triager.
+      </p>
+    </section>
+
+        <section id="surface" aria-labelledby="surface-title">
+      <h2 id="surface-title">Injectable surface — finding where payloads go</h2>
+      <p>
+        A URL crawl answers "which pages exist". It does not answer "where can I put a
+        payload", and on a modern SPA those are very different questions. Measured on a live
+        Next.js target: <b>3,329 crawled URLs, 4 with a query parameter</b>. The crawler was
+        not broken — the injectable surface simply is not in the links.
+      </p>
+      <p>It is in four places a link crawler cannot see:</p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Source</th><th>What is extracted</th><th>Example</th></tr></thead>
+          <tbody>
+            <tr><td>JSON request bodies</td><td>Dotted leaf paths, including arrays</td><td><code>address.city</code>, <code>tags[0]</code></td></tr>
+            <tr><td>Form fields</td><td>Every named input, <b>including forms never submitted</b></td><td>a login form's <code>username</code></td></tr>
+            <tr><td>GraphQL variables</td><td>Variable paths plus the operation name</td><td><code>input.email</code> on <code>UpdateUser</code></td></tr>
+            <tr><td>Path identifiers</td><td>Numeric, UUID and opaque segments</td><td><code>/api/orders/{12345}</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Next.js <code>_next/data/&lt;buildId&gt;/…json</code> routes are derived from the page's
+        build id, because they mirror the server-side props and often accept the same parameters.
+      </p>
+      <p>
+        <b>Skipped keys.</b> CSRF tokens, nonces, captchas and signatures are never injection
+        points: their value must stay valid for the request to be accepted at all. Mutating
+        them produces a rejection, not a finding.
+      </p>
+      <p>
+        The harvest trigger counts <b>parameterised</b> endpoints, not raw ones. A run with
+        10 endpoints and 3 parameters used to skip this stage entirely — the old
+        <code>endpoints.length &lt; 5</code> test called that plenty. Mined points are written
+        to <code>&lt;scan&gt;.surface.json</code> and counted per kind in the operator log.
+      </p>
+      <p>Discovery only: no payload is generated here, and the caller's scope gate is applied to every result.</p>
+    </section>
+
+    <section id="auth" aria-labelledby="auth-title">
+      <h2 id="auth-title">Authenticated scanning</h2>
+      <p>
+        Most bounty value is behind a login. A profile is a named, reusable login stored in
+        <code>config/auth-profiles.json</code>, which is gitignored. The password is accepted
+        when the profile is saved and returned by nothing: the API exposes
+        <code>hasSecret</code>, never the secret, and it is never logged.
+      </p>
+      <pre><code>PUT /api/auth/profiles/lab
+  { loginUrl, username, password, verifyUrl, successPattern }
+  → { name, host, username, hasSecret: true }      # no password
+
+POST /api/scan/start { targetId, authProfile: "lab" }</code></pre>
+      <p>Explicit per-scan credentials still override a profile.</p>
+
+      <h3>Session expiry is detected, not assumed</h3>
+      <p>
+        A cookie jar cannot tell you whether a session is live — a jar full of expired
+        cookies looks identical to a fresh one. Validity is checked by asking the
+        <b>application</b>, at a <code>verifyUrl</code>:
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Observation</th><th>Verdict</th></tr></thead>
+          <tbody>
+            <tr><td>401 / 403 / 407</td><td><code>expired</code></td></tr>
+            <tr><td>Redirect to a login page</td><td><code>expired</code></td></tr>
+            <tr><td>200 that renders a login form</td><td><code>expired</code> — an expired session wearing a 200</td></tr>
+            <tr><td><code>successPattern</code> absent</td><td><code>expired</code></td></tr>
+            <tr><td>200 with account data, no login form</td><td><code>valid</code></td></tr>
+            <tr><td>Transport failure</td><td><code>unknown</code> — not expired</td></tr>
+            <tr><td>No <code>verifyUrl</code> configured</td><td><code>unknown</code> — <b>never</b> valid</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        On an expired response the client re-authenticates <b>once</b> and retries. Bounded at
+        one attempt so a login that cannot succeed cannot turn every request into a login
+        attempt. If renewal fails, the original response is returned and the scan is told it
+        went anonymous — instead of silently reporting "no signal" for classes it stopped
+        testing.
+      </p>
+    </section>
+
+    <section id="egress" aria-labelledby="egress-title">
+      <h2 id="egress-title">Browser egress — when the WAF matches the client</h2>
+      <p>
+        Cloudflare bot management, DataDome and PerimeterX do not match payloads. They match
+        the <b>client</b>: Node's fetch has a TLS handshake and header order no browser
+        produces, so it is refused before any payload is read. No encoding ladder fixes that.
+      </p>
+      <p>
+        With <code>browserEgress</code> enabled, library probes execute inside a real page via
+        <code>fetch</code>, carrying the browser's fingerprint, header order, cookie jar and
+        challenge clearance. Demonstrated on a fixture that refuses a direct client:
+        <b>the same URL returns 403 directly and 200 through the browser</b>.
+      </p>
+      <h3>What it cannot do</h3>
+      <ul>
+        <li><b>No framing headers.</b> Host, Content-Length, Transfer-Encoding and <code>sec-*</code> are dropped — a browser will not set them. Request smuggling must keep using the socket transport.</li>
+        <li><b>Same origin only.</b> A cross-origin fetch measures the browser's CORS policy, not the target's behaviour, so it is refused.</li>
+        <li><b>Slower and budgeted.</b> This is an escape hatch for a blocked class, not the default transport.</li>
+        <li><b>Opaque redirects are reported as opaque</b>, never as a fake 200.</li>
+      </ul>
+      <p>
+        Every response is labelled <code>egress: 'browser'</code> and the experiment row records
+        <code>browser</code> rather than <code>direct</code>/<code>proxy</code>. They are
+        different contexts, and the learning gate counts them as different buckets.
+      </p>
+    </section>
+
+    <section id="preflight" aria-labelledby="preflight-title">
+      <h2 id="preflight-title">Pre-flight — refusing a run that cannot work</h2>
+      <p>
+        26 runs died at <code>init</code> and 19 at <code>httpx</code>, each after being handed
+        a 20-minute budget. Whether the binaries exist and the name resolves is knowable in
+        about a second, so it is checked <b>before the scan row is created</b>.
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Check</th><th>Blocks when</th></tr></thead>
+          <tbody>
+            <tr><td>Scope</td><td>The target is outside the allowed scope</td></tr>
+            <tr><td>Binaries</td><td>A tool this plan needs is missing</td></tr>
+            <tr><td>DNS</td><td>The host does not resolve (real scans only)</td></tr>
+            <tr><td>Plan</td><td>Every stage is skipped and no detector stage is enabled</td></tr>
+            <tr><td>Log directory</td><td>Not writable</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <b>Only a condition that makes the run pointless blocks.</b> Required tools follow the
+        plan: a URL target needs no subfinder/dnsx, a skipped stage needs no binary, and a
+        missing nuclei is a <b>warning</b> when the library stage still carries the scan.
+      </p>
+      <p>
+        A blocked start returns <code>PREFLIGHT_FAILED</code> with the blockers and their
+        remedies, and is audited as <code>scan.preflight_blocked</code>. Warnings are written
+        to the operator log. Under mock CLIs an unresolvable fixture host is a warning, not a
+        blocker — the mocks never touch the network.
+      </p>
+    </section>
+
+    <section id="nuclei-control" aria-labelledby="nuclei-control-title">
+      <h2 id="nuclei-control-title">Nuclei controls — the paired benign request</h2>
+      <p>
+        A nuclei match is a string that appeared in a response. That is a claim, not a proof:
+        an SPA front controller answers 200 with the app shell for <code>/.env</code>, a docs
+        page quotes <code>root:x:0:0</code>, and a block page contains the word "blocked".
+      </p>
+      <p>
+        Each match now gets a <b>fabricated sibling</b>: same origin, same directory, same
+        extension, a name that cannot exist. If that sibling carries the matched marker — or
+        returns the same body length — the match was page furniture and the attempt is
+        recorded as <code>refuted</code>, not proven.
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Claim kind</th><th>Sibling control?</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr><td>Path exposure, backup, config, panel</td><td>Yes</td><td>The marker must not appear on a path that does not exist</td></tr>
+            <tr><td>Body marker (token, key, secret)</td><td>Yes</td><td>The marker must not appear on an unrelated response</td></tr>
+            <tr><td>Generic match</td><td>Yes</td><td>A catch-all router answers every path</td></tr>
+            <tr><td>Blind / OOB / timing</td><td><b>No</b></td><td>Needs a class-specific control, not a sibling</td></tr>
+            <tr><td>Injection / CVE / RCE</td><td><b>No</b></td><td>Same — an invented reference would become a false label</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        When the sibling disproves the claim, the experiment's <code>outcome</code> becomes
+        <code>refuted</code> and the reason carries what the sibling returned. The extra
+        request is counted in the budget. Disable with <code>nucleiControl: false</code>.
       </p>
     </section>
 
