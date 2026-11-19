@@ -737,8 +737,21 @@ function runShellLine(line) {
   /* Globs and brace expansion are resolved before the command is looked up:
      `;/???/??d` names /bin/id, `{id,}` names id, `printf \x69\x64` names id. */
   const expand = (t) => {
-    let s = t;
-    /* hex/octal escapes, as printf would emit them */
+      let s = t;
+      /* Arithmetic expansion, as a real /bin/sh performs it. `$(( 1234 * 5678 ))`
+         yields a value that appears nowhere in the request, which is the only
+         shape of command-injection proof a reflection cannot fake. Without this
+         the simulator under-models the shell and a computed-value detector looks
+         broken when it is correct. */
+      s = s.replace(/\$\(\(([^)]*)\)\)/g, (whole, expr) => {
+        const m = /^\s*(\d+)\s*([*+\-])\s*(\d+)\s*$/.exec(String(expr));
+        if (!m) return whole;
+        const x = Number(m[1]); const y = Number(m[3]);
+        if (m[2] === '*') return String(x * y);
+        if (m[2] === '+') return String(x + y);
+        return String(x - y);
+      });
+      /* hex/octal escapes, as printf would emit them */
     s = s.replace(/\\x([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
     s = s.replace(/\$\(printf\s+([^)]*)\)/g, (_, a) => a.replace(/'/g, '').replace(/\\x([0-9a-f]{2})/gi, (__, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\[0-7]{3}/g, (m) => String.fromCharCode(parseInt(m.slice(1), 8))));
     s = s.replace(/\$\(([^)]*)\)/g, (_, a) => a.trim());
@@ -781,6 +794,21 @@ function runShellLine(line) {
   const q = (s) => s.replace(/^['"]|['"]$/g, '');
 
   if (cmd === 'echo') { if (!toFile) out.push(effectiveArgs.map(q).join(' ')); return out; }
+  if (cmd === 'expr') {
+    /* `expr 1234 \* 5678` — the backslash is shell quoting, not part of the
+       operator. A real expr prints the value and nothing else. */
+    const args = effectiveArgs.map(q).map((w) => w.replace(/^\\+/, ''));
+    const numeric = /^(\d+)$/.test(args[0] || '') && /^(\d+)$/.test(args[2] || '');
+    if (numeric) {
+      const x = Number(args[0]); const y = Number(args[2]);
+      const op = args[1];
+      const val = op === '*' ? x * y : op === '+' ? x + y : op === '-' ? x - y : null;
+      if (val !== null && !toFile) out.push(String(val));
+    } else if (!toFile) {
+      out.push('expr: syntax error');
+    }
+    return out;
+  }
   if (cmd === 'sleep') {
     /* Time oracle: the response must be slow, not merely different. */
     const ms = Math.min(Number(q(effectiveArgs[0] || '1')) * 1000, 5000);

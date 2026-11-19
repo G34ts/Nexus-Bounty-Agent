@@ -294,7 +294,35 @@ function startLab() {
           secretSafe.ok && secretSafe.findings.filter((f) => f.confidence === 'confirmed').length === 0,
           `${secretSafe.findings.length} finding(s), ${secretSafe.logs.slice(-1)[0] || ''}`);
 
-        /* ------------------------------------------------------------- BFLA --
+        /* cmd-injection: a reflected marker is not execution. /xss echoes its `q`
+               parameter verbatim and never touches a shell, so it is the reflection-only
+               control. Using an EXISTING route matters: the evolve e2e suite has a fixed
+               request budget tuned to the lab's surface, and adding a path starves the
+               SSTI/SSRF probes. */
+            const cmdEcho = await engine.runScript('cmd-injection', {
+              target: `${BASE}/xss`,
+              params: { path: '/xss', param: 'q', value: 'nexus' },
+              maxRequests: 40,
+              runTimeoutMs: 20_000,
+            });
+            assert('cmd-injection reports nothing when the value is merely reflected',
+              cmdEcho.ok && cmdEcho.findings.length === 0,
+              `${cmdEcho.findings.length} finding(s), ${cmdEcho.logs.slice(-1)[0] || ''}`);
+
+    const cmdReal = await engine.runScript('cmd-injection', {
+      target: `${BASE}/ping`,
+      params: { path: '/ping', param: 'host' },
+      maxRequests: 40,
+      runTimeoutMs: 20_000,
+    });
+    assert('cmd-injection still proves execution and records its control',
+          cmdReal.ok && cmdReal.findings.length === 1
+            && cmdReal.findings[0].evidence?.computation?.result
+            && cmdReal.findings[0].evidence?.control?.productPresent === false
+            && (cmdReal.controls || []).length > 0,
+          `${cmdReal.findings.length} finding(s), controls=${(cmdReal.controls || []).length}`);
+
+    /* ------------------------------------------------------------- BFLA --
          * Three legs are required; each of the two failure modes is asserted
          * separately so a regression tells you WHICH leg broke. */
         const bflaRoles = {
