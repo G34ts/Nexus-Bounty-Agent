@@ -5384,26 +5384,34 @@ function parseProofRequest(body = {}) {
   if (code === 'other' && !note) {
     return { ok: false, status: 400, error: 'REASON_REQUIRED', detail: 'reason_code=other needs a note' };
   }
+  const disposition = body.disposition ? String(body.disposition).toLowerCase() : null;
+  if (disposition && !DISPOSITIONS.includes(disposition)) {
+    return { ok: false, status: 400, error: 'INVALID_DISPOSITION', detail: `one of ${DISPOSITIONS.join(', ')}` };
+  }
   return {
     ok: true,
     state,
     code,
     note,
+    disposition: state === 'verified' ? (disposition || 'eligible') : null,
     reason: [code, note].filter(Boolean).join(': ').slice(0, 2000),
     reviewer: body.reviewer || 'operator',
   };
 }
 
 function writeProof(finding, parsed) {
-  /* A verified verdict without a control is a guess with a badge. Accept it
-     only when the reviewer explicitly takes manual responsibility. */
-  if (parsed.state === 'verified' && parsed.code !== 'manual-confirmation' && !store.hasControlEvidence(finding.id)) {
-    const err = new Error('verified needs a linked experiment with a control_ref, or reason_code=manual-confirmation');
+  const review = { ...PROOF_TO_REVIEW[parsed.state] };
+  if (parsed.state === 'verified' && parsed.disposition) review.reporting_disposition = parsed.disposition;
+  /* Only an eligible verification needs a control; informational/duplicate are
+     real-but-not-payable and never become reportable. */
+  if (parsed.state === 'verified' && review.reporting_disposition === 'eligible'
+      && parsed.code !== 'manual-confirmation' && !store.hasControlEvidence(finding.id)) {
+    const err = new Error('verified + eligible needs a linked experiment with a control_ref, or reason_code=manual-confirmation');
     err.code = 'CONTROL_REQUIRED';
     throw err;
   }
   return store.setReview(finding.id, {
-    ...PROOF_TO_REVIEW[parsed.state],
+    ...review,
     reason: parsed.reason,
     reviewer: parsed.reviewer,
   });

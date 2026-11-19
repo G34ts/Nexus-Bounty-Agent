@@ -198,6 +198,19 @@ function request(port, method, pathname, body) {
   check('the batch endpoint enforces the reason rule', batchNoReason.status === 400 && batchNoReason.body.error === 'REASON_REQUIRED',
     `HTTP ${batchNoReason.status}`);
 
+  const infoRow = make('Informational row');
+  const info = await request(port, 'POST', '/api/findings/proof/batch', {
+    ids: [infoRow.id],
+    state: 'verified',
+    disposition: 'informational',
+    reason: 'hardening only',
+  });
+  check('a real-but-informational verdict needs no control and is not reportable',
+    info.status === 200 && fresh(infoRow.id).proof_state === 'verified'
+    && fresh(infoRow.id).reporting_disposition === 'informational'
+    && proofGate.isReportable(fresh(infoRow.id)) === false,
+    `HTTP ${info.status} ${fresh(infoRow.id).reporting_disposition}`);
+
   const controlRow = make('Control contract row');
   const noControl = await request(port, 'POST', `/api/findings/${controlRow.id}/proof`, { state: 'verified' });
   check('verified without a control or manual override is refused',
