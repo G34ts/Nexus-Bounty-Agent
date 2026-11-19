@@ -43,7 +43,10 @@
   }
   .toc a:hover { color: var(--fg); border-color: var(--border-strong); }
 
-  .docs section { margin-bottom: var(--s-8); scroll-margin-top: 96px; }
+  /* The sticky sidebar is taller than 96px once the nav wraps at narrow
+     widths (measured 114px at 764px), so a 96px offset landed every anchor
+     heading underneath it. Clear the tallest measured header plus a gap. */
+  .docs section { margin-bottom: var(--s-8); scroll-margin-top: 132px; }
   .docs h2 {
     font-size: 1.5rem; letter-spacing: -0.02em; margin: 0 0 var(--s-3);
     padding-bottom: 10px; border-bottom: 1px solid var(--border);

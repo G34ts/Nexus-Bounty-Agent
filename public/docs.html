@@ -101,7 +101,13 @@
       <a href="#advanced">Advanced options</a>
       <a href="#targets">Targets &amp; findings</a>
       <a href="#lifecycle">Finding lifecycle</a>
-      <a href="#progress">Progress &amp; diagnostics</a>
+            <a href="#proof-contract">Proof contract</a>
+            <a href="#controls">Negative controls</a>
+            <a href="#review">Review &amp; labels</a>
+            <a href="#failures">Failure reasons</a>
+            <a href="#funnel">Coverage ledger</a>
+            <a href="#api">API reference</a>
+            <a href="#progress">Progress &amp; diagnostics</a>
       <a href="#data">Where data lands</a>
       <a href="#safety">Safety model</a>
       <a href="#extend">Extending the chain</a>
@@ -1056,6 +1062,440 @@ curl -s -X POST http://localhost:3000/api/findings/42/resolve | jq '.finding.lif
     </section>
 
     <!-- ------------------------------------------------------------------ -->
+        <section id="proof-contract" aria-labelledby="proof-contract-title">
+      <h2 id="proof-contract-title">Proof contract — what makes a finding real</h2>
+      <p>
+        A scanner that reports everything it sees is not useful; a triager closes it and
+        stops reading. NEXUS separates four questions that most tools collapse into one
+        confidence score, and stores each answer independently.
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Question</th><th>What answers it</th><th>Where it lives</th></tr></thead>
+          <tbody>
+            <tr><td>Did the request reach the application?</td><td>Transport + response classification</td><td><code>experiments.response_class</code></td></tr>
+            <tr><td>Did the app interpret the input?</td><td>A class-specific negative control</td><td><code>experiments.control_ref</code></td></tr>
+            <tr><td>Is a security property actually violated?</td><td>Evidence of the violated property</td><td><code>findings.technical_assessment</code></td></tr>
+            <tr><td>Is it reportable under this program?</td><td>Scope, impact, program policy</td><td><code>findings.reporting_disposition</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <b>Passing a WAF answers none of the last three.</b> Neither does an HTTP 200, a
+        changed response length, or a reflected string.
+      </p>
+
+      <h3>Proof states</h3>
+      <p>
+        <code>proof_state</code> is a <em>generated</em> column — derived from the review,
+        never written directly, so it cannot drift when a review row changes.
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th><code>technical_assessment</code></th><th><code>proof_state</code></th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><i>null</i> / unreviewed</td><td><code>candidate</code></td><td>The detector made a claim. No human has judged it.</td></tr>
+            <tr><td><code>confirmed</code></td><td><code>verified</code></td><td>Technically real. <b>Not automatically payable.</b></td></tr>
+            <tr><td><code>refuted</code></td><td><code>refuted</code></td><td>The claim was wrong. This is a negative training label.</td></tr>
+            <tr><td><code>inconclusive</code></td><td><code>untestable</code></td><td>Could not be tested to a verdict — not a negative.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <b>Reportable = <code>verified</code> AND <code>reporting_disposition = 'eligible'</code>.</b>
+        A real bug that the program excludes is <code>verified</code> + <code>excluded</code>
+        or <code>informational</code>. It must never train the system as a false positive,
+        and it must never appear in a submitted writeup.
+      </p>
+
+      <h3>The control contract</h3>
+      <p>
+        A control is a request the detector made <em>specifically to falsify its own
+        claim</em>. Recording one via <code>ctx.control('control:…')</code> writes
+        <code>control_ref</code> on the experiment row.
+      </p>
+      <ul>
+        <li><b>With a control:</b> the finding can be marked <code>verified + eligible</code> directly.</li>
+        <li><b>Without a control:</b> the API refuses <code>verified + eligible</code> unless
+            the reason code is <code>manual-confirmation</code> — an explicit human override,
+            which is audited. An absent control is never invented.</li>
+      </ul>
+      <p>
+        An automatic suppression (catch-all baseline, triage close) is a <b>hypothesis</b>,
+        not a negative label. Only a review establishes whether the suppression was right.
+      </p>
+
+      <h3>Proof strength, strongest first</h3>
+      <ol>
+        <li><b>Payload-specific rendered execution</b> — a real browser ran the payload and its unique hook fired. A screenshot, dialog or changed title alone is not execution proof.</li>
+        <li><b>Attributed out-of-band interaction</b> — a unique per-attempt token with timing, expiry and a control. Link previewers and scanners also call back, so attribution matters; an HTTP callback does not prove command execution, and an HTTP listener does not observe DNS/LDAP.</li>
+        <li><b>Computed value</b> — the response carries a result that appears nowhere in the request (see below).</li>
+        <li><b>Identity differential</b> — two proven-different accounts see different objects.</li>
+        <li><b>Response differential with a negative control</b> — stable, repeated, and not explained by cache/validation/WAF.</li>
+        <li><b>Direct configuration observation</b> — a header is absent. Self-proving, but must reproduce.</li>
+      </ol>
+    </section>
+
+    <section id="controls" aria-labelledby="controls-title">
+      <h2 id="controls-title">Negative controls — what each verifier rules out</h2>
+      <p>
+        Every high-value verifier records a control. The control is not a formality: it is
+        the specific alternative explanation that would otherwise make that class a false
+        positive. <b>20 of the 20 priority verifiers</b> now emit one (24 of 100 overall).
+      </p>
+
+      <h3>Computed-value proofs</h3>
+      <p>
+        The most important pattern, and the one that replaced two real defects. An echoed
+        marker cannot prove execution: <code>echo PING &lt;host&gt;</code> prints the host, so
+        <code>?host=127.0.0.1; echo cmdabcd</code> and <code>?host=cmdabcd</code> both return
+        <code>cmdabcd</code> — and so does any page that reflects input. The marker is in the
+        request either way.
+      </p>
+      <p>
+        Arithmetic fixes it. The payload carries two random four-digit factors; the response
+        must carry their <b>product</b>, a string that appears nowhere in the request. Only
+        something that evaluated the expression can produce it. A baseline request first
+        confirms the product is not already on the page — a price, an order id or a byte
+        count would otherwise read as execution.
+      </p>
+      <pre><code>baseline  ?host=127.0.0.1                 → product absent
+payload   ?host=127.0.0.1; expr 4813 \* 7291
+response  … 35091583                    → evaluated, not reflected</code></pre>
+      <p>
+        <code>ssti</code> uses the same shape. It previously sent the textbook
+        <code>{{1337*7}}</code> and matched <code>9359</code> — a number that is page furniture
+        on a real site.
+      </p>
+
+      <h3>Control reference</h3>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Verifier</th><th>Control</th><th>What it rules out</th></tr></thead>
+          <tbody>
+            <tr><td><code>cmd-injection</code></td><td><code>computed-value-absent-from-baseline</code></td><td>Reflection of an echoed marker; a product already on the page</td></tr>
+            <tr><td><code>ssti</code></td><td><code>product-absent-from-baseline</code></td><td>A fixed product (9359) occurring naturally; template text reflected unevaluated</td></tr>
+            <tr><td><code>sqli-error</code></td><td><code>no-db-error-on-benign-value</code></td><td>A broken application that prints a DB error on every request</td></tr>
+            <tr><td><code>sqli-boolean</code></td><td>true/false/benign predicate set</td><td>Cache, validation, WAF or random content producing a length difference</td></tr>
+            <tr><td><code>open-redirect</code></td><td><code>same-host-value-does-not-leave-host</code></td><td>A hardcoded off-site bounce, login wall or canonical-host redirect</td></tr>
+            <tr><td><code>host-header-injection</code></td><td><code>canary-absent-and-url-position</code></td><td>A debug page echoing every header without building a URL from it</td></tr>
+            <tr><td><code>idor-numeric</code></td><td><code>fabricated-id-rejected</code></td><td>A catch-all router answering 200 to any id; same record with a different id</td></tr>
+            <tr><td><code>default-creds</code></td><td><code>nonsense-credentials-refused</code></td><td>A success heuristic that fires on any reply lacking the word "invalid"</td></tr>
+            <tr><td><code>api-auth-missing</code></td><td><code>authenticated-vs-anonymous</code></td><td>No identity configured, making both requests identical by construction</td></tr>
+            <tr><td><code>exposed-files</code></td><td><code>fabricated-path-shape</code></td><td>An SPA front controller answering 200 with the app shell for <code>/.env</code></td></tr>
+            <tr><td><code>cors-misconfig</code></td><td><code>no-origin-header-baseline</code></td><td>A static <code>*</code> from a CDN, which browsers reject with credentials anyway</td></tr>
+            <tr><td><code>clickjacking</code></td><td><code>header-absence-reproduces</code></td><td>A transient edge variant that stripped the header once</td></tr>
+            <tr><td><code>security-headers</code></td><td><code>header-absence-reproduces</code></td><td>Same; only gaps present on both requests are reported</td></tr>
+            <tr><td><code>tls-certificate-audit</code></td><td><code>san-list-parsed-and-matched</code></td><td>Substring matching: a valid wildcard flagged, or <code>notexample.com</code> passing for <code>example.com</code></td></tr>
+            <tr><td><code>rate-limit-login</code></td><td><code>bad-credentials-rejected</code></td><td>A non-login endpoint where there is no limiter to miss</td></tr>
+            <tr><td><code>request-smuggling</code></td><td><code>well-framed-same-body-not-slow</code></td><td>An endpoint that is slow for this request shape in general</td></tr>
+            <tr><td><code>ssrf-internal</code></td><td>loopback/metadata differential</td><td>A page that mentions internal addresses without fetching them</td></tr>
+            <tr><td><code>lfi-traversal</code></td><td><code>traversal-markers-absent-from-baseline</code></td><td><code>root:x:0:0</code> on a docs page or in an error quoting the file</td></tr>
+            <tr><td><code>xxe</code></td><td><code>no-entity-declaration</code></td><td>File content returned for a reason other than entity expansion</td></tr>
+            <tr><td><code>nosql-injection</code></td><td><code>wrong-credentials-refused</code></td><td>An endpoint that accepts anything, operator payload or not</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Host-header: reflection is not the finding</h3>
+      <p>
+        The canary must reach a <b>URL position</b> — an <code>href</code>/<code>src</code>/<code>action</code>
+        attribute, an absolute URL in the body, or the <code>Location</code> header. A debug
+        panel that lists every request header reflects the canary without ever constructing
+        a URL from it, and that is not password-reset poisoning.
+      </p>
+
+      <h3>TLS: match SANs the way a browser does</h3>
+      <p>
+        DNS entries are parsed and matched exactly, or with one wildcard label at the left.
+        <code>*.example.com</code> covers <code>api.example.com</code>, but <b>not</b>
+        <code>example.com</code> and <b>not</b> <code>a.b.example.com</code>. A mismatch is only
+        claimed when the certificate actually lists DNS names — a legacy CN-only certificate
+        is a different problem.
+      </p>
+
+      <h3>Race conditions: the invariant, not the response count</h3>
+      <p>
+        A burst of 200s proves nothing. Both race verifiers require:
+      </p>
+      <ol>
+        <li>a <b>sequential control</b> — the same one-use value twice, one after the other, must succeed exactly once;</li>
+        <li>a <b>concurrent release</b> that produces more than one success;</li>
+        <li>for <code>confirmed</code>, a <b>readback</b> showing the committed count rose by more than one.</li>
+      </ol>
+      <p>
+        Without a readback the finding is <code>likely</code> — a lead. If the readback shows
+        the count did <em>not</em> rise, the verifier refuses to report: the 2xx count
+        overstated what committed.
+      </p>
+      <p>
+        <code>race-single-packet</code> is a separate template from <code>race-condition</code>,
+        not a rename. It uses one HTTP/2 connection and releases every stream's final frames
+        in one synchronous pass. Measured on the lab: <b>20/20</b> commits against the
+        vulnerable handler, <b>1/20</b> against the atomic one, <b>1/5</b> from a serial
+        client. It refuses an <code>http://</code> target outright rather than relabelling an
+        HTTP/1.1 burst as a single-packet attack.
+      </p>
+    </section>
+
+    <section id="review" aria-labelledby="review-title">
+      <h2 id="review-title">Review workflow — turning claims into labels</h2>
+      <p>
+        Detection is not the bottleneck. On a real run the tool produced 25 attempt records,
+        3 proven claims and 0 reportable findings — because nobody had reviewed them. The
+        Proof queue is where that changes.
+      </p>
+
+      <h3>The queue</h3>
+      <p>
+        <b>Proof</b> in the console nav. Filters: severity, reason, proof state, free text,
+        and two scopes — <code>queue</code> (not-reportable findings) and <code>all</code>
+        (everything unreviewed). Triage-closed rows are included and marked, because a
+        suppression is a hypothesis worth checking, not a row to hide.
+      </p>
+
+      <h3>Keyboard triage</h3>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Key</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><code>j</code> / <code>k</code></td><td>Move the cursor down / up</td></tr>
+            <tr><td><code>x</code></td><td>Select or deselect the cursor row</td></tr>
+            <tr><td><code>Enter</code></td><td>Open the finding drawer</td></tr>
+            <tr><td><code>v</code></td><td>Verify (selection, or the cursor row if nothing is selected)</td></tr>
+            <tr><td><code>r</code></td><td>Refute — requires a reason chip or a note</td></tr>
+            <tr><td><code>u</code></td><td>Mark untestable — requires a reason chip or a note</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Keys are ignored while a text field has focus, and only active on the Proof view, so
+        typing a note can never fire a verdict.
+      </p>
+
+      <h3>Batch verdicts and one-click undo</h3>
+      <p>
+        A bulk verdict captures a <b>before snapshot</b> of every row it touches and returns
+        a <code>batchId</code>. The console shows an <b>Undo this batch</b> bar.
+      </p>
+      <p>
+        <b>The undo skips any row whose assessment has changed since the batch.</b> Undoing
+        an old action must not erase a newer decision — those rows are reported as
+        <code>REVIEWED_AGAIN</code> rather than silently overwritten.
+      </p>
+      <pre><code>POST /api/findings/proof/batch
+  { ids: [12,13,14], state: "refuted", reason_code: "reflection-not-execution" }
+  → { batchId: "batch_…", updated: 3, undoable: true }
+
+POST /api/findings/proof/batch/batch_…/undo
+  → { restored: 2, skipped: [{ id: 14, reason: "REVIEWED_AGAIN" }] }</code></pre>
+
+      <h3>The label gate</h3>
+      <p>
+        A review alone is <b>not</b> a training label. <code>ranking.labels()</code> joins
+        reviews to experiments, so only a reviewed finding with a linked attempt record
+        counts. This is deliberate: an opinion about a claim the tool never recorded cannot
+        teach it anything.
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Requirement</th><th>Threshold</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr><td>Experiment-backed labels</td><td>40</td><td>Below this a model is a guess with a confidence problem</td></tr>
+            <tr><td>Distinct classes</td><td>2</td><td>One class cannot teach a general ranking</td></tr>
+            <tr><td>Distinct hosts</td><td>2</td><td>One host's behaviour is not a rule</td></tr>
+            <tr><td>Distinct contexts</td><td>2</td><td>Direct and proxied egress are different buckets</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Until the gate opens, adaptive ordering runs in <b>P4 shadow mode</b>: it computes
+        what it <em>would</em> change and logs the delta, but the deterministic order stands.
+        Every family is still tested — a learned preference can only reorder, never drop
+        coverage.
+      </p>
+
+      <h3>Detector precision and demotion</h3>
+      <p>
+        Precision is <code>confirmed / (confirmed + refuted)</code>. Inconclusive rows never
+        enter the denominator. A detector is demoted only after <b>≥10 labels</b> and
+        precision <b>&lt;50%</b>; below 10 labels the sample is insufficient, not the detector.
+      </p>
+      <p>
+        The precision card has a <b>Run demoted detectors anyway</b> override. Using it is
+        audited as <code>precision.demotion.override</code> with the affected detector ids,
+        so a later reader can tell whether a class was skipped by the gate or by choice.
+      </p>
+    </section>
+
+    <section id="failures" aria-labelledby="failures-title">
+      <h2 id="failures-title">Why runs fail, and which are worth retrying</h2>
+      <p>
+        <code>status: failed</code> on its own cannot tell you what keeps breaking. Every
+        failed or killed run is classified from evidence it already recorded — stage
+        diagnoses, timeout/kill flags, stderr — into a reason code with a remedy and a
+        retry verdict.
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Code</th><th>Retryable</th><th>Remedy</th></tr></thead>
+          <tbody>
+            <tr><td><code>missing-tool</code></td><td>No</td><td>Install the binary or pin its path in <code>config/tools.json</code></td></tr>
+            <tr><td><code>missing-templates</code></td><td>No</td><td><code>nuclei -update-templates</code></td></tr>
+            <tr><td><code>scope</code></td><td>No</td><td>Host is outside the imported program scope</td></tr>
+            <tr><td><code>os-permission</code></td><td>No</td><td>Antivirus/EDR or file permissions</td></tr>
+            <tr><td><code>tls</code></td><td>No</td><td>Self-signed, expired or wrong-name certificate</td></tr>
+            <tr><td><code>waf</code></td><td>No</td><td>Edge is challenging this client; a retry from the same egress fails identically</td></tr>
+            <tr><td><code>network</code></td><td>Yes</td><td>DNS, routing or target firewall — a retry may succeed</td></tr>
+            <tr><td><code>timeout</code></td><td>Yes</td><td>Raise Budget, or narrow severity/tags and Max endpoints</td></tr>
+            <tr><td><code>killed</code></td><td>Yes</td><td>Operator kill switch or watchdog</td></tr>
+            <tr><td><code>crash</code></td><td>Yes</td><td>Exited non-zero with no output: OOM, EDR or an internal crash</td></tr>
+            <tr><td><code>unknown</code></td><td>No</td><td>No signature matched — read the diagnosis before retrying</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <b><code>unknown</code> stays unknown.</b> A failure that matches no known shape is
+        not forced into the nearest category; a wrong reason is worse than an absent one.
+      </p>
+      <p>
+        <b>Retryable follows the cause, not the outcome.</b> Re-running a missing binary
+        burns budget and buries the real problem behind a second identical failure, so
+        <code>POST /api/scans/:id/retry</code> answers <code>409 PERMANENT_FAILURE</code> with
+        the remedy. <code>force: true</code> is the explicit override and is audited. A retry
+        reuses the normal start path, so it obeys the same scope guard and budget as a first
+        run.
+      </p>
+      <p>
+        The <b>Scans</b> view shows a "Why runs failed" card with reason chips, per-run
+        remedy and evidence, and a Retry button only on retryable rows.
+      </p>
+    </section>
+
+    <section id="funnel" aria-labelledby="funnel-title">
+      <h2 id="funnel-title">Reading the coverage ledger</h2>
+      <p>
+        The ledger answers "what did this run actually test?" instead of implying that a
+        short findings list means a clean target. Every stage is counted, including the ones
+        that produced nothing.
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Stage</th><th>What it counts</th></tr></thead>
+          <tbody>
+            <tr><td>Assets discovered</td><td>Rows in <code>assets</code> for this target, by kind</td></tr>
+            <tr><td>Crawled URLs</td><td>Lines in <code>katana.out</code>, and how many carry a parameter</td></tr>
+            <tr><td>Endpoints ranked</td><td>The selected subset in <code>endpoints.txt</code></td></tr>
+            <tr><td>With a parameter</td><td>Of those, how many can take an injection payload at all</td></tr>
+            <tr><td>Detectors attempted</td><td>Attempt rows written — including skips, with their reason</td></tr>
+            <tr><td>Candidate findings</td><td>Claims made, minus those triage closed</td></tr>
+            <tr><td>Technically confirmed</td><td>Reviewed as real</td></tr>
+            <tr><td>Reportable</td><td>Confirmed <b>and</b> eligible</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>A real run, and what it teaches</h3>
+      <p>
+        Measured on a live Next.js target with the library stage and network harvesting on:
+      </p>
+      <pre><code>Assets discovered        48
+Crawled URLs          3,329   ← the crawl works
+  …with a parameter       4   ← this is the bottleneck
+Endpoints ranked         10
+With a parameter          3
+Detectors attempted      25   (3 proven · 22 no-signal)
+Candidate findings        5   (2 closed by triage)
+Technically confirmed     0   ← nobody reviewed them
+Reportable                0</code></pre>
+      <p>
+        <b>The lesson:</b> a low crawled-to-endpoint ratio is not automatically a broken
+        crawler. Here the crawl found 3,329 URLs; only 4 carried a parameter. On a modern
+        SPA the injectable surface is genuinely small, and the useful work is extracting
+        parameters from forms, JSON bodies and API routes — not crawling harder.
+      </p>
+      <p>
+        Note also what the run <em>refused</em> to do: <code>security-headers</code> and
+        <code>clickjacking</code> were both proven, then triage closed them
+        (<code>closed:missing-headers</code>, <code>closed:clickjacking-nosensitive</code>).
+        Three high-entropy strings in JS chunks were marked <code>unproven</code> rather than
+        reported as leaked secrets. Proven is not reportable, and a guess is not a finding.
+      </p>
+
+      <h3>Attempt outcomes</h3>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Outcome</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>proven</code></td><td>The detector's proof condition was met</td></tr>
+            <tr><td><code>no-signal</code></td><td>Reached the app, tested, nothing found — a real negative observation</td></tr>
+            <tr><td><code>filtered</code></td><td>A WAF or edge answered instead of the app</td></tr>
+            <tr><td><code>throttled</code></td><td>Rate-limited. <b>Not</b> the same as blocked</td></tr>
+            <tr><td><code>inconclusive</code></td><td>Ran but could not reach a verdict</td></tr>
+            <tr><td><code>untested</code></td><td>Selected but skipped — intrusive, missing requirement, role gate</td></tr>
+            <tr><td><code>refuted</code></td><td>The control disproved the claim</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <code>untested</code> and <code>no-signal</code> are deliberately different. A run
+        that says "0 requests, clean" is the one thing an attempt record must never claim.
+      </p>
+    </section>
+
+    <section id="api" aria-labelledby="api-title">
+      <h2 id="api-title">API reference — proof, review and diagnosis</h2>
+      <p>Every route below reads the same model the console renders, so an export can never disagree with the screen.</p>
+
+      <h3>Proof and review</h3>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Route</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>POST /api/findings/:id/proof</code></td><td>One verdict. <code>{state, reason_code, reason}</code>. Refuted/untestable need a reason.</td></tr>
+            <tr><td><code>POST /api/findings/proof/batch</code></td><td>1–200 ids. Returns <code>batchId</code> and <code>undoable</code>.</td></tr>
+            <tr><td><code>POST /api/findings/proof/batch/:batchId/undo</code></td><td>Restores the before snapshot; skips rows reviewed again.</td></tr>
+            <tr><td><code>POST /api/proof/:id/run</code></td><td>Proof Lab — re-run one detector with a control and inspect the diff.</td></tr>
+            <tr><td><code>GET /api/findings/:id/reconstruct</code></td><td>The attempt record behind a claim, for replay.</td></tr>
+            <tr><td><code>GET /api/precision</code></td><td>Per-detector labels, precision and demotion status.</td></tr>
+            <tr><td><code>GET /api/learning/metrics</code></td><td>The label gate: what is met and what is missing.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Diagnosis and coverage</h3>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Route</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>GET /api/scans/failures</code></td><td>Reason table + per-scan verdict for failed/killed runs.</td></tr>
+            <tr><td><code>POST /api/scans/:id/retry</code></td><td>Retry a transient failure. <code>{force:true}</code> overrides a permanent one.</td></tr>
+            <tr><td><code>GET /api/scans/:id/coverage</code></td><td>The funnel, detector states and applicability for one scan.</td></tr>
+            <tr><td><code>GET /api/targets/:id/coverage</code></td><td>Latest attempt per detector across every scan of the target.</td></tr>
+            <tr><td><code>GET /api/scans/:id/diff</code></td><td>added / persistent / resolved / regressed vs the previous scan.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Exports</h3>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Route</th><th>Contents</th></tr></thead>
+          <tbody>
+            <tr><td><code>GET /api/scans/:id/writeup.md</code></td><td><b>Verified + eligible only.</b> The submission document.</td></tr>
+            <tr><td><code>GET /api/scans/:id/writeup.html</code></td><td>Same model, rendered HTML.</td></tr>
+            <tr><td><code>GET /api/scans/:id/export.pdf</code></td><td>Evidence PDF.</td></tr>
+            <tr><td><code>GET /api/scans/:id/candidates.md</code></td><td><b>Withheld candidates.</b> Every non-reportable row with its reason. Not a findings report.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        The candidates appendix exists because an empty writeup on its own reads as "the
+        target is clean". It is a <b>separate</b> export by design: mixing unverified rows
+        into a submission is how a scanner guess ends up in front of a triager.
+      </p>
+    </section>
+
     <section id="troubleshoot" aria-labelledby="troubleshoot-title">
       <h2 id="troubleshoot-title">Troubleshooting</h2>
       <ul>
@@ -1067,7 +1507,7 @@ curl -s -X POST http://localhost:3000/api/findings/42/resolve | jq '.finding.lif
     </section>
 
     <div class="docfoot">
-      <span>NEXUS-BOUNTY v0.4.0 — local recon orchestrator</span>
+      <span>NEXUS-BOUNTY v0.7.3 — evidence-led scanning platform</span>
       <span><a href="/">Back to the console</a> · <a href="https://github.com/projectdiscovery">ProjectDiscovery tooling</a></span>
     </div>
 
