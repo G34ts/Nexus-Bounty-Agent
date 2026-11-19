@@ -120,6 +120,17 @@
 *::before,
 *::after { box-sizing: border-box; }
 
+/* `hidden` must win over any component's display rule.
+   A class that sets `display: flex/grid` overrides the UA stylesheet's
+   `[hidden] { display: none }`, so the element stays on screen while the JS
+   believes it is hidden. Five elements had this: the proof undo bar (an empty
+   48px row with an orphan button), the review queue, the CVE custom-library
+   field, the drawer link, and the intrusive-template confirmation checkbox —
+   a safety control rendered for templates that are not intrusive. Guards were
+   being added one class at a time and kept missing cases; one rule closes the
+   whole class of bug. */
+[hidden] { display: none !important; }
+
 html { -webkit-text-size-adjust: 100%; }
 
 body {
@@ -3839,18 +3850,39 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 
 /* Reviews page: a server-paged decision table. The console panel stays a quick
    look; this is the surface where a verdict is recorded and evidence is read. */
+/* Equal tracks, like .scripts-grid/.script-knobs. The old rule was flex with a
+   hard-coded pixel width per field (180/143/130/180/200/90), so the row was
+   ragged, left dead space at the right, and pushed the checkbox and Refresh onto
+   a second line at a different baseline. Six fields on three equal columns is
+   two even rows that fill the card. */
 .review-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
   gap: 10px;
 }
-.review-filters .field { flex: 0 0 auto; }
-#review-scope-filter, #review-why-filter { width: 180px; }
-#review-sev-filter { width: 130px; }
-#review-page-size { width: 90px; }
-.review-filters .checkline { align-self: center; }
-.review-search { flex: 1 1 240px; min-width: 200px; }
+.review-filters .field { margin: 0; min-width: 0; }
+.review-filters .input { width: 100%; }
+.review-search { min-width: 0; }
+
+/* The toggle and Refresh share one aligned line instead of wrapping into the
+   field grid at two different heights. */
+.review-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.review-filter-actions .spacer { flex: 1; }
+.review-filter-actions .checkline { margin: 0; }
+
+@media (max-width: 1100px) {
+  .review-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .review-filters { grid-template-columns: minmax(0, 1fr); }
+  .review-filter-actions { flex-wrap: wrap; }
+}
 .review-table { display: grid; gap: 2px; margin-top: 10px; }
 .review-row {
   display: grid;
@@ -3934,7 +3966,10 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
   cursor: pointer;
 }
 .reason-chip.active { border-color: var(--accent); color: var(--accent); background: rgba(255, 94, 0, 0.1); }
-.proof-batch-actions { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, auto); gap: 8px; align-items: center; }
+/* Equal button tracks: `auto` sized each to its label, so "Verify selected"
+   was wider than "Untestable" and the row looked lopsided. */
+.proof-batch-actions { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, minmax(0, 1fr)); gap: 8px; align-items: center; }
+.proof-batch-actions .btn { width: 100%; min-width: 0; }
 .review-sev-cell, .review-sev-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .precision-list { display: grid; gap: 4px; padding: 8px 10px; }
 .precision-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 60px 110px; gap: 10px; align-items: center; padding: 6px 4px; border-bottom: 1px solid var(--line-2); font-size: 12px; }
