@@ -199,6 +199,33 @@ async function waitForBoot(tries = 60) {
     await page.waitForTimeout(300);
     const reviewsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check('reviews view has no page overflow at 390px', reviewsOverflow === 0, String(reviewsOverflow));
+
+    /* The pager used flex space-between with content-sized buttons: Prev and
+       Next differed by ~2px, so the centered label sat off-axis. Equal grid
+       columns are the contract, at both breakpoints. */
+    const pager = await page.evaluate(() => {
+      const prev = document.getElementById('btn-review-prev');
+      const next = document.getElementById('btn-review-next');
+      const label = document.getElementById('review-page-label');
+      const host = document.querySelector('.review-pager');
+      if (!prev || !next || !label || !host) return null;
+      const a = prev.getBoundingClientRect();
+      const b = next.getBoundingClientRect();
+      const l = label.getBoundingClientRect();
+      const p = host.getBoundingClientRect();
+      return {
+        prevWidth: a.width, nextWidth: b.width,
+        prevTop: a.top, nextTop: b.top,
+        labelCenter: l.left + l.width / 2, pagerCenter: p.left + p.width / 2,
+      };
+    });
+    check('pager buttons have equal width and baseline at 390px',
+      pager && Math.abs(pager.prevWidth - pager.nextWidth) < 0.6
+      && Math.abs(pager.prevTop - pager.nextTop) < 0.6,
+      pager ? `${pager.prevWidth.toFixed(1)}/${pager.nextWidth.toFixed(1)}` : 'missing');
+    check('the pager label is centered between equal buttons',
+      pager && Math.abs(pager.labelCenter - pager.pagerCenter) < 1.5,
+      pager ? `${pager.labelCenter.toFixed(1)} vs ${pager.pagerCenter.toFixed(1)}` : 'missing');
     await page.click('a[data-view="burp"]');
     await page.waitForTimeout(300);
     const burpOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
