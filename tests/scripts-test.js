@@ -322,6 +322,32 @@ function startLab() {
             && (cmdReal.controls || []).length > 0,
           `${cmdReal.findings.length} finding(s), controls=${(cmdReal.controls || []).length}`);
 
+    /* ssti: a fixed product (9359) is page furniture on a real site. The
+       reflection-only /xss route must yield nothing, and the real template
+       route must still fire with a recorded control. */
+    const sstiEcho = await engine.runScript('ssti', {
+      target: `${BASE}/xss`,
+      params: { path: '/xss', param: 'q' },
+      maxRequests: 40,
+      runTimeoutMs: 20_000,
+    });
+    assert('ssti reports nothing when the expression is merely reflected',
+      sstiEcho.ok && sstiEcho.findings.length === 0,
+      `${sstiEcho.findings.length} finding(s), ${sstiEcho.logs.slice(-1)[0] || ''}`);
+
+    const sstiReal = await engine.runScript('ssti', {
+      target: `${BASE}/ssti`,
+      params: { path: '/ssti', param: 'name' },
+      maxRequests: 40,
+      runTimeoutMs: 20_000,
+    });
+    assert('ssti proves evaluation with a random product and records its control',
+      sstiReal.ok && sstiReal.findings.length === 1
+        && sstiReal.findings[0].evidence?.computation?.result
+        && sstiReal.findings[0].evidence.computation.result !== '9359'
+        && (sstiReal.controls || []).length > 0,
+      `${sstiReal.findings.length} finding(s), controls=${(sstiReal.controls || []).length}`);
+
     /* ------------------------------------------------------------- BFLA --
          * Three legs are required; each of the two failure modes is asserted
          * separately so a regression tells you WHICH leg broke. */
