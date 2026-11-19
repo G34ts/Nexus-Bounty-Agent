@@ -63,6 +63,8 @@ const DATA = {
       title: 'Command injection',
       endpoint: 'https://sandbox.securegateway.com/ping?host=1',
       verified: 1,
+      technical_assessment: 'confirmed',
+      reporting_disposition: 'eligible',
       tags: 'cmdi',
       template_id: 'script:cmd-injection',
       raw_proof: JSON.stringify({

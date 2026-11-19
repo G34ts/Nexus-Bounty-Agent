@@ -251,9 +251,23 @@ try {
   if (!columns.includes('review_reason')) db.exec('ALTER TABLE findings ADD COLUMN review_reason TEXT');
   if (!columns.includes('reviewed_by')) db.exec('ALTER TABLE findings ADD COLUMN reviewed_by TEXT');
   if (!columns.includes('reviewed_at')) db.exec('ALTER TABLE findings ADD COLUMN reviewed_at DATETIME');
+
+  /* Proof state is derived, never written. A stored flag would drift the first
+     time a review row changed without a second UPDATE; this column cannot.
+     Reportability is still a separate decision: verified + eligible. */
+  if (!columns.includes('proof_state')) {
+    db.exec(`ALTER TABLE findings ADD COLUMN proof_state TEXT GENERATED ALWAYS AS (
+      CASE
+        WHEN technical_assessment = 'confirmed' THEN 'verified'
+        WHEN technical_assessment = 'refuted' THEN 'refuted'
+        WHEN technical_assessment = 'inconclusive' THEN 'untestable'
+        ELSE 'candidate'
+      END) VIRTUAL`);
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_findings_confidence ON findings(confidence)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_findings_fingerprint ON findings(target_id, fingerprint)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_findings_lifecycle ON findings(lifecycle)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_findings_proof ON findings(proof_state)');
   db.exec(`CREATE TABLE IF NOT EXISTS finding_reviews (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
     finding_id            INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
@@ -1237,19 +1251,21 @@ const api = {
   /* Paged queue for the Reviews page. Same candidate definition as
      reviewQueue(), with the filters the page offers applied in SQL so paging
      counts are honest. `total` is what the pager shows; `rows` is one page. */
-  reviewQueuePage({ limit = 25, offset = 0, severity = null, reason = null, search = null, scope = 'queue', labelsOnly = false } = {}) {
+  reviewQueuePage({ limit = 25, offset = 0, severity = null, reason = null, search = null, scope = 'queue', labelsOnly = false, proofState = null } = {}) {
     /* `queue` is the original definition: suppressed candidates only. `all`
        includes every unreviewed finding, which is where P5 labels actually
        come from - a reportable finding with an experiment is label-eligible
        even though it never belonged in the suppression queue. */
+    /* `proofState` is the proof workbench: a verified/refuted filter must be able
+       to see reviewed rows, so the unreviewed predicate only applies when the
+       caller did not ask for a specific state. */
     const clauses = scope === 'all'
-      ? ["(f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')"]
-      : [
-        "(f.triage LIKE 'closed:%' OR f.triage LIKE 'review:%')",
-        "(f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')",
-      ];
+      ? []
+      : ["(f.triage LIKE 'closed:%' OR f.triage LIKE 'review:%')"];
     const args = [];
+    if (!proofState) clauses.push("(f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')");
     if (labelsOnly) clauses.push('EXISTS (SELECT 1 FROM experiments e WHERE e.finding_id = f.id)');
+    if (proofState) { clauses.push('f.proof_state = ?'); args.push(String(proofState)); }
     if (severity) {
       clauses.push('f.severity = ?');
       args.push(String(severity));
@@ -1261,7 +1277,7 @@ const api = {
       const needle = `%${String(search).slice(0, 120)}%`;
       args.push(needle, needle, needle);
     }
-    const where = clauses.join(' AND ');
+    const where = clauses.length ? clauses.join(' AND ') : '1=1';
     const total = db.prepare(
       `SELECT COUNT(*) AS n FROM findings f JOIN targets t ON t.id = f.target_id WHERE ${where}`
     ).get(...args).n || 0;
@@ -1274,6 +1290,24 @@ const api = {
     return { total, rows };
   },
 
+
+  /* Proof totals come from the derived column, so the console cannot disagree
+     with the review rows. `reportable` applies the second gate: eligible only. */
+  proofCounts(targetId = null) {
+    const where = targetId ? 'WHERE target_id = ?' : '';
+    const args = targetId ? [Number(targetId)] : [];
+    const out = { candidate: 0, verified: 0, refuted: 0, untestable: 0, total: 0, reportable: 0 };
+    for (const row of db.prepare(`SELECT proof_state AS state, COUNT(*) AS n FROM findings ${where} GROUP BY proof_state`).all(...args)) {
+      const state = String(row.state || 'candidate');
+      if (out[state] === undefined) out.candidate += Number(row.n || 0);
+      else out[state] += Number(row.n || 0);
+      out.total += Number(row.n || 0);
+    }
+    const repWhere = `proof_state = 'verified' AND reporting_disposition = 'eligible'
+      AND (triage IS NULL OR triage NOT LIKE 'closed:%')${targetId ? ' AND target_id = ?' : ''}`;
+    out.reportable = db.prepare(`SELECT COUNT(*) AS n FROM findings WHERE ${repWhere}`).get(...args).n || 0;
+    return out;
+  },
 
   severityCounts() {
     const out = { Critical: 0, High: 0, Med: 0, Low: 0 };

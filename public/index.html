@@ -43,9 +43,9 @@
         <span class="nav-label">Scans</span>
         <span class="navcount" id="nav-scans">0</span>
       </a>
-      <a href="#reviews" data-view="reviews" title="Review queue">
+      <a href="#reviews" data-view="reviews" title="Proof queue">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 11l2.5 2.5L16 9M8 17h8"/></svg>
-        <span class="nav-label">Reviews</span>
+        <span class="nav-label">Proof</span>
         <span class="navcount" id="nav-reviews">0</span>
       </a>
       <a href="#payloads" data-view="payloads" title="Payloads">
@@ -944,22 +944,24 @@ username=§admin§&password=password</textarea>
       </section>
     </section>
 
-    <section class="view" id="view-reviews" hidden aria-label="Review queue">
+    <section class="view" id="view-reviews" hidden aria-label="Proof queue">
       <section class="intro">
         <div>
-          <p class="eyebrow">Human review</p>
-          <h2 class="display">Decide what is real. <span>Feed the learner.</span></h2>
+          <p class="eyebrow">Proof queue</p>
+          <h2 class="display">Decide what is real. <span>Withhold the rest.</span></h2>
           <p class="lede">
-            Suppressed candidates only: closed by triage, or held back by a proof gate.
-            Nothing here is a reportable finding until a human says so. A confirmed or
-            refuted verdict on a finding with a linked experiment becomes a P5 label, and
-            the learned ranking opens at 40 labels across two hosts and two contexts.
+            Every row here is a candidate, not a reportable finding. Verify it, refute it,
+            or mark it untestable; only verified + eligible rows reach a report or
+            writeup. A confirmed or refuted verdict on a finding with a linked experiment
+            becomes a P5 label, and the learned ranking opens at 40 labels across two
+            hosts and two contexts.
           </p>
         </div>
         <div class="chips">
           <span class="chip"><i class="dot" aria-hidden="true"></i><b id="review-chip-total">0</b> waiting</span>
           <span class="chip ok"><i class="dot" aria-hidden="true"></i><b id="review-chip-judged">0</b> judged</span>
           <span class="chip"><i class="dot" aria-hidden="true"></i><b id="review-chip-labels">0</b> labels</span>
+          <span class="chip ok"><i class="dot" aria-hidden="true"></i><b id="review-chip-reportable">0</b> reportable</span>
           <span class="chip" id="review-chip-gate-wrap"><i class="dot" aria-hidden="true"></i><b id="review-chip-gate">0/40</b> gate</span>
         </div>
       </section>
@@ -975,6 +977,16 @@ username=§admin§&password=password</textarea>
             <select class="input" id="review-scope-filter">
               <option value="queue">suppressed candidates</option>
               <option value="all">all unreviewed</option>
+            </select>
+          </label>
+          <label class="field field--tight">
+            <span>Proof state</span>
+            <select class="input" id="review-proof-filter">
+              <option value="">any proof state</option>
+              <option value="candidate">candidate</option>
+              <option value="verified">verified</option>
+              <option value="refuted">refuted</option>
+              <option value="untestable">untestable</option>
             </select>
           </label>
           <label class="field field--tight">
@@ -1401,7 +1413,7 @@ username=§admin§&password=password</textarea>
           </p>
         </div>
         <div class="chips">
-          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="report-chip-findings">0</b> findings</span>
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="report-chip-findings">0</b> reportable</span>
           <span class="chip"><i class="dot" aria-hidden="true"></i><b id="report-chip-targets">0</b> targets</span>
         </div>
       </section>

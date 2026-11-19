@@ -47,6 +47,7 @@ const rag = require('./lib/rag');
 const writeups = require('./lib/writeups');
 const programPolicy = require('./lib/program-policy');
 const writeupExport = require('./lib/writeup-export');
+const proofGate = require('./lib/proof-gate');
 const cveFeed = require('./lib/cve');
 const kbIndex = require('./lib/kb-index');
 const cveRef = require('./lib/cve-reference');
@@ -5203,6 +5204,7 @@ app.get('/api/findings', (req, res) => {
     findings,
     closedCount: store.closedCount(targetId),
     counts: store.severityCounts(),
+    proofCounts: store.proofCounts(targetId),
   });
 });
 
@@ -5243,6 +5245,21 @@ app.post('/api/findings', (req, res) => {
 const ASSESSMENTS = ['unreviewed', 'confirmed', 'refuted', 'inconclusive'];
 const DISPOSITIONS = ['not_assessed', 'eligible', 'excluded', 'duplicate', 'informational'];
 
+/* The reason is a label, not a note: the same strings are what a later
+   precision table groups by. Free text stays in `reason`, the code stays
+   machine-readable in the same field as `code: text`. */
+const PROOF_REASONS = [
+  'waf-block', 'soft-404', 'reflection-not-execution', 'status-only',
+  'auth-redirect', 'shared-state', 'timing-noise', 'lab-artifact',
+  'duplicate', 'missing-control', 'manual-confirmation', 'other',
+];
+const PROOF_TO_REVIEW = {
+  verified: { technical_assessment: 'confirmed', reporting_disposition: 'eligible' },
+  refuted: { technical_assessment: 'refuted', reporting_disposition: 'excluded' },
+  untestable: { technical_assessment: 'inconclusive', reporting_disposition: 'not_assessed' },
+  candidate: { technical_assessment: 'unreviewed', reporting_disposition: 'not_assessed' },
+};
+
 app.get('/api/reviews/queue', (req, res) => {
   const limit = queryLimit(req.query.limit, 200, 1000);
   /* Backward compatible: a caller that only sends `limit` still gets the first
@@ -5259,7 +5276,9 @@ app.get('/api/reviews/queue', (req, res) => {
      because a review without one cannot become a training label. */
   const scope = String(req.query.scope || '').toLowerCase() === 'all' ? 'all' : 'queue';
   const labelsOnly = req.query.labelsOnly === '1' || req.query.labelsOnly === 'true';
-  const { total, rows } = store.reviewQueuePage({ limit, offset, severity, reason, search, scope, labelsOnly });
+  const proof = proofGate.STATES.includes(String(req.query.proof || '').toLowerCase())
+    ? String(req.query.proof).toLowerCase() : null;
+  const { total, rows } = store.reviewQueuePage({ limit, offset, severity, reason, search, scope, labelsOnly, proofState: proof });
   res.json({
     ok: true,
     count: rows.length,
@@ -5270,6 +5289,7 @@ app.get('/api/reviews/queue', (req, res) => {
     labelsOnly,
     hasMore: offset + rows.length < total,
     note: 'suppressed or inconclusive candidates for review - not reportable findings',
+    proofCounts: store.proofCounts(),
     candidates: rows,
   });
 });
@@ -5329,6 +5349,67 @@ app.patch('/api/findings/:id/review', (req, res) => {
     const code = err.code === 'NOT_FOUND' ? 404 : 400;
     res.status(code).json({ ok: false, error: err.code || 'REVIEW_FAILED', detail: err.message });
   }
+});
+
+/* The one-button verdict for the proof queue. It writes the same review row as
+   the detailed form, so there is a single source of truth and one audit path. */
+app.post('/api/findings/:id/proof', (req, res) => {
+  const findingId = parsePositiveInt(req.params.id);
+  if (findingId === null) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+  const finding = store.getFinding(findingId);
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+
+  const state = String((req.body || {}).state || '').toLowerCase();
+  if (!proofGate.STATES.includes(state)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_PROOF_STATE', detail: `one of ${proofGate.STATES.join(', ')}` });
+  }
+  const code = req.body && req.body.reason_code ? String(req.body.reason_code).toLowerCase() : '';
+  if (code && !PROOF_REASONS.includes(code)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_REASON_CODE', detail: `one of ${PROOF_REASONS.join(', ')}` });
+  }
+  const note = req.body && req.body.reason ? String(req.body.reason).trim().slice(0, 1900) : '';
+  if ((state === 'refuted' || state === 'untestable') && !note && !code) {
+    return res.status(400).json({ ok: false, error: 'REASON_REQUIRED', detail: 'refuted/untestable needs a reason code or note' });
+  }
+  if (code === 'other' && !note) {
+    return res.status(400).json({ ok: false, error: 'REASON_REQUIRED', detail: 'reason_code=other needs a note' });
+  }
+  const reason = [code, note].filter(Boolean).join(': ').slice(0, 2000);
+
+  try {
+    const updated = store.setReview(finding.id, {
+      ...PROOF_TO_REVIEW[state],
+      reason,
+      reviewer: (req.body && req.body.reviewer) || 'operator',
+    });
+    store.audit('finding.proof', {
+      id: finding.id,
+      state,
+      reason_code: code || null,
+      reviewer: String((req.body && req.body.reviewer) || 'operator').slice(0, 80),
+    });
+    res.json({
+      ok: true,
+      finding: updated,
+      state: updated.proof_state,
+      reportable: proofGate.isReportable(updated),
+      history: store.reviewsFor(finding.id, 20),
+    });
+  } catch (err) {
+    const status = err.code === 'NOT_FOUND' ? 404 : 400;
+    res.status(status).json({ ok: false, error: err.code || 'PROOF_FAILED', detail: err.message });
+  }
+});
+
+app.get('/api/proof/summary', (req, res) => {
+  let targetId = null;
+  if (req.query.targetId !== undefined && req.query.targetId !== '') {
+    targetId = Number(req.query.targetId);
+    if (!Number.isInteger(targetId) || targetId < 1) {
+      return res.status(400).json({ ok: false, error: 'INVALID_TARGET_ID' });
+    }
+  }
+  res.json({ ok: true, targetId, counts: store.proofCounts(targetId) });
 });
 
 /* ----------------------------- experiments ------------------------------- *
@@ -6383,8 +6464,12 @@ async function buildScanReport(scanId) {
   const tail = store.tailEvents(scan.id, 60);
   const diagnoses = store.diagnosesForScan(scan.id);
 
-  const findings = store.findingsForScan(scan.id);
-  const counts = store.severityCountsForScan(scan.id);
+  /* A scan persists candidates. Only a confirmed + eligible review is a
+     reportable finding; everything else is carried as a candidate count so the
+     report can say what it withheld instead of printing a scanner guess. */
+  const allFindings = store.findingsForScan(scan.id);
+  const findings = proofGate.reportable(allFindings);
+  const counts = proofGate.severityCounts(findings);
   const live = activeScans.get(scan.id) || null;
   const startedAt = new Date(scan.started_at).getTime();
   const finishedAt = scan.finished_at ? new Date(scan.finished_at).getTime() : Date.now();
@@ -6421,6 +6506,8 @@ async function buildScanReport(scanId) {
     lifecycle: store.lifecycleCounts(scan.target_id, scan.id),
     diff: scanDiffFor(scan),
     findings,
+    candidateTotal: Math.max(0, allFindings.length - findings.length),
+    allTotal: allFindings.length,
     stages,
     challenge: live?.challenge || null,
     blockedHosts: blockedFile ? blockedFile.split('\n').filter(Boolean) : [],

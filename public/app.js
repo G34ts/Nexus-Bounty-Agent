@@ -42,7 +42,7 @@
     /* Detector id -> { name, severity }. One fetch, used by the queue, the
        drawer and every toast that names a rule. */
     attackNames: new Map(),
-    reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', scope: 'queue', labelsOnly: false, total: 0, rows: [], loading: false },
+    reviews: { page: 0, pageSize: 25, severity: '', reason: '', q: '', scope: 'queue', labelsOnly: false, proof: '', total: 0, rows: [], loading: false },
     libraryClasses: [],
     /* Program intake: the whole exclusion catalogue (fetched once) plus the
        operator's own ticks, kept apart from the parser's detections so a
@@ -51,6 +51,7 @@
     progressLine: {},
     logBuffer: [],
     counts: { Critical: 0, High: 0, Med: 0, Low: 0 },
+    proofCounts: { candidate: 0, verified: 0, refuted: 0, untestable: 0, total: 0, reportable: 0 },
     stages: {},
     drawerId: null,
     drawer: null,
@@ -3627,6 +3628,17 @@ const PAGES = {
     }
   }
 
+  function proofStateOf(finding) {
+    if (!finding) return 'candidate';
+    if (finding.proof_state) return String(finding.proof_state);
+    switch (String(finding.technical_assessment || '').toLowerCase()) {
+      case 'confirmed': return 'verified';
+      case 'refuted': return 'refuted';
+      case 'inconclusive': return 'untestable';
+      default: return 'candidate';
+    }
+  }
+
   function findingEl(finding) {
     const el = h('article', {
       class: 'finding',
@@ -3636,7 +3648,7 @@ const PAGES = {
     },
       h('div', { class: 'top' },
         h('span', { class: 'tag ' + String(finding.severity).toLowerCase(), text: finding.severity }),
-        h('span', { class: 'pill-note', text: finding.verified ? 'verified' : 'triage' }),
+        h('span', { class: `pill-note proof-${proofStateOf(finding)}`, text: proofStateOf(finding) }),
         h('span', { class: 'finding-caret', text: '›', 'aria-hidden': 'true' })
       ),
       h('div', { class: 'title', text: finding.title }),
@@ -3667,7 +3679,7 @@ const PAGES = {
     $('finding-count').textContent = String(state.findings.length);
     if ($('kpi-findings')) $('kpi-findings').textContent = String(state.findings.length);
     if ($('nav-findings')) $('nav-findings').textContent = String(state.findings.length);
-    if ($('report-chip-findings')) $('report-chip-findings').textContent = String(state.findings.length);
+    if ($('report-chip-findings')) $('report-chip-findings').textContent = String(state.proofCounts.reportable || 0);
 
     if (!list.length) {
       host.append(h('div', { class: 'empty' },
@@ -3709,7 +3721,7 @@ const PAGES = {
     const levels = [['Critical', 'crit'], ['High', 'high'], ['Med', 'med'], ['Low', 'low']];
     const total = levels.reduce((sum, [level]) => sum + (state.counts[level] || 0), 0);
     if ($('report-chip-targets')) $('report-chip-targets').textContent = String(state.targets.length);
-    if ($('report-chip-findings')) $('report-chip-findings').textContent = String(total);
+    if ($('report-chip-findings')) $('report-chip-findings').textContent = String(state.proofCounts.reportable || 0);
 
     host.replaceChildren();
     if (!total) {
@@ -4091,9 +4103,10 @@ function renderDrawerBody() {
   let findingsErrorAt = 0;
   async function loadFindings() {
     try {
-      const { findings, counts } = await api('/api/findings');
+      const { findings, counts, proofCounts } = await api('/api/findings');
       state.findings = Array.isArray(findings) ? findings : [];
       state.counts = counts || state.counts;
+      state.proofCounts = proofCounts || state.proofCounts;
       /* The server list is authoritative: drop the provisional dedupe keys so a
          finding that legitimately reappears in a later scan can be added again.
          Without this, a rescan of the same target would show nothing new. */
@@ -4812,6 +4825,11 @@ function renderDrawerBody() {
       host.append(h('div', { class: 'report-programs' },
         h('div', { class: 'report-program-row' }, h('b', { text: `${data.total || 0} finding(s)` }), '·',
           `${counts.Critical || 0} Critical · ${counts.High || 0} High · ${counts.Med || 0} Med · ${counts.Low || 0} Low`),
+        data.candidateTotal
+          ? h('div', { class: 'report-program-row' },
+            h('b', { text: `${data.candidateTotal} candidate(s)` }),
+            'withheld - reportable requires verified + eligible')
+          : null,
         h('div', { class: 'report-program-row' },
           h('b', { text: profile ? profile.name : 'Generic HackerOne format' }),
           profile?.assets?.primaryAsset ? `· ${profile.assets.primaryAsset}` : ''),
@@ -5494,6 +5512,7 @@ function renderDrawerBody() {
       h('div', { class: 'review-main' },
         h('button', { class: 'review-title', type: 'button', onclick: () => openFinding(row.id) }, row.title || '(untitled)'),
         h('span', { class: 'review-attack', text: attackName(row.template_id) }),
+        h('span', { class: `pill-note proof-${proofStateOf(row)}`, text: proofStateOf(row) }),
         h('span', { class: 'review-endpoint', text: row.endpoint || '' })),
       h('span', { class: 'review-host', text: row.apex_domain || '—' }),
       h('code', { class: 'review-why', text: row.triage || 'unreviewed' }),
@@ -5545,6 +5564,7 @@ function renderDrawerBody() {
     if (s.q) params.set('q', s.q);
     if (s.scope === 'all') params.set('scope', 'all');
     if (s.labelsOnly) params.set('labelsOnly', '1');
+    if (s.proof) params.set('proof', s.proof);
     try {
       const [body, metrics] = await Promise.all([
         api(`/api/reviews/queue?${params.toString()}`),
@@ -5552,6 +5572,8 @@ function renderDrawerBody() {
       ]);
       s.total = Number(body.total) || 0;
       s.rows = body.candidates || [];
+      const proof = body.proofCounts || {};
+      if ($('review-chip-reportable')) $('review-chip-reportable').textContent = String(proof.reportable || 0);
       /* A filtered page can be empty while total > 0 only if the offset ran
          past the end (a row was reviewed elsewhere). Step back one page. */
       if (!s.rows.length && s.total && s.page > 0) {
@@ -5587,6 +5609,7 @@ function renderDrawerBody() {
 
   $('review-scope-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.scope = event.target.value === 'all' ? 'all' : 'queue'; }));
   $('review-labels-only').addEventListener('change', (event) => setReviewFilter((s) => { s.labelsOnly = event.target.checked === true; }));
+  $('review-proof-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.proof = event.target.value; }));
   $('review-sev-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.severity = event.target.value; }));
   $('review-why-filter').addEventListener('change', (event) => setReviewFilter((s) => { s.reason = event.target.value; }));
   $('review-page-size').addEventListener('change', (event) => setReviewFilter((s) => { s.pageSize = Number(event.target.value) || 25; }));
