@@ -1537,6 +1537,58 @@ Reportable                0</code></pre>
         to <code>&lt;scan&gt;.surface.json</code> and counted per kind in the operator log.
       </p>
       <p>Discovery only: no payload is generated here, and the caller's scope gate is applied to every result.</p>
+
+      <h3>Measured on a live target — and two defects it exposed</h3>
+      <p>
+        The same target was scanned twice with identical options, before and after this
+        stage existed. The comparison is the only honest way to credit a discovery feature:
+      </p>
+      <div class="wrap-table">
+        <table class="layers">
+          <thead><tr><th>Run</th><th>Crawled</th><th>With a param</th><th>Selected</th><th>Mined points</th><th>Experiments</th></tr></thead>
+          <tbody>
+            <tr><td>Before</td><td>3,329</td><td>4</td><td>10</td><td>—</td><td>25</td></tr>
+            <tr><td>After mining</td><td>3,571</td><td>4</td><td>10</td><td>30</td><td><b>25</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Thirty points mined, <b>experiments unchanged</b>. Two real defects, both invisible
+        to unit tests:
+      </p>
+      <ol>
+        <li>
+          <b>All 30 points were on a third party.</b> Every one was on
+          <code>global.ketchcdn.com</code> — a consent-management CDN the page merely loads.
+          The URL gate enforced exact scope and imported program scope, but with neither
+          configured it allowed <i>every</i> origin. The crawler had apex discipline; the
+          browser harvest did not. Those points were one wiring change away from being
+          probed against an unauthorised host. The gate now enforces apex scope in every
+          mode. Re-run after the fix: <b>0 points</b>, harvest confirmed running.
+        </li>
+        <li>
+          <b>Nothing consumed the points.</b> The artifact was written and never passed to
+          the probe stage, whose target chooser only reads URL query strings. A POST whose
+          parameters live in a JSON body has no query string, so it could never be selected.
+        </li>
+      </ol>
+
+      <h3>JSON-body injection</h3>
+      <p>
+        Mined body points are now candidates for injection classes, scored by the leaf of
+        their dotted path. The payload is delivered by adapting the <b>transport</b>, not by
+        rewriting templates: a template asks for <code>path?param=payload</code> and the
+        engine sends <code>POST path</code> with the payload at the dotted path inside the
+        rebuilt body. The query parameter is removed so the payload never travels in both
+        places, and the record reports <code>method</code>, <code>injectedIn</code> and
+        <code>injectedPath</code>.
+      </p>
+      <p>
+        Proven on a fixture whose parameter exists <b>only</b> in a POST body: the query-only
+        probe finds nothing, the same template through the adapter proves it, and the
+        payload is verified on the wire. Non-injection classes (headers, config) keep their
+        URL target — they have no parameter to inject.
+      </p>
     </section>
 
     <section id="auth" aria-labelledby="auth-title">
