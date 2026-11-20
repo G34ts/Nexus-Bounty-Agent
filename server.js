@@ -64,6 +64,7 @@ const kbIndex = require('./lib/kb-index');
 const cveRef = require('./lib/cve-reference');
 const proxyPool = require('./lib/proxy-pool');
 const scopeTargets = require('./lib/scope-targets');
+const scopePresets = require('./lib/scope-presets');
 const cveCatalog = require('./lib/cve-catalog');
 const { runProbe, FAMILIES: INJECT_FAMILIES, META: INJECT_META, SCRIPTS: FAMILY_SCRIPTS } = require('./lib/inject');
 const { runProbeStage } = require('./lib/probe-stage');
@@ -4798,6 +4799,35 @@ app.delete('/api/scope', (req, res) => {
   const saved = scopeTargets.clear();
   try { store.audit('scope.cleared', { entries: 0 }); } catch (_) { /* best effort */ }
   res.json({ ok: true, enforced: saved.enforced, entries: saved.entries.length });
+});
+
+/* ---- scope presets: save the active scope list + enforce flag under a name and
+   re-apply it later, so a returning program is one click, not a re-upload. ---- */
+app.get('/api/scope/presets', (req, res) => {
+  res.json({ ok: true, presets: scopePresets.list() });
+});
+
+app.post('/api/scope/presets', scopeBody, (req, res) => {
+  const doc = scopeTargets.readDoc();
+  const result = scopePresets.save(req.body?.name, doc, { enforced: req.body?.enforced });
+  if (!result.ok) return res.status(400).json(result);
+  try { store.audit('scope.preset.saved', { name: result.preset.name, entries: result.preset.entries }); } catch (_) { /* best effort */ }
+  res.json({ ok: true, preset: result.preset });
+});
+
+app.post('/api/scope/presets/:slug/apply', (req, res) => {
+  const result = scopePresets.apply(req.params.slug);
+  if (!result.ok) return res.status(404).json(result);
+  const saved = scopeTargets.writeDoc(result.doc);
+  try { store.audit('scope.preset.applied', { slug: result.preset.slug, entries: saved.entries.length, enforced: saved.enforced }); } catch (_) { /* best effort */ }
+  res.json({ ok: true, preset: result.preset.name, enforced: saved.enforced, source: saved.source, importedAt: saved.importedAt, entries: saved.entries });
+});
+
+app.delete('/api/scope/presets/:slug', (req, res) => {
+  const result = scopePresets.remove(req.params.slug);
+  if (!result.ok) return res.status(404).json(result);
+  try { store.audit('scope.preset.deleted', { slug: result.slug }); } catch (_) { /* best effort */ }
+  res.json({ ok: true, slug: result.slug });
 });
 
 app.use(express.json({ limit: '128kb' }));

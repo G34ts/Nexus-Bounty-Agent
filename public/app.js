@@ -2413,6 +2413,66 @@ const PAGES = {
     }
   }
 
+  async function loadScopePresets() {
+    const select = $('scope-preset-select');
+    if (!select) return;
+    try {
+      const body = await api('/api/scope/presets');
+      const presets = body.presets || [];
+      const current = select.value;
+      select.replaceChildren(
+        h('option', { value: '', text: '— none —' }),
+        ...presets.map((p) => h('option', { value: p.slug, text: `${p.name} · ${p.entries} asset(s)` })),
+      );
+      if (current && presets.some((p) => p.slug === current)) select.value = current;
+    } catch (_) { /* presets are optional */ }
+  }
+
+  async function saveScopePreset() {
+    const name = String($('scope-preset-name')?.value || '').trim();
+    if (!name) return toast('Name the preset first.', true);
+    try {
+      const body = await api('/api/scope/presets', { method: 'POST', body: JSON.stringify({ name }) });
+      if ($('scope-preset-name')) $('scope-preset-name').value = '';
+      await loadScopePresets();
+      if ($('scope-preset-select')) $('scope-preset-select').value = body.preset.slug;
+      toast(`Saved preset “${body.preset.name}” · ${body.preset.entries} asset(s).`);
+    } catch (err) {
+      toast(`Could not save preset: ${err.message}`, true);
+    }
+  }
+
+  async function applyScopePreset(slug) {
+    if (!slug) return;
+    try {
+      const body = await api(`/api/scope/presets/${encodeURIComponent(slug)}/apply`, { method: 'POST' });
+      const entries = body.entries || [];
+      state.scope.doc = {
+        entries,
+        enforced: Boolean(body.enforced),
+        source: body.source,
+        importedAt: body.importedAt,
+        counts: { entries: entries.length, scannable: entries.filter((e) => e.scannable).length, unscannable: entries.filter((e) => !e.scannable).length },
+      };
+      renderScope();
+      toast(`Loaded preset “${body.preset}” · ${entries.length} asset(s).`);
+    } catch (err) {
+      toast(`Could not load preset: ${err.message}`, true);
+    }
+  }
+
+  async function deleteScopePreset() {
+    const slug = $('scope-preset-select')?.value;
+    if (!slug) return toast('Pick a preset to delete.', true);
+    try {
+      await api(`/api/scope/presets/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+      await loadScopePresets();
+      toast('Preset deleted.');
+    } catch (err) {
+      toast(`Could not delete preset: ${err.message}`, true);
+    }
+  }
+
   function setPage(page, { push = false } = {}) {
     if (!PAGES[page]) page = 'console';
     state.page = page;
@@ -2436,7 +2496,10 @@ const PAGES = {
     if (page === 'payloads') { ensurePayloads().catch(() => toast('Payload library unavailable.', true)); loadProbeScans().catch(() => {}); }
     if (page === 'scripts') { loadScripts().catch((err) => toast(`Script library unavailable: ${err.message}`, true)); loadScriptRuns(); loadCveLibrary().then(() => { if (!state.cve.rows.length) searchCveLibrary(); }).catch(() => {}); }
     if (page === 'profile') loadProfile().catch(() => toast('Profile unavailable.', true));
-    if (page === 'scope') loadScope().catch((err) => toast(`Scope unavailable: ${err.message}`, true));
+    if (page === 'scope') {
+      loadScope().catch((err) => toast(`Scope unavailable: ${err.message}`, true));
+      loadScopePresets().catch(() => {});
+    }
     if (page === 'console') {
       replayLog();
       const view = $(`view-${state.view}`);
@@ -4489,6 +4552,90 @@ function renderDrawerBody() {
     if ($('cve-max-families')) $('cve-max-families').value = String(preset.cveMaxFamilies);
   }
 
+  /* Full scan-config capture for operator-saved presets. `roles` is deliberately
+     absent: it holds identity cookies/tokens and must never be written to disk.
+     `libraryClasses` lives in state, so it is carried under __libraryClasses. */
+  const PRESET_FIELDS = [
+    'seed', 'ports', 'headers', 'severity', 'include-tags', 'exclude-tags', 'rate', 'depth',
+    'katana-pages', 'max-endpoints', 'script-budget', 'proxy-mode', 'proxy', 'proxy-want',
+    'timeout', 'auth-profile', 'oob-domain', 'library-scripts', 'library-budget',
+    'cve-years', 'cve-years-custom', 'cve-kev', 'cve-max-families',
+    'proxy-refresh', 'active-probe', 'xss-proof', 'param-mine', 'js-mine', 'include-demoted',
+    'net-harvest', 'scope-exact', 'script-stage', 'library-stage', 'library-intrusive',
+    'adaptive-ranking', 'wildcard',
+  ];
+  const PRESET_STORE = 'nexus.scanPresets';
+
+  function captureConfig() {
+    const cfg = {};
+    for (const id of PRESET_FIELDS) {
+      const el = $(id);
+      if (!el) continue;
+      cfg[id] = el.type === 'checkbox' ? Boolean(el.checked) : el.value;
+    }
+    cfg.__skip = [...document.querySelectorAll('[data-skip]')].filter((el) => el.checked).map((el) => el.dataset.skip);
+    cfg.__libraryClasses = Array.isArray(state.libraryClasses) ? state.libraryClasses.slice() : [];
+    return cfg;
+  }
+
+  function applyConfig(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    for (const id of PRESET_FIELDS) {
+      const el = $(id);
+      if (!el || !(id in cfg)) continue;
+      if (el.type === 'checkbox') el.checked = Boolean(cfg[id]);
+      else el.value = cfg[id];
+    }
+    if (Array.isArray(cfg.__skip)) {
+      document.querySelectorAll('[data-skip]').forEach((el) => { el.checked = cfg.__skip.includes(el.dataset.skip); });
+    }
+    if (Array.isArray(cfg.__libraryClasses)) {
+      state.libraryClasses = cfg.__libraryClasses.slice();
+      renderLibraryClasses();
+    }
+  }
+
+  function loadSavedPresets() {
+    try {
+      const value = JSON.parse(localStorage.getItem(PRESET_STORE) || '{}');
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    } catch (_) { return {}; }
+  }
+  function storeSavedPresets(obj) {
+    try { localStorage.setItem(PRESET_STORE, JSON.stringify(obj)); } catch (_) { /* storage full/blocked */ }
+  }
+  function renderPresetOptions() {
+    const group = document.getElementById('preset-saved');
+    if (!group) return;
+    const saved = loadSavedPresets();
+    const names = Object.keys(saved).sort((a, b) => a.localeCompare(b));
+    group.replaceChildren(...names.map((name) => new Option(name, `saved:${name}`)));
+  }
+  function saveCurrentPreset() {
+    const name = (window.prompt('Name this preset (your scan config; identity roles are not saved):') || '').trim();
+    if (!name) return;
+    const saved = loadSavedPresets();
+    if (saved[name] && !window.confirm(`Overwrite preset "${name}"?`)) return;
+    saved[name] = captureConfig();
+    storeSavedPresets(saved);
+    renderPresetOptions();
+    $('preset').value = `saved:${name}`;
+    toast(`Preset "${name}" saved.`);
+  }
+  function deleteSelectedPreset() {
+    const value = $('preset').value;
+    if (!String(value).startsWith('saved:')) { toast('Select a saved preset to delete.'); return; }
+    const name = value.slice(6);
+    const saved = loadSavedPresets();
+    if (!saved[name]) return;
+    if (!window.confirm(`Delete preset "${name}"?`)) return;
+    delete saved[name];
+    storeSavedPresets(saved);
+    renderPresetOptions();
+    $('preset').value = 'quick';
+    toast(`Preset "${name}" deleted.`);
+  }
+
   function collectOptions() {
     const lines = (id) => $(id).value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const num = (id) => {
@@ -5650,10 +5797,19 @@ function renderDrawerBody() {
   });
 
   $('preset').addEventListener('change', (event) => {
+    const value = String(event.target.value || '');
+    if (value.startsWith('saved:')) {
+      const saved = loadSavedPresets();
+      applyConfig(saved[value.slice(6)]);
+      return;
+    }
     state.libraryClasses = [];
     renderLibraryClasses();
-    applyPreset(event.target.value);
+    applyPreset(value);
   });
+  renderPresetOptions();
+  if ($('btn-preset-save')) $('btn-preset-save').addEventListener('click', saveCurrentPreset);
+  if ($('btn-preset-delete')) $('btn-preset-delete').addEventListener('click', deleteSelectedPreset);
 
   loadLibraryClasses();
 
@@ -5661,6 +5817,11 @@ function renderDrawerBody() {
     $('btn-scope-import').addEventListener('click', () => importScopeCsv());
     $('btn-scope-clear').addEventListener('click', () => clearScope());
     $('scope-enforce').addEventListener('change', () => toggleScopeEnforcement());
+  }
+  if ($('btn-scope-preset-save')) {
+    $('btn-scope-preset-save').addEventListener('click', () => saveScopePreset());
+    $('btn-scope-preset-delete').addEventListener('click', () => deleteScopePreset());
+    $('scope-preset-select').addEventListener('change', (event) => applyScopePreset(event.target.value));
   }
 
   /* Suppressed candidates are shown separately from findings on purpose: the

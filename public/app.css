@@ -2887,6 +2887,7 @@ body.modal-open { overflow: hidden; }
 .status-tag.tone-muted { color: var(--ink-3); background: rgba(244, 247, 255, 0.06); border-color: var(--line-2); }
 .rm-cand { opacity: 0.92; }
 .rm-cand-note { font-size: 11px; color: var(--ink-3); margin: 0 0 8px; line-height: 1.5; }
+.preset-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .rm-finding-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .rm-finding-main b { font-size: 12px; color: var(--ink); font-weight: 700; }
 .rm-endpoint {
@@ -3809,6 +3810,15 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
   gap: 10px;
   margin-bottom: 10px;
 }
+.scope-presets {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) auto minmax(0, 1.4fr) auto;
+  gap: 10px;
+  align-items: end;
+  margin-bottom: 12px;
+}
+@media (max-width: 900px) { .scope-presets { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 620px) { .scope-presets { grid-template-columns: 1fr; } }
 .scope-table {
   border: 1px solid var(--line-2);
   border-radius: var(--r-md);

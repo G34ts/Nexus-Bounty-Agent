@@ -191,8 +191,13 @@
                       <option value="deep">Deep — adds medium, 150 endpoints, 60 min</option>
                       <option value="large">Large crawl (1M+ URLs) — 150 endpoints, script budget 6000, 90 min</option>
                       <option value="kev">KEV + 19 family probes — low rate, 2000-request library budget, 90 min</option>
+                      <optgroup label="Saved presets" id="preset-saved"></optgroup>
                     </select>
-                    <p class="hint">Loads the numbers below. Edit any field afterwards — the preset is just a starting point.</p>
+                    <div class="preset-actions">
+                      <button class="btn ghost sm" id="btn-preset-save" type="button">Save current</button>
+                      <button class="btn ghost sm" id="btn-preset-delete" type="button">Delete</button>
+                    </div>
+                    <p class="hint">Built-in presets load the numbers below. <b>Save current</b> stores your full config (identity roles are never saved) and it appears under <i>Saved presets</i> for reuse.</p>
                   </div>
 
                 <label class="checkline" for="wildcard">
@@ -955,6 +960,18 @@ username=§admin§&password=password</textarea>
             <button class="btn primary sm" id="btn-scope-import" type="button">Import CSV</button>
             <button class="btn ghost sm" id="btn-scope-clear" type="button">Clear list</button>
           </div>
+        </div>
+        <div class="scope-presets">
+          <div class="field field--tight">
+            <label for="scope-preset-select">Scope preset</label>
+            <select class="input" id="scope-preset-select"><option value="">— none —</option></select>
+          </div>
+          <button class="btn ghost sm" id="btn-scope-preset-delete" type="button">Delete</button>
+          <div class="field field--tight">
+            <label for="scope-preset-name">Save current as</label>
+            <input class="input" id="scope-preset-name" placeholder="e.g. acme-program" />
+          </div>
+          <button class="btn sm" id="btn-scope-preset-save" type="button">Save preset</button>
         </div>
         <p class="hint" id="scope-note">
           A DOMAIN row covers that host only — a program that also wants subdomains
