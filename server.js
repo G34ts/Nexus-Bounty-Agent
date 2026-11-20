@@ -56,6 +56,7 @@ const scanFailure = require('./lib/scan-failure');
 const preflight = require('./lib/preflight');
 const browserEgress = require('./lib/browser-egress');
 const nucleiControlMod = require('./lib/nuclei-control');
+const nucleiWaf = require('./lib/nuclei-waf');
 const authProfile = require('./lib/auth-profile');
 const detectorPrecision = require('./lib/detector-precision');
 const cveFeed = require('./lib/cve');
@@ -3891,6 +3892,21 @@ async function runPipeline(scan, target) {
     data: `[nexus] nuclei scanning ${nucleiTargets.length} endpoint(s) · progress every 5s · budget ${options.timeoutMinutes}m`,
     ts: new Date().toISOString(),
   });
+  /* Re-validate the egress right before the template pass. The start-of-scan
+     check can pass and the exit still die during the earlier stages (public
+     proxies are short-lived); without this, nuclei spends its whole budget
+     dialing a dead proxy and the failure reads like a target firewall. Fail
+     fast with a proxy-attributed cause. No silent direct fallback: the proxy
+     was chosen to hide the operator's address. */
+  if (options.proxy) {
+    const lateEgress = await checkEgress(options.proxy);
+    if (!lateEgress.ok) {
+      const message = `proxy egress died mid-scan: ${proxyLabel(options.proxy)} (${lateEgress.error}). It passed the start-of-scan check but is now unreachable. Refresh the proxy pool, or re-run without a proxy if egress protection is not required.`;
+      broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'nuclei', data: `[nexus] ${message}` });
+      try { store.addEvents(scan.id, 'nuclei', [{ stream: 'stderr', line: `[nexus] ${message}` }]); } catch (_) {}
+      throw new Error(message);
+    }
+  }
   const nucleiResult = await runStage(
     scan,
     'nuclei',
@@ -3937,10 +3953,22 @@ async function runPipeline(scan, target) {
   let skipped = 0;
   let unreadable = 0;
   let duplicates = 0;
+  let wafFiltered = 0;
   const skipReasons = {};
   /* nuclei reports the same match once per endpoint variant (root, index.php,
      host:port). Dedupe on template + endpoint so the report count is honest. */
   const seenMatches = new Set();
+  /* WAF gate: probe each matched endpoint once (cached) and filter matches that
+     landed on a block/challenge page rather than the application. */
+  const nucleiWafGate = nucleiWaf.createWafGate({
+    http: async (url) => {
+      const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(8000), headers: { 'User-Agent': DEFAULT_USER_AGENT } });
+      const body = await r.text().catch(() => '');
+      const headers = {};
+      r.headers.forEach((v, k) => { headers[k] = v; });
+      return { ok: true, status: r.status, body: body.slice(0, 200000), headers };
+    },
+  });
   for (const line of readLines(nucleiOut)) {
     try {
       const rec = JSON.parse(line);
@@ -3966,6 +3994,36 @@ async function runPipeline(scan, target) {
         continue;
       }
       seenMatches.add(matchKey);
+
+      /* A match on a WAF block/challenge page is the firewall talking, not the
+         app. Filter it before it becomes a finding (the commonest WAF FP). */
+      if (options.nucleiWafFilter !== false) {
+        const wafVerdict = await nucleiWafGate.check(endpoint);
+        if (wafVerdict.blocked) {
+          wafFiltered += 1;
+          try {
+            store.addExperiment({
+              scanId: scan.id,
+              targetId: target.id,
+              findingId: null,
+              stage: 'nuclei',
+              detector: `nuclei:${templateId}`,
+              detectorVersion: String(rec['template-version'] || info['template-version'] || 'unknown').slice(0, 60),
+              endpoint,
+              method: 'GET',
+              egress: options.browserEgress ? 'browser' : (options.proxy ? 'proxy' : 'direct'),
+              responseClass: 'filter',
+              outcome: 'filtered',
+              reason: `WAF block page: ${wafVerdict.reason}`.slice(0, 200),
+              baselineRef: `baseline:${String(endpoint).slice(0, 200)}`,
+              controlRef: null,
+              budget: { requests: 1 },
+            });
+          } catch (_) { /* best effort */ }
+          say(`nuclei WAF-filtered ${templateId} · ${wafVerdict.reason}`, true);
+          continue;
+        }
+      }
 
       const proof = clean(
         JSON.stringify({
@@ -4119,6 +4177,7 @@ async function runPipeline(scan, target) {
     data:
       `[nexus] ${inserted} finding(s) persisted (unverified - triage before reporting)` +
       (duplicates ? ` · ${duplicates} duplicate(s) collapsed` : '') +
+      (wafFiltered ? ` · ${wafFiltered} WAF block-page match(es) filtered` : '') +
       (skipped ? ` · ${skipped} out of scope` : '') +
       (unreadable ? ` · ${unreadable} unreadable line(s)` : '') +
       (nucleiCutShort ? ' - partial, the scan was stopped early' : ''),
