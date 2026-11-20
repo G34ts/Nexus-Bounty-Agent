@@ -2879,6 +2879,14 @@ body.modal-open { overflow: hidden; }
 .sev-dot.high { background: var(--high); }
 .sev-dot.med { background: var(--med); }
 .sev-dot.low { background: var(--low, #7aa2ff); }
+.status-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.02em; padding: 3px 8px; border-radius: var(--pill); border: 1px solid transparent; white-space: nowrap; }
+.status-tag.tone-ok { color: var(--ok); background: rgba(53, 211, 154, 0.12); border-color: rgba(53, 211, 154, 0.3); }
+.status-tag.tone-info { color: var(--low, #7aa2ff); background: rgba(111, 179, 255, 0.12); border-color: rgba(111, 179, 255, 0.3); }
+.status-tag.tone-bad { color: var(--danger); background: rgba(255, 107, 129, 0.12); border-color: rgba(255, 107, 129, 0.3); }
+.status-tag.tone-warn { color: var(--warn); background: rgba(255, 196, 107, 0.12); border-color: rgba(255, 196, 107, 0.3); }
+.status-tag.tone-muted { color: var(--ink-3); background: rgba(244, 247, 255, 0.06); border-color: var(--line-2); }
+.rm-cand { opacity: 0.92; }
+.rm-cand-note { font-size: 11px; color: var(--ink-3); margin: 0 0 8px; line-height: 1.5; }
 .rm-finding-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .rm-finding-main b { font-size: 12px; color: var(--ink); font-weight: 700; }
 .rm-endpoint {

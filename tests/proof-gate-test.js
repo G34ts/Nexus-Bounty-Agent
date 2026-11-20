@@ -247,6 +247,20 @@ function request(port, method, pathname, body) {
     && precisionApi.body.rows.every((row) => row.labels === row.confirmed + row.refuted),
     `HTTP ${precisionApi.status}`);
 
+  /* ---- status labels (TP / FP / candidate) ---- */
+  check('verified+eligible is TP reportable', proofGate.statusLabel({ proof_state: 'verified', reporting_disposition: 'eligible' }).code === 'TP');
+  check('verified+informational is TP informational', proofGate.statusLabel({ proof_state: 'verified', reporting_disposition: 'informational' }).text.includes('informational'));
+  check('refuted is FP', proofGate.statusLabel({ proof_state: 'refuted' }).code === 'FP');
+  check('untestable is labelled', proofGate.statusLabel({ proof_state: 'untestable' }).code === 'UNTESTABLE');
+  check('closed candidate is hardening-only', proofGate.statusLabel({ proof_state: 'candidate', triage: 'closed:missing-headers' }).text.includes('hardening'));
+  check('needs-control candidate is labelled', proofGate.statusLabel({ proof_state: 'candidate', triage: 'needs-control' }).text.includes('needs control'));
+  check('plain candidate is unreviewed', proofGate.statusLabel({ proof_state: 'candidate' }).text.includes('unreviewed'));
+  const scanReport = await request(port, 'GET', `/api/scans/${scan.id}/report`);
+  check('report payload carries withheld candidates with status labels', scanReport.status === 200
+    && Array.isArray(scanReport.body.candidates) && scanReport.body.candidates.length > 0
+    && scanReport.body.candidates.every((c) => c.status && c.status.code),
+    `HTTP ${scanReport.status}, ${(scanReport.body.candidates || []).length} candidate(s)`);
+
   console.log(`\n  ${passed} passed, ${failures.length} failed`);
   try { server.close(); } catch (_) { /* already closed */ }
   process.exit(failures.length ? 1 : 0);

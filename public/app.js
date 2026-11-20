@@ -3500,7 +3500,8 @@ const PAGES = {
     const scan = data.scan || {};
     const counts = data.counts || { Critical: 0, High: 0, Med: 0, Low: 0 };
     $('rm-id').textContent = `${scan.id} · ${data.target?.apex_domain || 'unknown target'}`;
-    $('rm-title').textContent = `${data.total} finding${data.total === 1 ? '' : 's'} · ${String(scan.status || '').toUpperCase()}`;
+    const candCount = (data.candidates || []).length;
+    $('rm-title').textContent = `${data.total} reportable finding${data.total === 1 ? '' : 's'}${candCount ? ` · ${candCount} withheld` : ''} · ${String(scan.status || '').toUpperCase()}`;
 
     const body = $('rm-body');
     const parts = [];
@@ -3561,8 +3562,24 @@ const PAGES = {
             h('span', { class: 'rm-sev-label', text: f.severity }),
             h('code', { text: f.template_id || '—' })
           )))
-        : h('div', { class: 'empty' }, h('span', { text: 'No findings persisted for this scan.' }))
+        : h('div', { class: 'empty' }, h('span', { text: candCount ? `No reportable finding yet — ${candCount} candidate(s) withheld below. A candidate is not a false positive until it is reviewed.` : 'No findings persisted for this scan.' }))
     ));
+
+    if ((data.candidates || []).length) {
+      parts.push(h('section', { class: 'rm-section' },
+        h('h3', { text: `Withheld candidates (${data.candidates.length})` }),
+        h('p', { class: 'rm-cand-note', text: 'Found but not confirmed — not reportable findings. TP = confirmed true positive · FP = refuted false positive · candidate = unreviewed, needs proof. Review them in the Proof queue to turn candidates into TP or FP.' }),
+        h('div', { class: 'rm-findings' }, ...data.candidates.map((f) => h('div', { class: 'rm-finding rm-cand' },
+          h('span', { class: `sev-dot ${SEV_TONE[f.severity] || ''}` }),
+          h('div', { class: 'rm-finding-main' },
+            h('b', { text: f.title }),
+            h('span', { class: 'rm-endpoint', text: f.endpoint })
+          ),
+          h('span', { class: `status-tag tone-${(f.status && f.status.tone) || 'muted'}`, text: (f.status && f.status.text) || 'candidate' }),
+          h('code', { text: f.template_id || '—' })
+        )))
+      ));
+    }
 
     parts.push(h('section', { class: 'rm-section' },
       h('h3', { text: 'Stage timeline' }),

@@ -7281,7 +7281,7 @@ async function buildScanReport(scanId) {
   /* A scan persists candidates. Only a confirmed + eligible review is a
      reportable finding; everything else is carried as a candidate count so the
      report can say what it withheld instead of printing a scanner guess. */
-  const allFindings = store.findingsForScan(scan.id);
+  const allFindings = store.allFindingsForScan(scan.id);
   const findings = proofGate.reportable(allFindings);
   const counts = proofGate.severityCounts(findings);
   const live = activeScans.get(scan.id) || null;
@@ -7322,6 +7322,18 @@ async function buildScanReport(scanId) {
     findings,
     candidateTotal: Math.max(0, allFindings.length - findings.length),
     allTotal: allFindings.length,
+    /* The withheld rows, carried with a proof-status label so the report can show
+       what was found but not confirmed (TP / FP / candidate) instead of hiding it
+       behind a bare "0 findings". Still never merged into the reportable list. */
+    candidates: allFindings.filter((f) => !proofGate.isReportable(f)).map((f) => ({
+      id: f.id,
+      title: f.title,
+      endpoint: f.endpoint,
+      severity: f.severity,
+      template_id: f.template_id,
+      triage: f.triage || null,
+      status: proofGate.statusLabel(f),
+    })),
     stages,
     challenge: live?.challenge || null,
     blockedHosts: blockedFile ? blockedFile.split('\n').filter(Boolean) : [],
@@ -7394,14 +7406,19 @@ app.get('/api/scans/:id/candidates.md', asyncRoute(async (req, res) => {
   const scan = store.getScan(req.params.id);
   if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
   const target = store.getTarget(scan.target_id);
-  const all = store.findingsForScan(scan.id);
+  const all = store.allFindingsForScan(scan.id);
   const reportable = proofGate.reportable(all);
   const withheld = all.filter((f) => !proofGate.isReportable(f));
 
   const why = (f) => {
     const state = proofGate.stateOf(f);
     const disposition = String(f.reporting_disposition || '').toLowerCase();
-    if (state === 'candidate') return 'unreviewed — no human verdict yet';
+    if (state === 'candidate') {
+      const triage = String(f.triage || '');
+      if (triage.indexOf('closed:') === 0) return `closed by triage as hardening-only (${triage.slice(7)}) — real but not payable`;
+      if (triage === 'needs-control') return 'unreviewed — needs a control before it can be verified';
+      return 'unreviewed — no human verdict yet';
+    }
     if (state === 'untestable') return 'inconclusive — the class could not be tested to a verdict';
     if (state === 'refuted') return `refuted${f.review_reason ? ` — ${f.review_reason}` : ''}`;
     if (state === 'verified' && disposition !== 'eligible') {

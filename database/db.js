@@ -545,6 +545,12 @@ const q = {
        CASE severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Med' THEN 2 ELSE 3 END,
        id DESC`
   ),
+  findingsByScanAll: db.prepare(
+    `SELECT * FROM findings WHERE scan_id = ?
+      ORDER BY
+       CASE severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Med' THEN 2 ELSE 3 END,
+       id DESC`
+  ),
   scanCounts: db.prepare(
     `SELECT severity, COUNT(*) AS n FROM findings WHERE scan_id = ?
         AND (triage IS NULL OR triage NOT LIKE 'closed:%')
@@ -939,6 +945,13 @@ const api = {
 
   findingsForScan(scanId) {
     return q.findingsByScan.all(String(scanId));
+  },
+
+  /* Every persisted row for a scan, including triage-closed hardening findings.
+     The report uses this to account for all findings (reportable + withheld), so
+     a closed candidate is shown with its reason instead of silently dropped. */
+  allFindingsForScan(scanId) {
+    return q.findingsByScanAll.all(String(scanId));
   },
 
   severityCountsForScan(scanId) {
