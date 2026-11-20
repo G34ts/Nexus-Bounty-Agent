@@ -582,6 +582,7 @@ svg { flex: none; }
 .card-head .spacer { flex: 1; }
 
 .card-body { padding: 18px; }
+.card-foot { padding: 14px 18px 16px; }
 
 /* ----------------------------------------------------------------- badges */
 .badge {
@@ -3978,8 +3979,8 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 .proof-batch-actions { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, minmax(0, 1fr)); gap: 8px; align-items: center; }
 .proof-batch-actions .btn { width: 100%; min-width: 0; }
 .review-sev-cell, .review-sev-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.precision-list { display: grid; gap: 4px; padding: 8px 10px; }
-.precision-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 60px 110px; gap: 10px; align-items: center; padding: 6px 4px; border-bottom: 1px solid var(--line-2); font-size: 12px; }
+.precision-list { display: grid; gap: 6px; padding: 10px 18px; }
+.precision-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 60px 110px; gap: 10px; align-items: center; padding: 9px 8px; border-bottom: 1px solid var(--line-2); font-size: 12px; }
 .precision-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 640px) {
   .proof-batch-actions { grid-template-columns: 1fr 1fr; }
