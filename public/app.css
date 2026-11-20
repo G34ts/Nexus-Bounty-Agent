@@ -36,10 +36,12 @@
   --pink: #ff7a00;          /* ember accent */
   --pink-hover: #ff9126;
   --pink-ink: #ff8a1e;
+  --navy-ink: #93b4ff;        /* readable light blue for small text */
 
   /* the gradient is the theme: warm stop → ember → red-ember */
   --grad-accent: linear-gradient(162deg, #ffb020 0%, #ff7a00 52%, #ff5c00 100%);
   --grad-accent-hover: linear-gradient(162deg, #ffc247 0%, #ff8c15 52%, #ff6a08 100%);
+  --grad-blue: linear-gradient(162deg, #6b93ff 0%, #2b5bff 52%, #1e4fe0 100%);
   --grad-panel: linear-gradient(180deg, rgba(24, 38, 74, 0.92), rgba(10, 18, 38, 0.92));
   --grad-chrome: linear-gradient(180deg, #0a142b 0%, #070e1f 58%, #05080f 100%);
 
@@ -112,6 +114,7 @@
     0 24px 48px -38px rgba(0, 0, 0, 0.9);
   --shadow-pop: 0 24px 60px -28px rgba(0, 0, 0, 0.85);
   --glow-accent: 0 18px 40px -18px rgba(255, 94, 0, 0.55);
+  --glow-blue: 0 12px 26px -12px rgba(43, 91, 255, 0.65);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -131,7 +134,11 @@
    whole class of bug. */
 [hidden] { display: none !important; }
 
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scrollbar-color: rgba(140, 168, 255, 0.3) var(--deep); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--deep); }
+::-webkit-scrollbar-thumb { background: rgba(140, 168, 255, 0.28); border-radius: 8px; border: 2px solid var(--deep); }
+::-webkit-scrollbar-thumb:hover { background: rgba(140, 168, 255, 0.45); }
 
 body {
   margin: 0;
@@ -280,13 +287,13 @@ svg { flex: none; }
 .sidenav a svg { width: 18px; height: 18px; opacity: 0.75; }
 .sidenav a:hover { background: rgba(244, 247, 255, 0.06); color: #ffffff; }
 .sidenav a[aria-current='page'] {
-  background-image: var(--grad-accent);
-  color: #180a00;
-  border: 1px solid rgba(255, 200, 140, 0.45);
+  background-image: var(--grad-blue);
+  color: #ffffff;
+  border: 1px solid rgba(140, 168, 255, 0.5);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    inset 0 -2px 0 rgba(140, 45, 0, 0.35),
-    0 12px 26px -12px rgba(255, 94, 0, 0.65);
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    inset 0 -2px 0 rgba(10, 25, 80, 0.45),
+    var(--glow-blue);
 }
 .sidenav a[aria-current='page'] svg { opacity: 1; }
 
@@ -303,8 +310,8 @@ svg { flex: none; }
   font-variant-numeric: tabular-nums;
 }
 .sidenav a[aria-current='page'] .navcount {
-  background: rgba(33, 35, 46, 0.18);
-  color: var(--bg);
+  background: #ffffff;
+  color: var(--navy-deep);
 }
 
 .side-spacer { flex: 1; }
@@ -424,7 +431,7 @@ svg { flex: none; }
 .intro {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) auto;
-  align-items: end;
+  align-items: center;
   gap: var(--s-5);
   margin-bottom: var(--s-5);
 }
@@ -434,7 +441,7 @@ svg { flex: none; }
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--pink-ink);
+  color: var(--navy-ink);
 }
 
 .display {
@@ -453,8 +460,8 @@ svg { flex: none; }
 @supports (-webkit-text-stroke: 1px #000) {
   .display span {
     color: transparent;
-    -webkit-text-stroke: 1.5px var(--pink);
-    text-shadow: 0 0 30px rgba(255, 122, 0, 0.22);
+    -webkit-text-stroke: 1.5px var(--navy-ink);
+    text-shadow: 0 0 30px rgba(43, 91, 255, 0.35);
   }
 }
 
@@ -1233,7 +1240,7 @@ select.input { appearance: none; background-image: url("data:image/svg+xml;chars
     gap: 4px;
   }
   .sidenav a { min-height: 34px; padding: 6px 10px; font-size: 12px; }
-  .navcount { margin-left: 2px; background: #ffffff; color: var(--navy-deep); }
+  .navcount { margin-left: auto; background: #ffffff; color: var(--navy-deep); }
   .main { padding-top: 18px; }
   .layout { grid-template-columns: 1fr; }
   #finding-list { grid-template-columns: 1fr; }
