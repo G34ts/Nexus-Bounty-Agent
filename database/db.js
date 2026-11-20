@@ -1326,6 +1326,25 @@ const api = {
     ).all();
   },
 
+  /* Latest experiment per finding, joined to the finding columns the stale-proof
+     queue and repro export need. */
+  findingExperimentRows() {
+    return db.prepare(
+      `SELECT f.id, f.title, f.endpoint, f.template_id, f.severity,
+              f.technical_assessment, f.reporting_disposition, f.proof_state,
+              e.id AS experiment_id, e.detector, e.detector_version, e.outcome
+         FROM findings f
+         JOIN experiments e ON e.finding_id = f.id
+        WHERE e.id = (SELECT MAX(e2.id) FROM experiments e2 WHERE e2.finding_id = f.id)`
+    ).all();
+  },
+
+  latestExperiment(findingId) {
+    return db.prepare(
+      'SELECT * FROM experiments WHERE finding_id = ? ORDER BY id DESC LIMIT 1'
+    ).get(Number(findingId)) || null;
+  },
+
   hasControlEvidence(findingId) {
     const row = db.prepare(
       `SELECT 1 AS ok FROM experiments

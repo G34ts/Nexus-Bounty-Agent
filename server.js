@@ -50,6 +50,8 @@ const writeups = require('./lib/writeups');
 const programPolicy = require('./lib/program-policy');
 const writeupExport = require('./lib/writeup-export');
 const proofGate = require('./lib/proof-gate');
+const proofProvenance = require('./lib/proof-provenance');
+const reproLib = require('./lib/repro');
 const scanFailure = require('./lib/scan-failure');
 const preflight = require('./lib/preflight');
 const browserEgress = require('./lib/browser-egress');
@@ -6047,7 +6049,7 @@ app.post('/api/proof/:id/run', asyncRoute(async (req, res) => {
     findingId: finding.id,
     stage: 'proof-lab',
     detector: `script:${template.id}`,
-    detectorVersion: require('./package.json').version,
+    detectorVersion: proofProvenance.proofIdentity(template),
     endpoint: finding.endpoint,
     param: findings[0]?.param || null,
     outcome,
@@ -6101,6 +6103,47 @@ app.post('/api/proof/:id/run', asyncRoute(async (req, res) => {
     },
   });
 }));
+
+/* Stale-proof re-verify queue: findings whose latest experiment was recorded
+   under a superseded proof logic. Stale != false; it means re-verify before
+   trusting it as a label. Read-only; sends nothing. */
+app.get('/api/proof/stale', (req, res) => {
+  const rows = store.findingExperimentRows();
+  const stale = rows.filter((row) => proofProvenance.isStale({ detector: row.detector, detector_version: row.detector_version }));
+  res.json({
+    ok: true,
+    count: stale.length,
+    rows: stale.map((row) => ({
+      findingId: row.id,
+      title: row.title,
+      endpoint: row.endpoint,
+      detector: row.detector,
+      recorded_version: row.detector_version,
+      current_version: proofProvenance.currentIdentity(row.detector),
+      assessment: row.technical_assessment,
+      proof_state: row.proof_state,
+    })),
+  });
+});
+
+/* Reproduction export: package the finding + latest experiment into a replayable
+   recipe (request, baseline/test/control, steps). Honest about what evidence was
+   actually retained. Sends nothing. ?format=md returns markdown. */
+app.get('/api/findings/:id/repro', (req, res) => {
+  const id = parsePositiveInt(req.params.id);
+  if (id === null) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+  const finding = store.getFinding(id);
+  if (!finding) return res.status(404).json({ ok: false, error: 'FINDING_NOT_FOUND' });
+  const experiment = store.latestExperiment(id);
+  const repro = reproLib.buildRepro(finding, experiment);
+  const markdown = reproLib.toMarkdown(repro);
+  const format = String(req.query.format || 'json').toLowerCase();
+  if (format === 'md' || format === 'markdown') {
+    res.type('text/markdown').send(markdown);
+    return;
+  }
+  res.json({ ok: true, ...repro, markdown });
+});
 
 app.get('/api/precision', (req, res) => {
   const rows = detectorPrecision.compute(store.trainingLabelRows());
