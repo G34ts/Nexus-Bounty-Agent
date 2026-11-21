@@ -53,6 +53,7 @@ const proofGate = require('./lib/proof-gate');
 const proofProvenance = require('./lib/proof-provenance');
 const reproLib = require('./lib/repro');
 const scanFailure = require('./lib/scan-failure');
+const research = require('./lib/research');
 const preflight = require('./lib/preflight');
 const browserEgress = require('./lib/browser-egress');
 const nucleiControlMod = require('./lib/nuclei-control');
@@ -6309,6 +6310,58 @@ app.post('/api/proof/:id/run', asyncRoute(async (req, res) => {
     },
   });
 }));
+
+/* ------------------------------------------------------------------ *
+ * Research candidates, target traits and asset edges (read-only surface)
+ *
+ * These three stores exist so the tool can learn from two sources that are
+ * NOT the scanner's own opinion: published research (candidates, gated behind a
+ * fixture) and what a host has already demonstrated (traits, TTL-bounded).
+ * Every route here is read-only or explicitly audited; none of them can mark a
+ * finding confirmed.
+ * ------------------------------------------------------------------ */
+
+app.get('/api/research/candidates', (req, res) => {
+  const rows = research.list();
+  const status = String(req.query.status || '').trim();
+  res.json({
+    ok: true,
+    count: rows.length,
+    stats: research.counts(),
+    // READ-ONLY: promotion happens through scripts/research.js, not HTTP, so a
+    // web request can never move a lead past its fixture gate.
+    candidates: status ? rows.filter((row) => row.status === status) : rows,
+  });
+});
+
+app.get('/api/research/candidates/:id', (req, res) => {
+  const record = research.get(String(req.params.id));
+  if (!record) return res.status(404).json({ ok: false, error: 'CANDIDATE_NOT_FOUND' });
+  res.json({ ok: true, candidate: record });
+});
+
+/* What this host has already shown us, and whether it is still fresh. */
+app.get('/api/traits', (req, res) => {
+  const host = String(req.query.host || '').trim().toLowerCase();
+  if (!host) return res.status(400).json({ ok: false, error: 'MISSING_HOST', detail: 'pass ?host=www.example' });
+  const rows = store.traitsFor(host, { includeExpired: req.query.includeExpired === 'true' });
+  res.json({
+    ok: true,
+    host,
+    count: rows.length,
+    // Expired rows are only visible with ?includeExpired=true; their presence
+    // there is the audit trail, not a usable input.
+    traits: rows,
+  });
+});
+
+/* Graph edges for one scan, joined to the asset values. */
+app.get('/api/scans/:id/edges', (req, res) => {
+  const scan = store.getScan(String(req.params.id));
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  const edges = store.edgesForScan(scan.id, queryLimit(req.query.limit, 2000, 5000));
+  res.json({ ok: true, scan: scan.id, count: edges.length, counts: store.edgeCounts(scan.id), edges });
+});
 
 /* Stale-proof re-verify queue: findings whose latest experiment was recorded
    under a superseded proof logic. Stale != false; it means re-verify before

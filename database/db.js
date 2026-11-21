@@ -159,6 +159,56 @@ CREATE TABLE IF NOT EXISTS assets (
 );
 CREATE INDEX IF NOT EXISTS idx_assets_target_kind ON assets(target_id, kind);
 
+/* ---- target traits -------------------------------------------------------
+   What a host has already demonstrated: its WAF shape, which parameter names
+   it keys on, how it refuses auth. Observations, not findings - a trait can
+   reorder work but can never allow or deny a request.
+
+   Keyed on the normalized host rather than target_id so www.x and api.x share
+   what they actually share, while target_id keeps the provenance of the
+   scan that observed it. expires_at matters: a WAF or a deployment changes,
+   and permanent memory is how a scanner develops blind spots. */
+CREATE TABLE IF NOT EXISTS target_traits (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  host            TEXT NOT NULL,
+  target_id       INTEGER REFERENCES targets(id) ON DELETE SET NULL,
+  trait           TEXT NOT NULL,
+  value           TEXT,
+  confidence      TEXT NOT NULL DEFAULT 'observed',
+  source_scan_id  TEXT,
+  source_event_id INTEGER,
+  first_seen      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_seen       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expires_at      DATETIME,
+  UNIQUE (host, trait, value)
+);
+CREATE INDEX IF NOT EXISTS idx_traits_host ON target_traits(host, trait);
+CREATE INDEX IF NOT EXISTS idx_traits_expiry ON target_traits(expires_at);
+
+/* ---- asset edges ---------------------------------------------------------
+   The asset table holds nodes; this holds how they were reached. Without it
+   nothing knows that /api/orders/123 came from /account, so sibling-deviation
+   ranking has no parent to group by.
+
+   An edge is only written after the caller's scope gate accepted BOTH ends,
+   and relation is a closed vocabulary so a query never has to guess. */
+CREATE TABLE IF NOT EXISTS asset_edges (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  scan_id       TEXT,
+  target_id     INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+  from_asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+  to_asset_id   INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+  relation      TEXT NOT NULL,
+  source        TEXT,
+  confidence    TEXT NOT NULL DEFAULT 'observed',
+  meta          TEXT,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (target_id, from_asset_id, to_asset_id, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_edges_from ON asset_edges(from_asset_id);
+CREATE INDEX IF NOT EXISTS idx_edges_to ON asset_edges(to_asset_id);
+CREATE INDEX IF NOT EXISTS idx_edges_scan ON asset_edges(scan_id);
+
 CREATE TABLE IF NOT EXISTS scan_events (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   scan_id    TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
@@ -1470,6 +1520,131 @@ const api = {
     failureEvidenceForScan(scanId) {
       return q.failureEvidence.all(String(scanId));
     },
+
+  /* ---- target traits ---------------------------------------------------- */
+
+  /**
+   * Record one observation about a host. Upsert on (host, trait, value) so a
+   * repeat sighting refreshes `last_seen` and the expiry instead of growing
+   * the table forever.
+   */
+  addTrait({ host, trait, value = null, targetId = null, scanId = null, confidence = 'observed', ttlDays = 30, eventId = null } = {}) {
+    const normalized = String(host || '').toLowerCase().trim();
+    if (!normalized) throw Object.assign(new Error('a trait needs a host'), { code: 'INVALID_TRAIT' });
+    const name = String(trait || '').trim();
+    if (!name) throw Object.assign(new Error('a trait needs a name'), { code: 'INVALID_TRAIT' });
+    /* A negative or zero ttl means "already expired", not "never expires":
+       the caller asked for a short-lived observation, and turning that into an
+       eternal one would defeat the whole point of the TTL. Only a missing or
+       non-numeric ttl means no expiry at all. */
+    const ttl = Number(ttlDays);
+    const hasTtl = Number.isFinite(ttl);
+    const expires = hasTtl
+      ? new Date(Date.now() + ttl * 86_400_000).toISOString()
+      : null;
+    const stored = value === null || value === undefined
+      ? null
+      : (typeof value === 'string' ? value : JSON.stringify(value));
+    db.prepare(
+      `INSERT INTO target_traits (host, target_id, trait, value, confidence, source_scan_id, source_event_id, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(host, trait, value) DO UPDATE SET
+         last_seen = CURRENT_TIMESTAMP,
+         confidence = excluded.confidence,
+         source_scan_id = COALESCE(excluded.source_scan_id, target_traits.source_scan_id),
+         expires_at = excluded.expires_at`
+    ).run(normalized, targetId === null ? null : Number(targetId), name, stored, String(confidence).slice(0, 20), scanId ? String(scanId) : null, eventId === null ? null : Number(eventId), expires);
+    return { host: normalized, trait: name, value: stored, expires_at: expires };
+  },
+
+  /**
+   * Traits for a host that have not expired. An expired trait stays in the
+   * table so the history is auditable, but it is never returned here - that is
+   * what stops a stale WAF observation from silently ordering a probe.
+   */
+  traitsFor(host, { includeExpired = false } = {}) {
+    const normalized = String(host || '').toLowerCase().trim();
+    if (!normalized) return [];
+    const now = new Date().toISOString();
+    const rows = db.prepare(
+      `SELECT host, trait, value, confidence, source_scan_id, first_seen, last_seen, expires_at
+         FROM target_traits WHERE host = ? ORDER BY trait, last_seen DESC`
+    ).all(normalized);
+    if (includeExpired) return rows;
+    return rows.filter((row) => !row.expires_at || String(row.expires_at) > now);
+  },
+
+  /** Delete expired rows. Called from the scan path, never on read. */
+  pruneTraits() {
+    const info = db.prepare('DELETE FROM target_traits WHERE expires_at IS NOT NULL AND expires_at <= ?').run(new Date().toISOString());
+    return { removed: info.changes };
+  },
+
+  /**
+   * The id of a stored asset, or null. callers that write edges need the id and
+   * `addAsset` returns a boolean, so this is the read-back that keeps an edge
+   * from being pointed at the wrong node.
+   */
+  assetIdFor(targetId, value) {
+    const row = db.prepare('SELECT id FROM assets WHERE target_id = ? AND value = ?').get(Number(targetId), String(value));
+    return row ? row.id : null;
+  },
+
+  /* ---- asset edges ------------------------------------------------------ */
+
+  /** The closed vocabulary an edge may use. A free-text relation is a typo trap. */
+  addEdge({ scanId = null, targetId, fromAssetId, toAssetId, relation, source = null, confidence = 'observed', meta = null } = {}) {
+    const allowed = new Set([
+      'page_emits_script', 'page_calls_xhr', 'page_calls_fetch', 'form_submits_to',
+      'graphql_calls', 'source_map_names', 'endpoint_has_parameter',
+      'endpoint_has_body_field', 'endpoint_same_template', 'asset_redirects_to',
+    ]);
+    const kind = String(relation || '').trim();
+    if (!allowed.has(kind)) {
+      throw Object.assign(new Error(`unknown edge relation "${kind}"`), { code: 'INVALID_EDGE' });
+    }
+    if (!Number.isInteger(Number(fromAssetId)) || !Number.isInteger(Number(toAssetId))) {
+      throw Object.assign(new Error('an edge needs two asset ids'), { code: 'INVALID_EDGE' });
+    }
+    db.prepare(
+      `INSERT INTO asset_edges (scan_id, target_id, from_asset_id, to_asset_id, relation, source, confidence, meta)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(target_id, from_asset_id, to_asset_id, relation) DO UPDATE SET
+         meta = excluded.meta`
+    ).run(
+      scanId ? String(scanId) : null,
+      Number(targetId),
+      Number(fromAssetId),
+      Number(toAssetId),
+      kind,
+      source ? String(source).slice(0, 80) : null,
+      String(confidence).slice(0, 20),
+      meta ? (typeof meta === 'string' ? meta : JSON.stringify(meta)).slice(0, 4096) : null,
+    );
+    return { fromAssetId: Number(fromAssetId), toAssetId: Number(toAssetId), relation: kind };
+  },
+
+  /** Edges from a scan, joined to asset values so a caller can render them. */
+  edgesForScan(scanId, limit = 2000) {
+    return db.prepare(
+      `SELECT e.id, e.relation, e.source, e.confidence, e.created_at,
+              f.kind AS from_kind, f.value AS from_value,
+              t.kind AS to_kind, t.value AS to_value
+         FROM asset_edges e
+         JOIN assets f ON f.id = e.from_asset_id
+         JOIN assets t ON t.id = e.to_asset_id
+        WHERE e.scan_id = ?
+        ORDER BY e.id
+        LIMIT ?`
+    ).all(String(scanId), Number(limit) || 2000);
+  },
+
+  edgeCounts(scanId) {
+    const rows = db.prepare(
+      'SELECT relation, COUNT(*) AS n FROM asset_edges WHERE scan_id = ? GROUP BY relation ORDER BY n DESC'
+    ).all(String(scanId));
+    return { total: rows.reduce((sum, row) => sum + Number(row.n || 0), 0), byRelation: rows };
+  },
 
   audit(event, detail) {
     const raw =
