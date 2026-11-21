@@ -1104,6 +1104,18 @@ username=§admin§&password=password</textarea>
         </div>
         </div>
       </section>
+      <section class="card" aria-labelledby="stale-title">
+        <div class="card-head">
+          <h3 id="stale-title">Stale proof</h3>
+          <span class="hint" id="stale-note">claims whose proof logic changed since the run</span>
+        </div>
+        <div class="precision-list" id="stale-rows">
+          <div class="empty"><span>Loading…</span></div>
+        </div>
+        <div class="card-foot">
+          <p class="hint" id="stale-foot">Stale is not false. A row whose control was already earned only needs a re-run to re-stamp its identity; a row with no control needs the template re-run <em>and</em> a control designed for it.</p>
+        </div>
+      </section>
       <section class="card" aria-labelledby="precision-title">
         <div class="card-head">
           <h3 id="precision-title">Detector precision</h3>

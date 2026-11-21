@@ -686,11 +686,22 @@ const q = {
        ) ORDER BY id`
     ),
     operatorDiagnoses: db.prepare(
-      `SELECT stage, line, created_at FROM scan_events
-        WHERE scan_id = ? AND stream = 'operator'
-        AND (line LIKE '[nexus] diagnosis%' OR line LIKE '[nexus] challenge%')
-        ORDER BY id`
-    ),
+          `SELECT stage, stream, line, created_at FROM scan_events
+            WHERE scan_id = ? AND stream = 'operator'
+            AND (line LIKE '[nexus] diagnosis%' OR line LIKE '[nexus] challenge%')
+            ORDER BY id`
+        ),
+
+        /* The last thing a stage said before the scan died, whatever stream it was
+           on. A scan that failed in `init` never reaches reportDiagnosis(), so its
+           only explanation is a stderr line (`proxy egress check failed: timeout`);
+           reading operator rows alone left it as "no diagnosis or stderr recorded"
+           while the evidence sat in this table. */
+        failureEvidence: db.prepare(
+          `SELECT stage, stream, line, created_at FROM scan_events
+            WHERE scan_id = ? AND (stream = 'stderr' OR stream = 'operator')
+            ORDER BY id DESC LIMIT 12`
+        ),
 
   insertAudit: db.prepare(`INSERT INTO audit_log (event, detail) VALUES (?, ?)`),
   listAudit: db.prepare(`SELECT * FROM audit_log ORDER BY id DESC LIMIT ?`),
@@ -1451,8 +1462,14 @@ const api = {
 
   /** Operator diagnosis lines across the whole run, not just the first page. */
   diagnosesForScan(scanId) {
-    return q.operatorDiagnoses.all(String(scanId));
-  },
+      return q.operatorDiagnoses.all(String(scanId));
+    },
+
+    /* Tail of whatever the scan last said, for failure classification. Kept
+       separate from diagnosesForScan so the diagnosis list stays exactly that. */
+    failureEvidenceForScan(scanId) {
+      return q.failureEvidence.all(String(scanId));
+    },
 
   audit(event, detail) {
     const raw =

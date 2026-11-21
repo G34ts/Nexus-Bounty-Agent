@@ -43,3 +43,20 @@ jobs:
 
       - name: Test gate
         run: npm test
+
+      # The prover is the only suite that exercises the launch chain end to end:
+      # it grades XSS by real execution. It was printing "skipped
+      # (playwright/chromium unavailable)" for every payload on a machine that had
+      # a browser, because it called chromium.launch directly. `npm test` cannot
+      # see that, and `npm run prove` still exits 0 when the grade is skipped -
+      # which is how a dead PDF export and an ungraded XSS prover stayed hidden.
+      # So run it, and fail on the skip notice.
+      - name: Payload prover (exercises the real browser chain)
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run prove 2>&1 | tee prove.log
+          if grep -q "playwright/chromium unavailable" prove.log; then
+            echo "::error::the prover skipped the browser grade - chromium did not launch"
+            exit 1
+          fi

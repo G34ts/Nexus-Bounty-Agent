@@ -132,16 +132,32 @@ async function req(p, options = {}) {
     diag('scan_sf_transient', 'katana could not reach the target: dial tcp 10.0.0.1:443: i/o timeout.');
     mk('scan_sf_ok', 'completed', '2026-01-01 12:00:00');
 
+    /* A scan that dies during `init` never reaches reportDiagnosis(), so its only
+       explanation is a stderr line. The route read the operator stream alone and
+       answered "no diagnosis or stderr recorded" while the cause sat in
+       scan_events - measured on this database: 3 of 4 failed scans were init-time
+       proxy failures classified as `unknown`. */
+    mk('scan_sf_stderr', 'failed', '2026-01-01 13:00:00');
+    db.prepare("INSERT INTO scan_events (scan_id, stage, stream, line) VALUES (?, 'nexus', 'stderr', ?)")
+      .run('scan_sf_stderr', '[nexus] proxy egress check failed: timeout (http://45.198.8.222:8080)');
+
     const list = await req('/api/scans/failures');
     check('failures route answers (not shadowed by /api/scans/:id)', list.status === 200 && list.body?.ok === true, `HTTP ${list.status}`);
     check('only failed/killed scans are listed',
-      (list.body?.scans || []).length === 2 && !(list.body.scans || []).some((s) => s.scanId === 'scan_sf_ok'),
+      (list.body?.scans || []).length === 3 && !(list.body.scans || []).some((s) => s.scanId === 'scan_sf_ok'),
       (list.body?.scans || []).map((s) => s.scanId).join(','));
     const perm = (list.body?.scans || []).find((s) => s.scanId === 'scan_sf_perm');
     const trans = (list.body?.scans || []).find((s) => s.scanId === 'scan_sf_transient');
     check('the missing-tool failure is classified from its diagnosis', perm?.code === 'missing-tool' && perm?.retryable === false, `${perm?.code}`);
     check('the network failure is classified as retryable', trans?.code === 'network' && trans?.retryable === true, `${trans?.code}`);
-    check('the reason table is returned', (list.body?.reasons || []).length === 2, JSON.stringify(list.body?.reasons?.map((r) => r.code)));
+    check('the reason table is returned', (list.body?.reasons || []).length === 3, JSON.stringify(list.body?.reasons?.map((r) => r.code)));
+    /* The regression: an init-time failure is classified from its stderr line,
+       not left as `unknown` because only the operator stream was read. */
+    const stderrRow = (list.body?.scans || []).find((s) => s.scanId === 'scan_sf_stderr');
+    check('an init-time failure is classified from stderr, not unknown',
+      stderrRow?.code === 'proxy' && stderrRow?.retryable === true, `${stderrRow?.code}`);
+    check('and its evidence quotes the stderr line',
+      /proxy egress check failed/.test(String(stderrRow?.evidence || '')), String(stderrRow?.evidence || '').slice(0, 60));
 
     /* The retry gate: permanent refused, transient accepted. */
     const refuse = await req('/api/scans/scan_sf_perm/retry', { method: 'POST', body: {} });

@@ -1,6 +1,6 @@
 # Handoff — control discipline, real parameter discovery, earned controls (2026-11-21)
 
-**Branch:** `main` · **Gate:** `npm test` EXIT=0 · **105 suites · 2,173 assertions · 0 failures**
+**Branch:** `main` · **Gate:** `npm test` EXIT=0 · **105 suites · 2,175 assertions · 0 failures**
 **Prover:** `npm run prove` EXIT=0 · 230/232 payloads · chromium 24/25 XSS executed
 
 Three items from `docs/EVALUATION-2026-11-21.md`, each traced to a measured root
@@ -148,6 +148,65 @@ README.md                               gate count corrected (was 1,944/104)
 - FP direction: five clean shapes across five templates, zero findings each.
 - Classifier both directions: 5 block signatures, 3 clean bodies.
 - Full gate and prover re-run after every edit that touched a live template.
+
+## Round 2 — the other four from the evaluation
+
+### #1 CI never ran the prover
+
+`npm test` cannot see the browser launch chain; `npm run prove` can, and it exits
+0 even when the grade is skipped - which is how a dead PDF export and an ungraded
+XSS prover stayed hidden for several sessions. CI now installs chromium (it
+already did) and then **runs the prover and fails on the skip notice**:
+
+```yaml
+- name: Payload prover (exercises the real browser chain)
+  shell: bash
+  run: |
+    set -o pipefail
+    npm run prove 2>&1 | tee prove.log
+    if grep -q "playwright/chromium unavailable" prove.log; then
+      echo "::error::the prover skipped the browser grade - chromium did not launch"
+      exit 1
+    fi
+```
+
+Verified both directions: the current output (`chromium: 24/25 XSS payloads
+executed`) passes; a log containing the skip notice fails.
+
+### #3 Surface the stale queue and repro
+
+The Proof view gains a **Stale proof** card: one row per superseded claim with
+the detector, endpoint, `control earned` vs `no control`, the reason, and a
+**Copy repro** button that fetches `?format=md` and puts the recipe on the
+clipboard.
+
+Verified in a real browser: the card renders 6 rows with zero JS errors, and a
+click copies **1,150 characters of real markdown**. Note: `api()` always parses
+JSON, so the markdown fetch is its own `fetch()` - passing `{ raw: true }` to
+`api()` would have handed an unknown option to `fetch` and lost the body.
+
+### #6 Failed scans carried `unknown` with no evidence
+
+`diagnosesForScan()` selected **only the `operator` stream**, but a scan that
+dies during `init` never reaches `reportDiagnosis()` - its only explanation is a
+`stderr` line. Measured on this database: 3 of 4 failed scans were init-time
+proxy failures classified as `unknown` / "no diagnosis or stderr recorded", while
+`[nexus] proxy egress check failed: timeout (...)` sat in `scan_events`.
+
+- `database/db.js` gains `failureEvidenceForScan()` (last 12 stderr/operator
+  rows), kept separate from the diagnosis list.
+- Both `classify()` call sites - the failures list and the retry gate - now pass
+  `stderr`, so the retry decision (transient proxy vs permanent) is made on real
+  evidence.
+- After the fix: **0 `unknown`**, all 3 init failures → `proxy` (retryable),
+  evidence quoting the actual stderr line. Pinned by 3 new assertions in
+  `tests/scan-failure-test.js`.
+
+### #7 README drift
+
+Three claims were stale, not one: the gate count (`1,944/104` → `2,173/105`) and
+**`232/232 payloads` / `bypass_403 10 10 full`**, which the prover has actually
+been reporting as `230/232` and `10 8 partial`.
 
 ## Still open (unchanged, and honestly out of scope here)
 

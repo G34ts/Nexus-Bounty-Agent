@@ -5230,11 +5230,23 @@ app.get('/api/scans/failures', (req, res) => {
     const diagnoses = (() => {
       try { return store.diagnosesForScan(scan.id).map((d) => String(d.line || d.detail || '')); } catch (_) { return []; }
     })();
+    /* A scan that failed before any stage reported a diagnosis has its reason on
+       the stderr stream instead. Without this the classifier answered "no
+       diagnosis or stderr recorded" for an init-time proxy failure whose cause
+       was sitting in scan_events. */
+    const stderr = (() => {
+      try {
+        return store.failureEvidenceForScan(scan.id)
+          .filter((e) => e.stream === 'stderr')
+          .map((e) => String(e.line || ''));
+      } catch (_) { return []; }
+    })();
     const verdict = scanFailure.classify({
       status: scan.status,
       timedOut: Boolean(scan.timed_out),
       wasKilled: String(scan.status) === 'killed',
       diagnoses,
+      stderr,
     });
     return {
       scanId: scan.id,
@@ -5302,14 +5314,25 @@ app.post('/api/scans/:id/retry', asyncRoute(async (req, res) => {
     return res.status(409).json({ ok: false, error: 'NOT_RETRYABLE', detail: `a ${scan.status} scan is not a failure` });
   }
   const diagnoses = (() => {
-    try { return store.diagnosesForScan(scan.id).map((d) => String(d.line || d.detail || '')); } catch (_) { return []; }
-  })();
-  const verdict = scanFailure.classify({
-    status: scan.status,
-    timedOut: Boolean(scan.timed_out),
-    wasKilled: String(scan.status) === 'killed',
-    diagnoses,
-  });
+      try { return store.diagnosesForScan(scan.id).map((d) => String(d.line || d.detail || '')); } catch (_) { return []; }
+    })();
+    /* Same as the list route: an init-time failure only explains itself on stderr,
+       and the retry decision (transient proxy timeout vs permanent misconfig)
+       depends on actually reading it. */
+    const stderr = (() => {
+      try {
+        return store.failureEvidenceForScan(scan.id)
+          .filter((e) => e.stream === 'stderr')
+          .map((e) => String(e.line || ''));
+      } catch (_) { return []; }
+    })();
+    const verdict = scanFailure.classify({
+      status: scan.status,
+      timedOut: Boolean(scan.timed_out),
+      wasKilled: String(scan.status) === 'killed',
+      diagnoses,
+      stderr,
+    });
   const force = req.body?.force === true;
   if (!verdict.retryable && !force) {
     return res.status(409).json({

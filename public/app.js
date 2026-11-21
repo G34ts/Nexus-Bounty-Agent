@@ -6033,6 +6033,59 @@ function renderDrawerBody() {
     }
   }
 
+  /* Stale proof: claims whose proof logic changed since the run. Stale is not
+     false, so this card never invents a verdict - it says which rows only need a
+     re-run (control already earned) and which need a control designed for them,
+     and it offers the repro recipe that a re-run or a report would start from. */
+  async function loadStaleProof() {
+    const host = $('stale-rows');
+    if (!host) return;
+    try {
+      const body = await api('/api/proof/stale');
+      const rows = body.rows || [];
+      if ($('stale-note')) {
+        $('stale-note').textContent = rows.length
+          ? `${rows.length} claim(s) recorded under superseded proof logic`
+          : 'no claim carries superseded proof logic';
+      }
+      if (!rows.length) {
+        host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Nothing to re-verify.' })));
+        return;
+      }
+      host.replaceChildren(...rows.slice(0, 60).map((row) => h('div', { class: 'precision-row' },
+        h('code', { text: row.detector }),
+        h('span', { text: String(row.endpoint || '').slice(0, 60) }),
+        h('span', {
+          class: `pill-note proof-${row.has_control ? 'candidate' : 'refuted'}`,
+          text: row.has_control ? 'control earned' : 'no control',
+        }),
+        h('button', {
+          class: 'btn ghost sm',
+          type: 'button',
+          text: 'Copy repro',
+          onclick: async (event) => {
+            const button = event.currentTarget;
+            try {
+              /* api() always parses JSON, so a markdown body needs its own fetch.
+                 `{ raw: true }` would have been passed straight to fetch() as an
+                 unknown option and the text lost. */
+              const res = await fetch(`/api/findings/${row.findingId}/repro?format=md`);
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              await navigator.clipboard.writeText(await res.text());
+              button.textContent = 'Copied';
+              setTimeout(() => { button.textContent = 'Copy repro'; }, 1600);
+            } catch (err) {
+              button.textContent = 'Copy failed';
+              setTimeout(() => { button.textContent = 'Copy repro'; }, 1600);
+            }
+          },
+        }),
+        h('span', { class: 'hint', text: row.reason || '' }))));
+    } catch (err) {
+      host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Stale queue unavailable: ${err.message}` })));
+    }
+  }
+
   async function loadReviewPage({ quiet = false } = {}) {
     await loadAttackNames();
     const s = state.reviews;
@@ -6068,6 +6121,7 @@ function renderDrawerBody() {
       }
       renderReviewPage();
       loadPrecision().catch(() => {});
+      loadStaleProof().catch(() => {});
       if (metrics) {
         const gate = metrics.gate || {};
         $('review-chip-judged').textContent = String(metrics.reviewed?.judged ?? 0);
