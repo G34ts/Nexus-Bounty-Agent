@@ -38,5 +38,8 @@ jobs:
           npm run kb:cves
           npm run cve:catalog
 
+      - name: Install a browser for the browser-backed suites
+        run: npx playwright install chromium --with-deps
+
       - name: Test gate
         run: npm test

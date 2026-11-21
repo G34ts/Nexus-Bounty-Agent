@@ -31,6 +31,7 @@ const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 
 const hunt = require('../lib/hunt');
+const browserLauncher = require('../lib/browser');
 
 const ARGS = process.argv.slice(2);
 const VERBOSE = ARGS.includes('--verbose') || ARGS.includes('-v');
@@ -776,13 +777,10 @@ const SINKS = {
  * ========================================================================== */
 
 async function browserAvailable() {
-  try {
-    const { chromium } = require('playwright');
-    await chromium.launch({ headless: true }).then((b) => b.close());
-    return true;
-  } catch (_) {
-    return false;
-  }
+  const started = await browserLauncher.launch();
+  if (started.error) return false;
+  await started.browser.close().catch(() => {});
+  return true;
 }
 
 /**
@@ -791,8 +789,11 @@ async function browserAvailable() {
  * No dialog and no mutation means "reflected, not executed".
  */
 async function executesInBrowser(checks) {
-  const { chromium } = require('playwright');
-  const browser = await chromium.launch({ headless: true });
+  /* The shared chain, not a bare chromium: this graded every XSS payload as
+     "skipped" on a machine with Edge installed but no `npx playwright install`. */
+  const started = await browserLauncher.launch();
+  if (started.error) throw new Error(started.error);
+  const browser = started.browser;
   const results = [];
   try {
     for (const check of checks) {

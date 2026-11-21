@@ -101,6 +101,25 @@ function check(name, ok, detail = '') {
   check('both import the shared launcher',
     /require\('\.\/browser'\)/.test(sessionSrc) && /require\('\.\/browser'\)/.test(proofSrc));
 
+  /* A hardcoded pair let report-export.js and payload-prover.js keep their own
+     `chromium.launch` and fail on a machine with no `npx playwright install`
+     while this suite stayed green. Sweep every module instead. */
+  console.log('\nno module rolls its own launch chain');
+
+  const LIB = path.join(__dirname, '..', 'lib');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return walk(full);
+    return entry.name.endsWith('.js') ? [full] : [];
+  });
+  const LAUNCHER = path.join(LIB, 'browser.js');
+  const offenders = [...walk(LIB), path.join(__dirname, 'payload-prover.js')]
+    .filter((file) => file !== LAUNCHER)
+    .filter((file) => /\bchromium\.launch\b/.test(fs.readFileSync(file, 'utf8')))
+    .map((file) => path.relative(path.join(__dirname, '..'), file));
+  check('only lib/browser.js launches a browser', offenders.length === 0,
+    offenders.length ? offenders.join(', ') : `${walk(LIB).length} lib modules scanned`);
+
   console.log(`\n  ${passed} passed, ${failures.length} failed`);
   if (failures.length) process.exit(1);
 })().catch((err) => {

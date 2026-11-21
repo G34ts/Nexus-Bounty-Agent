@@ -24,6 +24,8 @@ config/operator.json
 config/scope-targets.json
 # saved program profiles: scope + policy for a live engagement
 config/programs/
+# scope presets: a saved snapshot of an imported program's asset list
+config/scope-presets/
 # local binary paths (see tools.example.json)
 config/tools.json
 # assessment output for this install
