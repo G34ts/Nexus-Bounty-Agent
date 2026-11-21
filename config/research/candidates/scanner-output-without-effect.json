@@ -1,0 +1,40 @@
+{
+ "id": "scanner-output-without-effect",
+ "class": "reportability",
+ "severity": "Med",
+ "source": {
+  "url": "https://portswigger.net/research/how-to-build-custom-scanners-for-web-security-research-automation",
+  "title": "Automated scanning finds candidates; a candidate is not a finding until the effect is observed",
+  "publishedAt": "2023-10-03",
+  "retrievedAt": "2026-11-21",
+  "license": "vendor-research",
+  "contentHash": "bdb78886e28bb86ac5dce3eabc792ef7"
+ },
+ "affected": {
+  "product": "any automated scanner output",
+  "versions": "n/a"
+ },
+ "precondition": "a match exists (a string, a status, a timing) with no observed effect",
+ "requestShape": {
+  "method": "GET",
+  "path": "<as scanned>",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "the effect the class claims is reproduced, with a control that rules out the benign explanation",
+ "falsePositiveGuard": "the evidence shows a match but no effect, and no control distinguishes it from a benign answer",
+ "fixture": null,
+ "control": null,
+ "status": "needs-fixture",
+ "review": {
+  "status": "needs-fixture",
+  "reason": "no deterministic reject rule yet (unassigned)",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.620Z"
+ },
+ "notes": [
+  "no deterministic rule yet; stays a candidate"
+ ],
+ "createdAt": "2026-11-21T12:14:17.301Z",
+ "updatedAt": "2026-11-21T12:24:01.620Z"
+}

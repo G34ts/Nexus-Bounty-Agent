@@ -1,0 +1,40 @@
+{
+ "id": "reflection-is-not-execution",
+ "class": "xss",
+ "severity": "High",
+ "source": {
+  "url": "https://www.chromium.org/developers/design-documents/xss-auditor/",
+  "title": "XSS Auditor design: reflection of a marker in a response is a parsing fact, not an execution fact",
+  "publishedAt": "2019-07-15",
+  "retrievedAt": "2026-11-21",
+  "license": "cc-by",
+  "contentHash": "c5011a5d6f60ced01d85c8d83ef8266f"
+ },
+ "affected": {
+  "product": "reflected-input checks generally",
+  "versions": "n/a"
+ },
+ "precondition": "a marker sent in a parameter appears in the response body",
+ "requestShape": {
+  "method": "GET",
+  "path": "/<page>?<param>=<marker>",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "the marker executes in a browser context (a DOM side effect, a stored payload, or an out-of-band interaction)",
+ "falsePositiveGuard": "the marker is present in the body with no execution and no out-of-band proof — reflection alone is not script execution",
+ "fixture": "tests/fp-rules-test.js#reflection-without-execution",
+ "control": "control:reflection-without-execution-lookalike-stays-silent",
+ "status": "promoted",
+ "review": {
+  "status": "promoted",
+  "reason": "enforced as reflection-without-execution in lib/fp-rules.js",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.514Z"
+ },
+ "notes": [
+  "reject rule: reflection-without-execution"
+ ],
+ "createdAt": "2026-11-21T12:14:17.166Z",
+ "updatedAt": "2026-11-21T12:24:01.514Z"
+}

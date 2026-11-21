@@ -117,6 +117,17 @@ const BASE = {
     try { return JSON.parse(fs.readFileSync(onDisk, 'utf8')).id === 'oauth-redirect-userinfo'; } catch (_) { return false; }
   })());
 
+  console.log('\nthe fp rule surface');
+
+  /* The API returns the enforced-rule count AND the rule list. Spreading
+     counts() and then reusing its `rules` key for the list replaced the number
+     with the array, so the count was unreadable — a collision a status-code
+     check would not have caught. */
+  const { rules: enforced, classes } = require('../lib/fp-rules').counts();
+  check('the rule count is a number', typeof enforced === 'number' && enforced >= 7, String(enforced));
+  check('it exceeds the plan\'s five-rule criterion', enforced >= 5, String(enforced));
+  check('each enforced class is named', classes >= 5, String(classes));
+
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log(`\n  ${passed} passed, ${failures.length} failed`);
   process.exit(failures.length ? 1 : 0);

@@ -1,0 +1,40 @@
+{
+ "id": "version-match-is-not-proof",
+ "class": "cve-fingerprint",
+ "severity": "High",
+ "source": {
+  "url": "https://nhimg.org/backported-security-fixes-and-scanner-false-positives-guide",
+  "title": "Backported security fixes and scanner false positives: the version string is not the patch level",
+  "publishedAt": null,
+  "retrievedAt": "2026-11-21",
+  "license": "cc-by",
+  "contentHash": "3e86cb35fffed7f9e4e481a0f13838cf"
+ },
+ "affected": {
+  "product": "any distro that backports (RHEL/Debian/Ubuntu/embedded vendors)",
+  "versions": "n/a"
+ },
+ "precondition": "a banner or version string falls inside a CVE's stated affected range",
+ "requestShape": {
+  "method": "GET",
+  "path": "/",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "the CVE's primitive is actually demonstrated against that host (a driver error, an execution marker, or an out-of-band interaction)",
+ "falsePositiveGuard": "a version string matched the affected range and nothing else was observed — backporting makes a banner an unreliable patch level",
+ "fixture": "tests/fp-rules-test.js#version-match-not-proof",
+ "control": "control:version-match-not-proof-lookalike-stays-silent",
+ "status": "promoted",
+ "review": {
+  "status": "promoted",
+  "reason": "enforced as version-match-not-proof in lib/fp-rules.js",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.553Z"
+ },
+ "notes": [
+  "reject rule: version-match-not-proof"
+ ],
+ "createdAt": "2026-11-21T12:14:17.221Z",
+ "updatedAt": "2026-11-21T12:24:01.553Z"
+}

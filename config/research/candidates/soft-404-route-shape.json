@@ -1,0 +1,40 @@
+{
+ "id": "soft-404-route-shape",
+ "class": "spa-routing",
+ "severity": "Info",
+ "source": {
+  "url": "https://ppc.land/soft-404/",
+  "title": "Soft 404s: a 200 status carrying a not-found page",
+  "publishedAt": null,
+  "retrievedAt": "2026-11-21",
+  "license": "link-only",
+  "contentHash": "683f3ba91cba0f5ba52c4060a887c2f7"
+ },
+ "affected": {
+  "product": "framework error handlers returning 200",
+  "versions": "n/a"
+ },
+ "precondition": "a fabricated path answers 200 with a generic page rather than a 404",
+ "requestShape": {
+  "method": "GET",
+  "path": "/<fabricated>",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "the fabricated path answers differently from the established desensitised baseline in title or content, not only in length",
+ "falsePositiveGuard": "the fabricated path reproduces the host's own catch-all baseline (status, title and length within tolerance)",
+ "fixture": null,
+ "control": null,
+ "status": "needs-fixture",
+ "review": {
+  "status": "needs-fixture",
+  "reason": "no deterministic reject rule yet (unassigned)",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.600Z"
+ },
+ "notes": [
+  "no deterministic rule yet; stays a candidate"
+ ],
+ "createdAt": "2026-11-21T12:14:17.281Z",
+ "updatedAt": "2026-11-21T12:24:01.600Z"
+}

@@ -144,6 +144,9 @@ const ledger = coverage.build({
   crawlArtifact: { file: `${scanId}.katana.out`, total: 2, parameterised: 1 },
   endpointArtifact: { file: `${scanId}.endpoints.txt`, total: 3, parameterised: 1 },
   registryIds: ['family-xss', 'family-lfi', 'jwt-kid'],
+  /* The asset-graph counts, in the shape store.edgeCounts() + the edge join
+     produce: two nodes related by one edge. */
+  graph: { nodes: 2, edges: 1, byRelation: [{ relation: 'page_calls_xhr', n: 1 }], note: 'nodes are the distinct assets this scan\'s edges touch; edges are graph rows' },
 });
 
 check('six attempts across five detectors', ledger.attempts.total === 6 && ledger.attempts.detectors === 5,
@@ -174,6 +177,14 @@ check('funnel shows assets, crawled and ranked endpoint counts separately',
 check('a label requires a review joined to an experiment',
   ledger.learning.labelEligible === 2 && ledger.learning.labels === 1,
   `${ledger.learning.labelEligible}/${ledger.learning.labels}`);
+/* Nodes and edges are separate numbers, and the funnel is not asked to carry
+   either: "3 assets" cannot say whether anything was related to anything. */
+check('the ledger reports graph nodes and edges separately',
+  ledger.graph && ledger.graph.nodes === 2 && ledger.graph.edges === 1,
+  JSON.stringify(ledger.graph));
+check('the graph is its own field, not an extra funnel step',
+  ledger.funnel.length === 8 && !ledger.funnel.some((f) => f.key === 'edges'),
+  `${ledger.funnel.length} step(s)`);
 check('evidence gaps are counted, not hidden',
   ledger.evidence.missingControl === 3 && ledger.evidence.missingContentType === 1 && ledger.evidence.complete === 3,
   JSON.stringify(ledger.evidence));

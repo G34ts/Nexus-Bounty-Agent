@@ -53,6 +53,36 @@ There is no dashboard for source freshness, fixture coverage, control coverage, 
 
 ---
 
+# Implementation status
+
+Updated after the wiring pass. The scaffolding commit added the stores with no
+callers; this records what is now actually reached from the scan path.
+
+| Phase | Store / module | Wired into the pipeline | Test |
+|---|---|---|---|
+| 1 | `lib/research.js`, `scripts/research.js` | CLI + read-only API | `tests/research-test.js` |
+| 1 | **`lib/fp-rules.js`** | **`lib/triage.js` step 1c** — every finding | `tests/fp-rules-test.js` |
+| 1 | **`scripts/research-fp.js`** | seeds 10 candidates, 7 promoted | asserts both counts |
+| 2 | **`lib/traits.js`** | **scan start (hints) + scan end (write)** | `tests/traits-test.js` |
+| 3 | **`lib/asset-graph.js`** | **after harvest + JS mining** | `tests/asset-graph-test.js` |
+| 4 | **`lib/deviation.js`** | **`rankNucleiEndpoints()`** | `tests/deviation-test.js` |
+| 5 | `lib/ranking.js` | `lib/probe-stage.js` (opt-in) | `tests/ranking-test.js` |
+| 6 | review queue | UI route | `tests/review-queue-test.js` |
+| 7 | — | not started | — |
+
+Known gaps, stated rather than implied:
+
+- Phase 1's FP track lists nine classes; seven have a deterministic rule. The
+  remaining two (`soft-404-route-shape`, `app-403-misread-as-waf-block`) stay at
+  `needs-fixture` in the candidate store, because a rule without a fixture is the
+  thing the intake policy forbids.
+- Phase 4's acceptance says deviation must find a hidden lab route "within the
+  same request budget". `tests/deviation-test.js` proves the selection difference
+  on fixtures; it does not measure a live request budget.
+- Phase 7 (recurring research refresh job) is not started.
+
+---
+
 # Phase 1 — Research candidate store and FP corpus
 
 **Priority:** P0  

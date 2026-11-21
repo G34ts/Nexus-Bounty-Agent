@@ -54,6 +54,10 @@ const proofProvenance = require('./lib/proof-provenance');
 const reproLib = require('./lib/repro');
 const scanFailure = require('./lib/scan-failure');
 const research = require('./lib/research');
+const deviation = require('./lib/deviation');
+const traits = require('./lib/traits');
+const assetGraph = require('./lib/asset-graph');
+const fpRules = require('./lib/fp-rules');
 const preflight = require('./lib/preflight');
 const browserEgress = require('./lib/browser-egress');
 const nucleiControlMod = require('./lib/nuclei-control');
@@ -1657,7 +1661,7 @@ function isStaticEndpoint(url) {
  * make the selection quadratic. If a section is short, its slots flow to the
  * next section; roots never take more than 15% while real paths exist.
  */
-function rankNucleiEndpoints(live, crawled, max) {
+function rankNucleiEndpoints(live, crawled, max, deviationScores = null) {
   const limit = Math.max(0, Number(max) || 0);
   if (!limit) return [];
   const noise = /(_Incapsula_Resource|\/cdn-cgi\/|challenge-platform|__cf_chl_)/i;
@@ -1668,9 +1672,16 @@ function rankNucleiEndpoints(live, crawled, max) {
     if (!url || noise.test(url)) return;
     const parsed = new URL(url);
     const root = parsed.pathname === '/';
-    const score = endpointScore(url);
+    /* A deviation score is a PRIORITISATION, so it rides on top of the name
+       score rather than replacing it: a URL named nothing but unusual among its
+       siblings competes, and an ordinary URL keeps exactly the score it had
+       before. Reweighting (rather than outweighing) is what keeps coverage:
+       nothing is dropped, only reordered. */
+    const dev = deviationScores && deviationScores.get ? deviationScores.get(url) : null;
+    const deviationBoost = dev ? Math.min(Number(dev.deviation) || 0, 8) * 12 : 0;
+    const score = endpointScore(url) + deviationBoost;
     const queryKeys = [...parsed.searchParams.keys()].filter(Boolean);
-    const entry = { url, host: parsed.hostname.toLowerCase(), root, score, query: queryKeys.length };
+    const entry = { url, host: parsed.hostname.toLowerCase(), root, score, query: queryKeys.length, deviation: dev ? Number(dev.deviation) || 0 : 0, features: dev ? dev.features || [] : [] };
     const key = endpointTemplate(url);
     const previous = pool.get(key);
     if (!previous
@@ -3427,6 +3438,7 @@ async function runPipeline(scan, target) {
     if (options.jsMine !== false) {
       try {
         const mined = await mineJsEndpoints(scan, live, apex, exactHost, options);
+        scan.jsMined = { paths: mined.paths, scripts: mined.scripts, maps: mined.maps };
         if (mined.paths.length) {
           for (const endpoint of mined.paths) {
             endpoints.push(endpoint);
@@ -3474,6 +3486,7 @@ async function runPipeline(scan, target) {
         }).length;
         const harvestWanted = options.netHarvest === true
           || (options.netHarvestAuto !== false && (endpoints.length < 5 || parameterised < 5));
+    let harvested = null;
     if (harvestWanted && !options.proxy && live.length) {
       try {
         const headerMap = {};
@@ -3481,7 +3494,7 @@ async function runPipeline(scan, target) {
           const idx = String(line).indexOf(':');
           if (idx > 0) headerMap[String(line).slice(0, idx).trim()] = String(line).slice(idx + 1).trim();
         }
-        const harvested = await netHarvest.harvest({
+        harvested = await netHarvest.harvest({
           urls: live.slice(0, 3).map((row) => row.url),
           launch: () => browserLauncher.launch(),
           allowUrl,
@@ -3529,7 +3542,109 @@ async function runPipeline(scan, target) {
       }
     }
 
-    let combined = rankNucleiEndpoints(live.map((l) => l.url), endpoints, options.maxEndpoints);
+    /* ---- target traits: what this host has already shown us ----------------
+     * Read BEFORE selection, because a trait is only useful if it changes what
+     * runs. Expired rows are withheld by traitsFor(), so a two-week-old WAF
+     * observation cannot silently order this probe. The hint list has no
+     * allow/deny output at all: a trait can reorder work, never authorise a
+     * request - the scope guard is not reachable from here. */
+    try {
+      const hostKey = (() => {
+        try { return new URL(live[0]?.url || `https://${apex}`).hostname.toLowerCase(); } catch (_) { return String(apex || '').toLowerCase(); }
+      })();
+      /* Prune on the scan path, never on read: a read that mutates is how a
+         reporting query deletes the history it is reporting on. */
+      store.pruneTraits();
+      const traitRows = store.traitsFor(hostKey);
+      const applied = traits.apply(traitRows);
+      scan.traits = { host: hostKey, rows: traitRows, hints: applied.hints, notes: applied.notes };
+      const traitLine = `[nexus] ${traits.describe(traitRows, applied)}`;
+      broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'katana', raw: false, data: traitLine, ts: new Date().toISOString() });
+      try { store.addEvents(scan.id, 'katana', [{ stream: 'operator', line: traitLine }]); } catch (_) { /* history */ }
+      /* A remembered parameter name seeds a host whose links carry none - the
+         payoff case for the whole trait store. A SEED, never a payload. */
+      scan.traitSeedParams = applied.hints.filter((h) => h.kind === 'seed').flatMap((h) => h.names).slice(0, 20);
+    } catch (err) {
+      broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'katana', data: `traits unavailable · ${String(err.message || err).slice(0, 140)}` });
+    }
+
+    /* ---- deviation ranking -----------------------------------------------
+     * Reward the unusual sibling, not the hot name. A URL whose path contains
+     * no interesting word competes here when it is the only member of its
+     * sibling group that takes a parameter, serves a different content type or
+     * answers without the auth its siblings require. It is added to the name
+     * score, never substituted for it, and nothing leaves the pool: deviation
+     * reorders work, and the plan forbids it promoting anything to a finding. */
+    let deviationScores = null;
+    try {
+      const observed = deviation.observe(live, scan.surface);
+      const scored = deviation.score(endpoints, {
+        templateOf: endpointTemplate,
+        observations: observed.observations,
+        extraParams: observed.extraParams,
+      });
+      deviationScores = new Map(scored.rows.map((row) => [row.url, row]));
+      scan.deviation = {
+        groups: scored.groups.length,
+        moved: scored.rows.filter((row) => row.deviation > 0).length,
+        top: scored.rows.filter((row) => row.rawDeviation > 0).slice(0, 5)
+          .map((row) => ({ url: row.url, deviation: row.deviation, features: row.features })),
+        basis: scored.basis,
+      };
+      if (scan.deviation.top.length) {
+        const top = scan.deviation.top[0];
+        const devLine = `[nexus] deviation · ${scan.deviation.moved} endpoint(s) rewarded for standing out among siblings · top: ${top.url} (${top.features[0] || 'sibling deviation'})`;
+        broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'katana', raw: false, data: devLine, ts: new Date().toISOString() });
+        try { store.addEvents(scan.id, 'katana', [{ stream: 'operator', line: devLine }]); } catch (_) { /* history */ }
+      }
+    } catch (err) {
+      /* A ranking failure must never cost coverage: selection falls back to the
+         name-score order it used before this module existed. */
+      broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'katana', data: `deviation ranking skipped · ${String(err.message || err).slice(0, 140)}` });
+    }
+
+    /* ---- observed asset edges (Phase 3) -----------------------------------
+     * The asset table held nodes nobody could relate, so sibling-deviation
+     * ranking had no parent to group by and the SPA's real surface - the API a
+     * page calls - was never recorded. This writes the edges from what the
+     * harvest and the JS mining already measured.
+     *
+     * Scope precedes persistence: `allowUrl` is the SAME gate the crawler used,
+     * so an off-domain XHR a page made cannot become a node. A graph write
+     * failure is additive - it must never cost the scan its endpoint list. */
+    try {
+      const linked = assetGraph.link({
+        store,
+        targetId: target.id,
+        scanId: scan.id,
+        allowUrl,
+        harvest: harvested
+          ? {
+            captured: harvested.captured || [],
+            surface: harvested.surface || null,
+            pageUrls: live.slice(0, 3).map((row) => row.url),
+          }
+          : null,
+        jsMined: scan.jsMined && scan.jsMined.paths
+          ? [{ script: `${apex} (mined JavaScript)`, paths: scan.jsMined.paths, map: false }]
+          : [],
+        ensure: (kind, value) => emitAsset(kind, value),
+      });
+      scan.graph = { written: linked.written, skipped: linked.skipped, byRelation: linked.byRelation };
+      if (linked.written) {
+        const rels = Object.entries(linked.byRelation).map(([k, n]) => `${k} ${n}`).join(' · ');
+        const graphLine = `[nexus] asset graph · ${linked.written} edge(s) · ${rels}${linked.skipped ? ` · ${linked.skipped} dropped by scope` : ''}`;
+        broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'katana', raw: false, data: graphLine, ts: new Date().toISOString() });
+        try { store.addEvents(scan.id, 'katana', [{ stream: 'operator', line: graphLine }]); } catch (_) { /* history */ }
+      }
+      if (linked.errors.length) {
+        broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'katana', data: `asset graph · ${linked.errors[0]}` });
+      }
+    } catch (err) {
+      broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'katana', data: `asset graph skipped · ${String(err.message || err).slice(0, 140)}` });
+    }
+
+    let combined = rankNucleiEndpoints(live.map((l) => l.url), endpoints, options.maxEndpoints, deviationScores);
 
     /* ---- hidden parameter discovery ----
      * The ranking keeps a URL only if it is worth a template, and it prefers
@@ -3599,6 +3714,7 @@ async function runPipeline(scan, target) {
             live.map((l) => l.url),
             [...endpoints, ...discovered.additive],
             options.maxEndpoints,
+            deviationScores,
           );
           const names = discovered.found.reduce((n, row) => n + row.names.length, 0);
           const summary = `[nexus] parameter discovery · ${discovered.found.length} endpoint(s) keyed on a hidden parameter · ${names} name(s) · ${discovered.additive.length} URL(s) added to the pool`;
@@ -4702,6 +4818,47 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
     } finally {
       scan.status = finalStatus;
       store.finishScan(scanId, finalStatus === 'killed' ? 'killed' : finalStatus, scan.stage, scan.killedBy || null);
+
+      /* ---- target traits: persist what this run observed (Phase 2 write path)
+       * The store and its TTL gate landed with the scaffolding commit and had no
+       * caller, so nothing was ever remembered. Written AFTER finishScan because
+       * a trait names the scan that produced it, and written for a killed run
+       * too: a partial observation is still an observation, and the TTL is what
+       * stops it outliving its truth.
+       *
+       * Observations only, never findings: nothing here calls addFinding, and
+       * trait persistence cannot fail the scan - a locked DB costs the memory,
+       * not the run. */
+      try {
+        /* The host the read path keyed on. Falling back to the apex would key a
+           trait on a different host than the one that was probed, which is a
+           memory of someone else's application. */
+        const traitHost = (scan.traits && scan.traits.host)
+          ? String(scan.traits.host).toLowerCase()
+          : String(target.apex_domain || '').toLowerCase();
+        const experiments = (() => {
+          try { return store.experimentsForScan(scanId, 500); } catch (_) { return []; }
+        })();
+        const rows = traits.extract({
+          scan: { id: scanId },
+          host: traitHost,
+          challenge: scan.challenge || null,
+          surface: scan.surface || null,
+          paramDiscovery: scan.paramDiscovery || null,
+          experiments,
+          egress: options.proxy ? 'proxy' : (options.browserEgress ? 'browser' : 'direct'),
+        });
+        const written = traits.persist(store, rows, { targetId: target.id });
+        if (written.written) {
+          const traitLine = `[nexus] traits stored · ${written.written} observation(s) about ${traitHost}`;
+          broadcast(scanId, { type: 'log', scanId, stage: 'nexus', raw: false, data: traitLine, ts: new Date().toISOString() });
+          try { store.addEvents(scanId, 'nexus', [{ stream: 'operator', line: traitLine }]); } catch (_) { /* history */ }
+          store.audit('scan.traits', { scanId, host: traitHost, written: written.written, traits: rows.map((r) => r.trait) });
+        }
+        if (written.errors.length) store.audit('scan.traits_error', { scanId, errors: written.errors.slice(0, 5) });
+      } catch (err) {
+        console.error(`[traits] ${scanId}: ${err.message}`);
+      }
 
       /* Close the lifecycle books. Anything still open whose fingerprint did not
          reappear in this run is now resolved, and the operator gets the diff
@@ -6334,6 +6491,23 @@ app.get('/api/research/candidates', (req, res) => {
   });
 });
 
+/* The deterministic half of the intake policy: which false-positive classes the
+   scan path actually evaluates. A taxonomy entry nobody runs is the state
+   lib/fp-rules.js exists to end, so the count of ENFORCED rules is part of this
+   answer rather than a separate screen. */
+app.get('/api/research/rules', (req, res) => {
+  const { rules: enforced, classes } = fpRules.counts();
+  res.json({ ok: true, enforced, classes, rules: fpRules.list() });
+});
+
+/* What a host has demonstrated, and what was observed about asset relationships
+   in one scan. Both are observations: neither can mark a finding confirmed. */
+app.get('/api/scans/:id/graph', (req, res) => {
+  const scan = store.getScan(String(req.params.id));
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  res.json({ ok: true, scan: scan.id, ...assetGraph.counts(store, scan.id), edges: store.edgesForScan(scan.id, queryLimit(req.query.limit, 200, 5000)) });
+});
+
 app.get('/api/research/candidates/:id', (req, res) => {
   const record = research.get(String(req.params.id));
   if (!record) return res.status(404).json({ ok: false, error: 'CANDIDATE_NOT_FOUND' });
@@ -6563,6 +6737,7 @@ async function scanCoverageLedger(scanId) {
     endpointArtifact,
     registryIds: registryDetectorIds(),
     applicability: applicabilityFor(data.experiments.map((row) => row.detector)),
+    graph: assetGraph.counts(store, data.scan.id),
     scope: 'scan',
   });
 }

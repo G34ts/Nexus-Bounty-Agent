@@ -1,0 +1,40 @@
+{
+ "id": "public-route-is-not-a-bypass",
+ "class": "access-control",
+ "severity": "Med",
+ "source": {
+  "url": "https://hackerone.com/clubhouse",
+  "title": "Program policy: routes that answer without a session because the content is public",
+  "publishedAt": null,
+  "retrievedAt": "2026-11-21",
+  "license": "vendor-policy",
+  "contentHash": "c0d642e42f650257722777040b43c4e8"
+ },
+ "affected": {
+  "product": "authenticated-route checks",
+  "versions": "n/a"
+ },
+ "precondition": "a route that requires authentication for its data also answers 200 without one",
+ "requestShape": {
+  "method": "GET",
+  "path": "/<route>",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "the unauthenticated body carries data the public view does not (a private object, another tenant, an unlisted record)",
+ "falsePositiveGuard": "the unauthenticated body is the public/marketing page for that route — a public route has no authorization boundary to cross",
+ "fixture": "tests/fp-rules-test.js#public-route-as-bypass",
+ "control": "control:public-route-as-bypass-lookalike-stays-silent",
+ "status": "promoted",
+ "review": {
+  "status": "promoted",
+  "reason": "enforced as public-route-as-bypass in lib/fp-rules.js",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.572Z"
+ },
+ "notes": [
+  "reject rule: public-route-as-bypass"
+ ],
+ "createdAt": "2026-11-21T12:14:17.241Z",
+ "updatedAt": "2026-11-21T12:24:01.572Z"
+}

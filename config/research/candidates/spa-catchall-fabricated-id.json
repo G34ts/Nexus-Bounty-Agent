@@ -1,0 +1,40 @@
+{
+ "id": "spa-catchall-fabricated-id",
+ "class": "idor",
+ "severity": "High",
+ "source": {
+  "url": "https://portswigger.net/burp/documentation/scanner/scanning-spas",
+  "title": "Scanning single-page apps (crawl strategy and routing behaviour)",
+  "publishedAt": null,
+  "retrievedAt": "2026-11-21",
+  "license": "vendor-docs",
+  "contentHash": "f03f9df471f38b16d0567da09262debf"
+ },
+ "affected": {
+  "product": "SPA routers (any client-side router answering every path)",
+  "versions": "n/a"
+ },
+ "precondition": "the application serves one shell for every unknown path (a client-side router with a permissive fallback)",
+ "requestShape": {
+  "method": "GET",
+  "path": "/api/<resource>/<fabricated-id>",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "the fabricated id answers 2xx AND its body carries a value the caller's own object does not",
+ "falsePositiveGuard": "the fabricated id answers 2xx but its body carries nothing the owned object did not already have — that is the catch-all shell, not a foreign object",
+ "fixture": "tests/fp-rules-test.js#catch-all-answer",
+ "control": "control:catch-all-answer-lookalike-stays-silent",
+ "status": "promoted",
+ "review": {
+  "status": "promoted",
+  "reason": "enforced as catch-all-answer in lib/fp-rules.js",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.473Z"
+ },
+ "notes": [
+  "reject rule: catch-all-answer"
+ ],
+ "createdAt": "2026-11-21T12:14:17.121Z",
+ "updatedAt": "2026-11-21T12:24:01.473Z"
+}

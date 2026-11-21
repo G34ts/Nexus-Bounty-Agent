@@ -1,0 +1,40 @@
+{
+ "id": "status-change-without-content-change",
+ "class": "access-control",
+ "severity": "High",
+ "source": {
+  "url": "https://docs.expeditedsecurity.com/setup/troubleshooting-403-waf-blocks",
+  "title": "Troubleshooting 403 blocks: a 403 is a decision by something, and which something matters",
+  "publishedAt": null,
+  "retrievedAt": "2026-11-21",
+  "license": "vendor-docs",
+  "contentHash": "4dffb55bc92d905b35cd590099551a52"
+ },
+ "affected": {
+  "product": "403-bypass checks",
+  "versions": "n/a"
+ },
+ "precondition": "a protected path answers 403 and a bypass variant answers 200",
+ "requestShape": {
+  "method": "GET",
+  "path": "/<protected>",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "the 200 body is the protected content, differing from the 403 body in title or content",
+ "falsePositiveGuard": "the 200 body is byte-equivalent (after normalising request ids) to the 403 denial page — the status changed, the content did not",
+ "fixture": "tests/fp-rules-test.js#status-only-difference",
+ "control": "control:status-only-difference-lookalike-stays-silent",
+ "status": "promoted",
+ "review": {
+  "status": "promoted",
+  "reason": "enforced as status-only-difference in lib/fp-rules.js",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.494Z"
+ },
+ "notes": [
+  "reject rule: status-only-difference"
+ ],
+ "createdAt": "2026-11-21T12:14:17.146Z",
+ "updatedAt": "2026-11-21T12:24:01.494Z"
+}

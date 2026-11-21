@@ -1,0 +1,40 @@
+{
+ "id": "cache-equality-without-cache-evidence",
+ "class": "cache-deception",
+ "severity": "High",
+ "source": {
+  "url": "https://portswigger.net/research/gotta-cache-em-all",
+  "title": "Gotta cache 'em all: cache behaviour is proven by cache signals, and by parser disagreement",
+  "publishedAt": "2024-08-08",
+  "retrievedAt": "2026-11-21",
+  "license": "vendor-research",
+  "contentHash": "ee1e9761dc997cc796c4fd8ebcb0f371"
+ },
+ "affected": {
+  "product": "CDN/edge caches",
+  "versions": "n/a"
+ },
+ "precondition": "an unauthenticated request to a static-looking path returns content that a private page also returns",
+ "requestShape": {
+  "method": "GET",
+  "path": "/<private>/<static-ext>",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "a cache signal accompanies the unauthenticated copy (Age, X-Cache, CF-Cache-Status: HIT) or a store-then-hit sequence reproduces it",
+ "falsePositiveGuard": "two responses match by length or content but no cache header accompanies them — two application renders of one page look identical without being cached",
+ "fixture": "tests/fp-rules-test.js#cache-equality-without-cache-evidence",
+ "control": "control:cache-equality-without-cache-evidence-lookalike-stays-silent",
+ "status": "promoted",
+ "review": {
+  "status": "promoted",
+  "reason": "enforced as cache-equality-without-cache-evidence in lib/fp-rules.js",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.533Z"
+ },
+ "notes": [
+  "reject rule: cache-equality-without-cache-evidence"
+ ],
+ "createdAt": "2026-11-21T12:14:17.187Z",
+ "updatedAt": "2026-11-21T12:24:01.533Z"
+}

@@ -1,0 +1,40 @@
+{
+ "id": "stale-cdn-header-variant",
+ "class": "cdn-drift",
+ "severity": "Med",
+ "source": {
+  "url": "https://docs.expeditedsecurity.com/setup/troubleshooting-403-waf-blocks",
+  "title": "Edge behaviour differs from application behaviour; an edge header change is not a code change",
+  "publishedAt": null,
+  "retrievedAt": "2026-11-21",
+  "license": "vendor-docs",
+  "contentHash": "fc2d959f0bfcb105838b1563a669ce1e"
+ },
+ "affected": {
+  "product": "CDNs that rewrite or add response headers",
+  "versions": "n/a"
+ },
+ "precondition": "two responses differ only in a header the CDN sets",
+ "requestShape": {
+  "method": "GET",
+  "path": "/<page>",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "the difference survives with the CDN header held constant, and changes what the application returns",
+ "falsePositiveGuard": "the only difference is an edge/CDN header — a stale CDN variant is not a behaviour change by the application",
+ "fixture": "tests/fp-rules-test.js#stale-cdn-variant",
+ "control": "control:stale-cdn-variant-lookalike-stays-silent",
+ "status": "promoted",
+ "review": {
+  "status": "promoted",
+  "reason": "enforced as stale-cdn-variant in lib/fp-rules.js",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.591Z"
+ },
+ "notes": [
+  "reject rule: stale-cdn-variant"
+ ],
+ "createdAt": "2026-11-21T12:14:17.261Z",
+ "updatedAt": "2026-11-21T12:24:01.591Z"
+}

@@ -1,0 +1,40 @@
+{
+ "id": "app-403-misread-as-waf-block",
+ "class": "access-control",
+ "severity": "Med",
+ "source": {
+  "url": "https://learn.microsoft.com/en-us/troubleshoot/azure/application-gateway/troubleshoot-waf-blocking-legitimate-requests-403",
+  "title": "A 403 from an application and a 403 from a WAF rule look alike on the status line alone",
+  "publishedAt": null,
+  "retrievedAt": "2026-11-21",
+  "license": "vendor-docs",
+  "contentHash": "3f1e83244537b5c2c25786b91211cf0e"
+ },
+ "affected": {
+  "product": "WAF-fronted applications",
+  "versions": "n/a"
+ },
+ "precondition": "a response is 403 with no recognisable block body or block header",
+ "requestShape": {
+  "method": "GET",
+  "path": "/<protected>",
+  "headers": {},
+  "body": null
+ },
+ "expectedSignal": "the 403 carries a block/challenge signature in body or headers, so the class really was not tested",
+ "falsePositiveGuard": "a bare 403 with no block signature was classified as \"filtered\" — the application answered, the class was assessed",
+ "fixture": null,
+ "control": null,
+ "status": "needs-fixture",
+ "review": {
+  "status": "needs-fixture",
+  "reason": "no deterministic reject rule yet (unassigned)",
+  "reviewer": "operator",
+  "at": "2026-11-21T12:24:01.611Z"
+ },
+ "notes": [
+  "no deterministic rule yet; stays a candidate"
+ ],
+ "createdAt": "2026-11-21T12:14:17.291Z",
+ "updatedAt": "2026-11-21T12:24:01.611Z"
+}
