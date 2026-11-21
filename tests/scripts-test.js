@@ -143,6 +143,23 @@ function startLab() {
     registry.categories().map((row) => row.name).join(', '));
   assert('intrusive templates are marked', templates.filter((t) => t.intrusive).length >= 4, `${templates.filter((t) => t.intrusive).length} intrusive`);
 
+  /* Every claim-bearing template should declare the control that could falsify
+     it. This is a source-level check on purpose: a control that is never NAMED
+     produces a null control_ref, which the proof gate turns into a manual
+     confirmation - so the request was spent and the evidence was wasted.
+
+     Scoped to file-backed templates: the 19 `family-*` entries are generated in
+     memory by family-templates.js and have no source file to inspect. */
+  const fileBacked = templates.filter((tpl) => fs.existsSync(path.join(registry.TEMPLATE_DIR, `${tpl.id}.js`)));
+  const namesAControl = (tpl) => /ctx\.control\(/.test(fs.readFileSync(path.join(registry.TEMPLATE_DIR, `${tpl.id}.js`), 'utf8'));
+  const criticals = fileBacked.filter((t) => t.severity === 'Critical');
+  const criticalsMissing = criticals.filter((t) => !namesAControl(t));
+  assert('every Critical template names its control', criticalsMissing.length === 0,
+    `${criticals.length - criticalsMissing.length}/${criticals.length}${criticalsMissing.map((t) => ` missing=${t.id}`).join('')}`);
+  const withControl = fileBacked.filter(namesAControl).length;
+  assert('at least half the registry names a control', withControl >= Math.ceil(fileBacked.length / 2),
+    `${withControl}/${fileBacked.length} file-backed templates call ctx.control()`);
+
   const guard = require('../lib/scripts/guard');
   /* An enforced program scope (config/scope-targets.json) outranks the lab
      allowlist in config/scope.json. On an operator machine with a real

@@ -52,6 +52,27 @@ const server = http.createServer((req, res) => {
     ].join('\n'), 'application/javascript');
   }
   if (url.pathname === '/api/me') return send(200, '{"id":1,"email":"a@b.c","role":"user"}', 'application/json');
+  /* A protected endpoint that actually verifies BOTH the signature and the role.
+     The previous fixture answered 200 to every request, so an "escalation" test
+     against it proved nothing: a token with role=user and one with role=admin
+     were indistinguishable. jwt-weak-secret's control now checks what the
+     ORIGINAL token gets, and that control is only meaningful against an endpoint
+     that enforces the role. */
+  if (url.pathname === '/api/admin-only') {
+    const auth = String(req.headers.authorization || '');
+    const raw = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    const parts = raw.split('.');
+    if (parts.length !== 3) return send(401, '{"error":"unauthorized"}', 'application/json');
+    let payload = null;
+    try { payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')); } catch (_) { payload = null; }
+    /* Signature must verify with the guessable secret... */
+    const crypto = require('node:crypto');
+    const expected = crypto.createHmac('sha256', Buffer.from('secret', 'utf8')).update(`${parts[0]}.${parts[1]}`).digest('base64url');
+    if (expected !== parts[2]) return send(401, '{"error":"bad signature"}', 'application/json');
+    /* ...and the role must be admin. */
+    if (String(payload?.role) !== 'admin') return send(403, '{"error":"forbidden"}', 'application/json');
+    return send(200, '{"ok":true,"admin":true}', 'application/json');
+  }
   if (url.pathname === '/api/broken') {
     return send(500, 'Error: bad input\n    at handler (/var/www/app/server.js:42:13)', 'text/plain');
   }
@@ -113,11 +134,17 @@ async function run(id, input = {}) {
     const token = util.signHs256({ sub: '1', role: 'user' }, 'secret');
     const jwt = await run('jwt-weak-secret', {
       target: base,
-      params: { token, path: '/api/me', claim: 'role', value: 'admin' },
+      params: { token, path: '/api/admin-only', claim: 'role', value: 'admin' },
     });
-    check('jwt-weak-secret recovers the secret and the forged token is accepted',
+    /* Asserted against an endpoint that verifies signature AND role, so the
+       escalation claim is actually testable: /api/me answers 200 to everyone,
+       which is why the previous assertion here proved nothing. */
+    check('jwt-weak-secret recovers the secret and the forged token escalates',
       jwt.findings.some((f) => /guessable/i.test(f.title) && /accepted/i.test(f.title)),
       jwt.findings.map((f) => f.title).join(' | ') || 'no finding');
+    check('jwt-weak-secret proves escalation against the original token',
+      jwt.findings.some((f) => f.evidence?.originalTokenAccepted === false && f.evidence?.replayAccepted === true),
+      JSON.stringify(jwt.findings[0]?.evidence || {}).slice(0, 160));
 
     /* ---------------------------------------------------------- exposure */
     const exposed = await run('exposed-debug-endpoints', { target: base });

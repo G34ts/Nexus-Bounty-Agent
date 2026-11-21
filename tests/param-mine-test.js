@@ -149,6 +149,61 @@ function fakeHttp(table, fallback) {
   check('a parameter already on the URL is not re-probed for that name',
     !alreadyHas.found.some((f) => f.name === 'q'), alreadyHas.found.map((f) => f.name).join(','));
 
+  console.log('\nheader-based signals (redirect params answer 302 with an empty body)');
+
+  const redirBase = { status: 302, location: '/', body: '' };
+  const redirMoved = { status: 302, location: 'nxnext', body: '' };
+  const redirVerdict = paramMine.classify(redirBase, redirMoved, 'nxnext');
+  /* Measured on the lab: /redirect?next=X returns 302 with a zero-byte body
+     whether or not X is sent, so status+body alone cannot see it. */
+  check('a moved Location with the same status is processed',
+    redirVerdict.kind === 'processed', `${redirVerdict.kind}: ${redirVerdict.why}`);
+  check('and the canary in Location marks it reflected', redirVerdict.reflected === true);
+
+  const sameLocation = paramMine.classify(redirBase, { status: 302, location: '/', body: '' }, 'nxnext');
+  check('an unchanged Location is still ignored', sameLocation.kind === 'ignored', sameLocation.kind);
+
+  const noHeaders = paramMine.classify({ status: 200, body: base.body }, { status: 200, body: base.body }, 'nxc');
+  check('a response with no Location behaves exactly as before',
+    noHeaders.kind === 'ignored', noHeaders.kind);
+
+  console.log('\nsurface - one pass over a ranked list');
+
+  const ranked = ['https://app.example/api/items', 'https://app.example/api/orders'];
+  const surfaceFound = await paramMine.surface({
+    urls: ranked,
+    max: 40,
+    targets: 2,
+    http: fakeHttp({
+      [ranked[0]]: base,
+      [`${ranked[0]}?redirect_uri=nxredirect`]: { status: 302, body: '' },
+      [`${ranked[0]}?page=${paramMine.canary('page')}`]: { status: 200, body: base.body + paramMine.canary('page') },
+      [ranked[1]]: base,
+      [`${ranked[1]}?q=nxq`]: { status: 500, body: 'boom' },
+    }, base),
+    log: () => {},
+  });
+  check('surface reports the endpoint it mined', surfaceFound.found.length === 2, `${surfaceFound.found.length}`);
+  check('the processed name is listed per endpoint',
+    surfaceFound.found[0].names.includes('redirect_uri'), surfaceFound.found[0].names.join(','));
+  /* The bug this pins: only the FIRST discovered name used to be fed back, so a
+     redirect-shaped name hid the id-shaped surface behind it. */
+  check('every discovered name becomes a URL, not just the first',
+    surfaceFound.additive.some((u) => u.includes('redirect_uri=')) && surfaceFound.additive.some((u) => u.includes('page=')),
+    surfaceFound.additive.join(' '));
+  check('the second endpoint is mined too, not only the first',
+    surfaceFound.found.some((r) => r.endpoint === ranked[1] && r.names.includes('q')),
+    JSON.stringify(surfaceFound.found.map((r) => r.names)));
+  check('additive URLs carry a probeable value',
+    surfaceFound.additive.every((u) => /=[^&]+/.test(u)), surfaceFound.additive.join(' '));
+  check('the target cap is honoured', await (async () => {
+    const one = await paramMine.surface({ urls: ranked, max: 5, targets: 1, http: fakeHttp({}, base), log: () => {} });
+    return one.found.length <= 1;
+  })());
+
+  const noHttp = await paramMine.surface({ urls: ranked, http: undefined, log: () => {} });
+  check('a missing http client spends nothing', noHttp.found.length === 0 && noHttp.additive.length === 0);
+
   console.log(`\n  ${passed} passed, ${failures.length} failed`);
   if (failures.length) process.exit(1);
 })();

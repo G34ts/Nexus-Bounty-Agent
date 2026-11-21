@@ -127,6 +127,31 @@ Database on this endpoint (not the office DB):
    the Proof view and a "Copy repro" button in the finding drawer is the whole feature — the
    data is already there, only the surface is missing.
 
+### Corrections (2026-11-21)
+
+Two of the diagnoses above were wrong, and the corrections matter more than the
+original text. Both are fixed — see `docs/HANDOFF-2026-11-21-controls-params.md`.
+
+- **§3 item 4 was not a missing feature.** Parameter discovery already existed; it
+  was wired into `lib/probe-stage.js`, which only runs when `activeProbe` is on
+  (default off), so a default scan never mined anything. It is now called from the
+  endpoint-ranking step on every scan. Verifying it also found that `classify()`
+  ignored headers, making the whole `redirect` group undetectable, and that only
+  the first discovered name was fed back.
+- **§5 item 2 was not missing controls.** All 6 stale rows already carried
+  `control_ref: control:header-absence-reproduces`; they are stale only because
+  every experiment in the DB predates the provenance commit. The real defect was
+  that both templates recorded the control *before* the request that earns it, so
+  an unreproduced claim carried a passing ref. Fixed: the control is earned, or
+  not claimed.
+- **§5 item 5 said "top 20"**; measured, 55 file-backed templates lacked a control
+  (24/79). The top 20 are done and the count is now 42/79, with an assertion
+  pinning 9/9 Critical and a floor of half the registry.
+- **Not in the evaluation at all:** `lib/waf-block.js` classified
+  `{"error":"forbidden"}` as a WAF block. The engine drops every finding from a run
+  whose baseline looks blocked, so a genuine escalation was silently discarded
+  when its control request returned 403. Fixed and pinned in both directions.
+
 ### Worth adding (real gaps, in order)
 
 4. **Parameterised-endpoint discovery.** 3,571 URLs → 3 with a parameter. `paramMineAuto` is

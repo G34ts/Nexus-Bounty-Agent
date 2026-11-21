@@ -101,6 +101,13 @@ function request(port, method, pathname) {
     && stale.body.rows[0].findingId === staleFinding.id
     && stale.body.rows[0].current_version === 'cmd-injection:proof2',
     `count=${stale.body.count}`);
+  /* The queue must be actionable, not a list of ids: an operator has to know
+     whether a re-run alone is enough (control already earned) or not. */
+  check('stale rows report whether a control exists',
+    typeof stale.body.rows[0].has_control === 'boolean', `has_control=${stale.body.rows[0].has_control}`);
+  check('a stale row with no control says so in its reason',
+    stale.body.rows[0].has_control === false && /no control/.test(stale.body.rows[0].reason),
+    stale.body.rows[0].reason);
 
   const rep = await request(PORT, 'GET', `/api/findings/${staleFinding.id}/repro`);
   check('repro endpoint responds with a curl', rep.status === 200 && rep.body.ok === true && rep.body.curls.length >= 1, `HTTP ${rep.status}`);

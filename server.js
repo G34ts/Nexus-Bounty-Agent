@@ -3528,7 +3528,101 @@ async function runPipeline(scan, target) {
       }
     }
 
-    const combined = rankNucleiEndpoints(live.map((l) => l.url), endpoints, options.maxEndpoints);
+    let combined = rankNucleiEndpoints(live.map((l) => l.url), endpoints, options.maxEndpoints);
+
+    /* ---- hidden parameter discovery ----
+     * The ranking keeps a URL only if it is worth a template, and it prefers
+     * ones that already carry a parameter. On a crawled SPA almost none do -
+     * measured: 3,571 crawled URLs, 5 with a query, 3 ranked - so every
+     * injection template would probe the root URL and report a clean class.
+     *
+     * This pass asks the application which names it actually reads, and the
+     * endpoints that answer become new pool entries so the library and family
+     * stages see a parameter to inject into.
+     *
+     * It runs HERE, not in the active-probe stage: that stage only executes when
+     * the operator ticks `activeProbe` (off by default), which is why a default
+     * scan never mined anything. `paramMine` can still force the deeper pass.
+     *
+     * Skipped under a proxy: this client speaks from the host egress and turning
+     * it on by default would leak the operator's address. */
+    const alreadyParameterised = combined.some((url) => {
+      try { return [...new URL(url).searchParams.keys()].length > 0; } catch (_) { return false; }
+    });
+    const mineWanted = options.paramMine === true
+      || (options.paramMineAuto !== false && !alreadyParameterised);
+    if (mineWanted && !options.proxy && combined.length) {
+      try {
+        const paramMine = require('./lib/param-mine');
+        const explicit = options.paramMine === true;
+        const mineTargets = explicit
+          ? Math.min(6, Number(options.paramMineTargets) || 4)
+          : 2;
+        /* Built here, not reused from the harvest block: that one is scoped to
+           its own `if`, and the browser egress client is not opened until the
+           library stage, which runs after this. */
+        const mineHeaders = {};
+        for (const line of options.headers || []) {
+          const idx = String(line).indexOf(':');
+          if (idx > 0) mineHeaders[String(line).slice(0, idx).trim()] = String(line).slice(idx + 1).trim();
+        }
+        const discovered = await paramMine.surface({
+          urls: combined.filter((url) => {
+            try { return [...new URL(url).searchParams.keys()].length === 0; } catch (_) { return true; }
+          }).slice(0, mineTargets),
+          max: explicit ? Math.min(30, Number(options.paramMineMax) || 20) : 10,
+          targets: mineTargets,
+          http: async (url) => {
+            try {
+              const res = await fetch(url, {
+                redirect: 'manual',
+                signal: AbortSignal.timeout(8000),
+                headers: { ...mineHeaders, 'User-Agent': mineHeaders['User-Agent'] || 'nexus-bounty-param-mine/1.0' },
+              });
+              return { ok: true, status: res.status, location: res.headers.get('location') || '', body: (await res.text()).slice(0, 200000) };
+            } catch (err) {
+              return { error: String(err.message || err) };
+            }
+          },
+          log: () => {},
+        });
+        for (const row of discovered.found) {
+          const line = `[nexus] parameter discovery · ${row.endpoint} · keyed on ${row.names.join(', ')}`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'katana', raw: false, data: line, ts: new Date().toISOString() });
+          try { store.addEvents(scan.id, 'katana', [{ stream: 'operator', line }]); } catch (_) { /* history */ }
+        }
+        if (discovered.additive.length) {
+          /* Re-rank with the discovered URLs in the pool: a new parameterised
+             endpoint should win a slot on merit, not be appended past the cap. */
+          combined = rankNucleiEndpoints(
+            live.map((l) => l.url),
+            [...endpoints, ...discovered.additive],
+            options.maxEndpoints,
+          );
+          const names = discovered.found.reduce((n, row) => n + row.names.length, 0);
+          const summary = `[nexus] parameter discovery · ${discovered.found.length} endpoint(s) keyed on a hidden parameter · ${names} name(s) · ${discovered.additive.length} URL(s) added to the pool`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'katana', raw: false, data: summary, ts: new Date().toISOString() });
+          try { store.addEvents(scan.id, 'katana', [{ stream: 'operator', line: summary }]); } catch (_) { /* history */ }
+          scan.paramDiscovery = { found: discovered.found, additive: discovered.additive.length };
+        } else {
+          const line = `[nexus] parameter discovery · ran on ${mineTargets} endpoint(s), none keyed on a candidate name`;
+          try { store.addEvents(scan.id, 'katana', [{ stream: 'operator', line }]); } catch (_) { /* history */ }
+        }
+        for (const url of discovered.additive) {
+          if (!endpoints.includes(url)) { endpoints.push(url); emitAsset('endpoint', url); }
+        }
+      } catch (err) {
+        /* Additive: a failed discovery must never remove the crawler's results. */
+        broadcast(scan.id, {
+          type: 'warn',
+          scanId: scan.id,
+          stage: 'katana',
+          data: `[nexus] parameter discovery skipped · ${String(err.message || err).slice(0, 160)}`,
+          ts: new Date().toISOString(),
+        });
+      }
+    }
+
     fs.writeFileSync(endpointFile, combined.join('\n') + (combined.length ? '\n' : ''), 'utf8');
     nucleiInput = endpointFile;
     sanitizeFile(out);
@@ -6202,6 +6296,11 @@ app.get('/api/proof/stale', (req, res) => {
   res.json({
     ok: true,
     count: stale.length,
+    /* `has_control` and `reason` are what make this queue actionable instead of a
+       list of ids. A stale row that already carries a control_ref only needs the
+       template re-run to re-stamp its identity; one with no control needs a real
+       control designed for it. Without the distinction the operator re-runs
+       blind and cannot tell which case they are in. */
     rows: stale.map((row) => ({
       findingId: row.id,
       title: row.title,
@@ -6211,6 +6310,10 @@ app.get('/api/proof/stale', (req, res) => {
       current_version: proofProvenance.currentIdentity(row.detector),
       assessment: row.technical_assessment,
       proof_state: row.proof_state,
+      has_control: store.hasControlEvidence(row.id),
+      reason: store.hasControlEvidence(row.id)
+        ? 'the proof logic changed since this ran; re-run to re-stamp the identity'
+        : 'the proof logic changed AND this claim has no control; a re-run alone will not strengthen it',
     })),
   });
 });

@@ -68,6 +68,13 @@ function close(server) {
     ['app 404', { status: 404, body: 'Not Found', headers: {} }],
     ['app 500', { status: 500, body: 'Internal Server Error', headers: {} }],
     ['json error', { status: 400, body: '{"error":"invalid input"}', headers: {} }],
+    /* The JSON authorization denial. `{"error":"forbidden"}` is the single most
+       common app answer for a protected route, and it used to be classified as a
+       WAF block - which silently suppressed genuine findings whose control
+       request got a 403. Measured: jwt-weak-secret's escalation proof was thrown
+       away because its 403 control body matched the block signature. */
+    ['json 403 forbidden', { status: 403, body: '{"error":"forbidden"}', headers: {} }],
+    ['json access_denied', { status: 403, body: '{"error":"access_denied"}', headers: {} }],
     ['login page', { status: 200, body: '<form>sign in</form>', headers: {} }],
   ];
   for (const [label, res] of clean) {
