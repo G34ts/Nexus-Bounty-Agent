@@ -59,6 +59,7 @@ const traits = require('./lib/traits');
 const assetGraph = require('./lib/asset-graph');
 const fpRules = require('./lib/fp-rules');
 const preflight = require('./lib/preflight');
+const challengeDetect = require('./lib/challenge-detect');
 const browserEgress = require('./lib/browser-egress');
 const nucleiControlMod = require('./lib/nuclei-control');
 const nucleiWaf = require('./lib/nuclei-waf');
@@ -2505,25 +2506,8 @@ function reportDiagnosis(scan, stage, result, ctx = {}) {
  * "the scanner was never allowed to look". Distinguishing the two stops a scan
  * from reporting calm when it was actually locked out.
  */
-const CHALLENGE_TITLE = /just a moment|attention required|checking your browser|verifying you are human|enable javascript and cookies|access denied|request blocked|cf-error|ddos protection/i;
-const CHALLENGE_VENDOR = /cloudflare|akamai|imperva|incapsula|sucuri|barracuda|aws ?waf|azure front door|fastly/i;
-
-function detectChallenge(rec) {
-  const status = Number(rec.status_code ?? rec.status ?? 0);
-  const cdn = String(rec.cdn_name || rec.webserver || '');
-  const server = String((rec.header && (rec.header.server || rec.header.Server)) || rec.webserver || '');
-  const title = String(rec.title || '');
-  const mitigated = Boolean(rec.header && rec.header['cf-mitigated']);
-  const denied = status === 403 || status === 429 || status === 503;
-
-  if (mitigated) return { blocked: true, kind: 'cf-mitigated' };
-  if (CHALLENGE_TITLE.test(title) && denied) return { blocked: true, kind: 'challenge-page' };
-  if (/just a moment|checking your browser|verifying you are human/i.test(title)) {
-    return { blocked: true, kind: 'challenge-page' };
-  }
-  if (denied && CHALLENGE_VENDOR.test(`${cdn} ${server}`)) return { blocked: true, kind: 'waf-block' };
-  return { blocked: false };
-}
+/* Challenge / edge-denial detection lives in lib/challenge-detect.js so the
+   pipeline and its tests share one definition. */
 
 /**
  * subfinder -> dnsx -> httpx -> katana -> nuclei. Each stage is scope-gated on
@@ -2583,6 +2567,16 @@ async function checkEgress(proxy) {
 async function mineJsEndpoints(scan, live, apex, exactHost, options) {
   const MINE_MAX_SCRIPTS = Math.max(1, Math.min(40, Number(options.jsMineScripts) || 12));
   const result = { paths: [], scripts: 0, maps: 0, bytes: 0 };
+
+  /* No crawl values means nothing to fetch. Running anyway produced the
+     misleading "no script fetched (ERR_INVALID_URL)" line - the error came from
+     `new URL(undefined)` inside the stage, not from the target. Say what is
+     actually true and issue zero requests. */
+  const candidatesIn = (Array.isArray(live) ? live : []).map((e) => (typeof e === 'string' ? e : e && e.url)).filter(Boolean);
+  if (!candidatesIn.length) {
+    result.skipped = 'nothing to mine: the crawl returned no URL';
+    return result;
+  }
 
   const scriptCandidates = [];
   for (const entry of live) {
@@ -3191,7 +3185,7 @@ async function runPipeline(scan, target) {
       if (!allowUrl(url)) { rejected += 1; continue; }
       const status = rec.status_code ?? rec.status ?? null;
       const title = String(rec.title || '').slice(0, 120);
-      const verdict = detectChallenge(rec);
+      const verdict = challengeDetect.detectChallenge(rec);
       const entry = { url, status, title, cdn: String(rec.cdn_name || rec.webserver || ''), blocked: verdict.blocked, kind: verdict.kind || null };
       live.push(entry);
       emitAsset('url', url, status ? { status } : {});
@@ -3454,9 +3448,11 @@ async function runPipeline(scan, target) {
              indistinguishable from the stage never running, and an operator
              cannot tell a blocked fetch from a clean page - which is exactly
              what happened on the first live run against a WAF-fronted site. */
-          const line = mined.scripts
-            ? `[nexus] js mining · ${mined.scripts} script(s) read, no endpoint the crawler had missed`
-            : `[nexus] js mining · no script fetched (${mined.errors || 'the pages did not answer a plain fetch'}) - the crawl list is unchanged`;
+          const line = mined.skipped
+            ? `[nexus] js mining · skipped · ${mined.skipped}`
+            : mined.scripts
+              ? `[nexus] js mining · ${mined.scripts} script(s) read, no endpoint the crawler had missed`
+              : `[nexus] js mining · no script fetched (${mined.errors || 'the pages did not answer a plain fetch'}) - the crawl list is unchanged`;
           broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'jsmine', raw: false, data: line, ts: new Date().toISOString() });
           try { store.addEvents(scan.id, 'jsmine', [{ stream: 'operator', line }]); } catch (_) {}
         }
@@ -8707,4 +8703,4 @@ process.on('unhandledRejection', (err) => {
   store.audit('unhandled.rejection', { error: clean(String(err?.message || err)) });
 });
 
-module.exports = { app, server, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof, familiesForTags, normaliseScanOptions, agentOptions };
+module.exports = { app, server, detectChallenge: challengeDetect.detectChallenge, edgeBodyVendor: challengeDetect.edgeBodyVendor, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof, familiesForTags, normaliseScanOptions, agentOptions };
