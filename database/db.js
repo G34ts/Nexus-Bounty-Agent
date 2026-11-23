@@ -1368,6 +1368,20 @@ const api = {
     };
   },
 
+  /* Did the review name the evidence it used? A verdict without a reference is
+     still preserved, but it cannot be replayed, and the evaluation should say
+     how common that is instead of assuming every review is complete. */
+  reviewEvidenceStats() {
+    const row = db.prepare(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN evidence_refs IS NOT NULL AND TRIM(evidence_refs) NOT IN ('', '[]') THEN 1 ELSE 0 END) AS with_refs
+         FROM finding_reviews`
+    ).get();
+    const reviews = Number(row && row.total) || 0;
+    const withRefs = Number(row && row.with_refs) || 0;
+    return { reviews, with_refs: withRefs, without_refs: Math.max(0, reviews - withRefs) };
+  },
+
   /* Reviewed outcomes grouped by the code the analyst chose. Free-text trends
      were regex guesses over prose; this is the query that can answer "which
      mistake keeps recurring" without rereading every note. Legacy rows with no
