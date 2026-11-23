@@ -20,6 +20,7 @@ const fs = require('node:fs');
    because addFinding cannot insert a row without a fingerprint. */
 const lifecycle = require('../lib/lifecycle');
 const threatMap = require('../lib/threat-map');
+const evidenceSummary = require('../lib/evidence-summary');
 
 const DB_PATH = process.env.NEXUS_DB_PATH
   ? path.resolve(process.env.NEXUS_DB_PATH)
@@ -371,6 +372,13 @@ try {
   db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_finding ON experiments(finding_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_scan ON experiments(scan_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_target ON experiments(target_id, detector)');
+
+  /* Stage telemetry used to exist only as a log line. A report that shows
+     "0 matched" without the request/error counts beside it reads as a clean
+     result, so the closing stats are persisted on the scan. Older rows stay
+     NULL and are read back from their final summary event instead. */
+  const scanColumns = db.prepare('PRAGMA table_info(scans)').all().map((col) => col.name);
+  if (!scanColumns.includes('nuclei_json')) db.exec('ALTER TABLE scans ADD COLUMN nuclei_json TEXT');
 } catch (err) {
   console.warn(`[db] could not add findings scan attribution: ${err.message}`);
 }
@@ -702,6 +710,7 @@ const q = {
   insertScan: db.prepare(`INSERT INTO scans (id, target_id, status, options_json) VALUES (?, ?, 'queued', ?)`),
   markScanRunning: db.prepare(`UPDATE scans SET status = 'running' WHERE id = ?`),
   updateScanStage: db.prepare(`UPDATE scans SET stage = ? WHERE id = ?`),
+  setScanTelemetry: db.prepare(`UPDATE scans SET nuclei_json = ? WHERE id = ?`),
   finishScan: db.prepare(
     `UPDATE scans SET status = ?, stage = ?, finished_at = CURRENT_TIMESTAMP, killed_by = ? WHERE id = ?`
   ),
@@ -736,11 +745,18 @@ const q = {
        ) ORDER BY id`
     ),
     operatorDiagnoses: db.prepare(
-          `SELECT stage, stream, line, created_at FROM scan_events
-            WHERE scan_id = ? AND stream = 'operator'
-            AND (line LIKE '[nexus] diagnosis%' OR line LIKE '[nexus] challenge%')
-            ORDER BY id`
-        ),
+      `SELECT stage, stream, line, created_at FROM scan_events
+        WHERE scan_id = ? AND stream = 'operator'
+        AND (line LIKE '[nexus] diagnosis%' OR line LIKE '[nexus] challenge%')
+        ORDER BY id`
+    ),
+    /* The one durable line older runs have for tool statistics. New runs store
+       the same numbers as JSON on the scan row. */
+    lastNucleiSummary: db.prepare(
+      `SELECT line, created_at FROM scan_events
+        WHERE scan_id = ? AND stage = 'nuclei' AND line LIKE '%nuclei finished%'
+        ORDER BY id DESC LIMIT 1`
+    ),
 
         /* The last thing a stage said before the scan died, whatever stream it was
            on. A scan that failed in `init` never reaches reportDiagnosis(), so its
@@ -1203,7 +1219,33 @@ const api = {
       experiments: q.experimentRowsByScan.all(String(scanId)),
       findings: q.findingRowsByScan.all(String(scanId)),
       assets: q.assetCountsByScan.all(scan.target_id, String(scanId), String(scanId)),
+      telemetry: api.scanTelemetry(scanId),
     };
+  },
+
+  /* The run's own counters (requests, matches, errors, estimated completion),
+     not a statement about the target. Persisted JSON wins; a pre-column run
+     falls back to its final summary event, and the reader labels the source. */
+  scanTelemetry(scanId) {
+    const scan = q.getScan.get(String(scanId));
+    if (!scan) return null;
+    let recorded = null;
+    if (scan.nuclei_json) {
+      try { recorded = JSON.parse(scan.nuclei_json); } catch (_) { recorded = null; }
+    }
+    const legacy = recorded ? null : q.lastNucleiSummary.get(String(scanId));
+    if (!recorded && !legacy) return null;
+    return {
+      recorded,
+      legacyLine: legacy ? legacy.line : null,
+    };
+  },
+
+  setScanTelemetry(scanId, payload) {
+    const json = payload === null || payload === undefined
+      ? null
+      : JSON.stringify(payload).slice(0, 20000);
+    return q.setScanTelemetry.run(json, String(scanId)).changes;
   },
 
   coverageForTarget(targetId) {
@@ -1248,6 +1290,9 @@ const api = {
       },
       primary,
       experiments,
+      /* What was recorded vs what was decided. Keeping both in the response is
+         what stops `proven` on the attempt being quoted as a confirmation. */
+      evidence_summary: evidenceSummary.summarise(finding, experiments),
       reconstructable: missing.length === 0,
       missing,
     };

@@ -50,6 +50,7 @@ const writeups = require('./lib/writeups');
 const programPolicy = require('./lib/program-policy');
 const writeupExport = require('./lib/writeup-export');
 const proofGate = require('./lib/proof-gate');
+const evidenceSummary = require('./lib/evidence-summary');
 const proofProvenance = require('./lib/proof-provenance');
 const reproLib = require('./lib/repro');
 const scanFailure = require('./lib/scan-failure');
@@ -1395,6 +1396,27 @@ function runStage(scan, stage, cmd, args, options = {}) {
           `${lastStats.matched} matched · ${lastStats.errors} error(s) · ${lastStats.percent}% of its request estimate`;
         try { store.addEvents(scan.id, stage, [{ stream: 'operator', line: summary }]); } catch (_) { /* best effort */ }
         broadcast(scan.id, { type: 'log', scanId: scan.id, stage, raw: false, data: summary, ts: new Date().toISOString() });
+      }
+      /* Persist the closing counters on the scan. The log line stays for humans;
+         the coverage ledger and both exports read this object, so a zero-match
+         result can always be shown next to the request and error counts that
+         produced it. `requests` is null when nuclei never emitted stats - an
+         unknown, not zero. */
+      if (stage === 'nuclei') {
+        try {
+          store.setScanTelemetry(scan.id, {
+            requests: lastStats ? lastStats.requests : null,
+            matches: lastStats ? lastStats.matched : null,
+            errors: lastStats ? lastStats.errors : null,
+            percent: lastStats ? lastStats.percent : null,
+            rps: lastStats ? lastStats.rps : null,
+            duration: lastStats ? lastStats.duration : null,
+            exitCode: code,
+            interrupted: Boolean(signal) || scan.timedOut || result.stageShareExpired || code !== 0,
+            stageShareExpired: Boolean(result.stageShareExpired),
+            recordedAt: new Date().toISOString(),
+          });
+        } catch (_) { /* telemetry is not worth failing a finished stage */ }
       }
       finish(result);
       const outcome = code === 0 || result.stageShareExpired ? 'done' : scan.timedOut || signal ? 'killed' : 'failed';
@@ -7686,6 +7708,17 @@ async function buildScanReport(scanId) {
   const allFindings = store.allFindingsForScan(scan.id);
   const findings = proofGate.reportable(allFindings);
   const counts = proofGate.severityCounts(findings);
+  /* Withheld rows carry both halves: what the attempt recorded and what the
+     review decided. `proven` alone is the scanner's signal, not a confirmation,
+     and the report must not let the two be confused. */
+  const scanExperiments = store.experimentsForScan(scan.id, 5000);
+  const experimentsByFinding = new Map();
+  for (const exp of scanExperiments) {
+    if (!exp.finding_id) continue;
+    const key = Number(exp.finding_id);
+    if (!experimentsByFinding.has(key)) experimentsByFinding.set(key, []);
+    experimentsByFinding.get(key).push(exp);
+  }
   const live = activeScans.get(scan.id) || null;
   const startedAt = new Date(scan.started_at).getTime();
   const finishedAt = scan.finished_at ? new Date(scan.finished_at).getTime() : Date.now();
@@ -7735,6 +7768,7 @@ async function buildScanReport(scanId) {
       template_id: f.template_id,
       triage: f.triage || null,
       status: proofGate.statusLabel(f),
+      evidence: evidenceSummary.summarise(f, experimentsByFinding.get(Number(f.id)) || []),
     })),
     stages,
     challenge: live?.challenge || null,
@@ -7811,6 +7845,15 @@ app.get('/api/scans/:id/candidates.md', asyncRoute(async (req, res) => {
   const all = store.allFindingsForScan(scan.id);
   const reportable = proofGate.reportable(all);
   const withheld = all.filter((f) => !proofGate.isReportable(f));
+  const scanExperiments = store.experimentsForScan(scan.id, 5000);
+  const experimentsByFinding = new Map();
+  for (const exp of scanExperiments) {
+    if (!exp.finding_id) continue;
+    const key = Number(exp.finding_id);
+    if (!experimentsByFinding.has(key)) experimentsByFinding.set(key, []);
+    experimentsByFinding.get(key).push(exp);
+  }
+  const summaryOf = (f) => evidenceSummary.summarise(f, experimentsByFinding.get(Number(f.id)) || []);
 
   const why = (f) => {
     const state = proofGate.stateOf(f);
@@ -7855,10 +7898,15 @@ app.get('/api/scans/:id/candidates.md', asyncRoute(async (req, res) => {
       lines.push(`| ${state} | ${n} |`);
     }
     lines.push('', '## Rows', '');
-    lines.push('| # | Severity | Title | Endpoint | Why withheld |', '|---|---|---|---|---|');
+    lines.push('| # | Severity | Title | Endpoint | Attempt | Review | Why withheld |', '|---|---|---|---|---|---|---|');
     for (const f of withheld) {
       const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').slice(0, 160);
-      lines.push(`| ${f.id} | ${cell(f.severity)} | ${cell(f.title)} | ${cell(f.endpoint)} | ${cell(why(f))} |`);
+      const summary = summaryOf(f);
+      const attempt = summary.observation
+        ? `${summary.observation.outcome}${summary.observation.response_class ? ` / ${summary.observation.response_class}` : ''}${summary.observation.has_control ? ' / control' : ' / no control'}`
+        : 'no attempt';
+      const review = `${summary.review.assessment} / ${summary.review.disposition}`;
+      lines.push(`| ${f.id} | ${cell(f.severity)} | ${cell(f.title)} | ${cell(f.endpoint)} | ${cell(attempt)} | ${cell(review)} | ${cell(why(f))} |`);
     }
     lines.push('');
   }
