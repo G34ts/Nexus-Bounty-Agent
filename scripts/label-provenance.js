@@ -61,6 +61,15 @@ if (provenance.orphanedRows.length) {
   console.log('triage backfill only after the attempt really is the one that was judged.');
 }
 
+const reasons = store.reviewReasonCounts(3650);
+if (reasons.total) {
+  console.log('\nreview reason codes (reviewed findings)');
+  for (const row of reasons.codes) {
+    console.log(`  ${String(row.code).padEnd(26)} ${String(row.total).padStart(4)}  ${row.category || 'unclassified'}`);
+  }
+  if (reasons.unclassified) console.log(`  ${reasons.unclassified} reviewed row(s) predate reason codes and stay unclassified`);
+}
+
 console.log('\ncoverage (not labels)');
 console.log(`  auto-closed by triage    : ${metrics.coverage.autoClosed}`);
 console.log(`  unreviewed findings      : ${metrics.coverage.unreviewed}`);

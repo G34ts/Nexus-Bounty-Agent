@@ -51,6 +51,7 @@ const programPolicy = require('./lib/program-policy');
 const writeupExport = require('./lib/writeup-export');
 const proofGate = require('./lib/proof-gate');
 const evidenceSummary = require('./lib/evidence-summary');
+const reasonCodes = require('./lib/reason-codes');
 const proofProvenance = require('./lib/proof-provenance');
 const reproLib = require('./lib/repro');
 const scanFailure = require('./lib/scan-failure');
@@ -6023,11 +6024,10 @@ const DISPOSITIONS = ['not_assessed', 'eligible', 'excluded', 'duplicate', 'info
 /* The reason is a label, not a note: the same strings are what a later
    precision table groups by. Free text stays in `reason`, the code stays
    machine-readable in the same field as `code: text`. */
-const PROOF_REASONS = [
-  'waf-block', 'soft-404', 'reflection-not-execution', 'status-only',
-  'auth-redirect', 'shared-state', 'timing-noise', 'lab-artifact',
-  'duplicate', 'missing-control', 'manual-confirmation', 'other',
-];
+/* One vocabulary, defined in lib/reason-codes.js. The route validates against
+   it and the store persists the code as its own column, so a trend summary does
+   not have to parse the free-text reason. */
+const PROOF_REASONS = reasonCodes.CODES.map((row) => row.code);
 const PROOF_TO_REVIEW = {
   verified: { technical_assessment: 'confirmed', reporting_disposition: 'eligible' },
   refuted: { technical_assessment: 'refuted', reporting_disposition: 'excluded' },
@@ -6094,11 +6094,22 @@ app.patch('/api/findings/:id/review', (req, res) => {
     return res.status(400).json({ ok: false, error: 'INVALID_DISPOSITION', detail: `one of ${DISPOSITIONS.join(', ')}` });
   }
   const reason = body.reason ? String(body.reason).trim().slice(0, 2000) : '';
-  /* A refutation or an exclusion without a reason is a label with no evidence:
-     the next person cannot replay the decision, which is the point of P1. */
-  if ((assessment === 'refuted' || disposition === 'excluded' || disposition === 'duplicate') && !reason) {
-    return res.status(400).json({ ok: false, error: 'REASON_REQUIRED', detail: 'refuted/excluded/duplicate needs a reason' });
+  const reasonCode = reasonCodes.normalize(body.reason_code);
+  if (!reasonCodes.isKnown(reasonCode)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_REASON_CODE', detail: `one of ${PROOF_REASONS.join(', ')}` });
   }
+  if (reasonCode === 'other' && !reason) {
+    return res.status(400).json({ ok: false, error: 'REASON_REQUIRED', detail: 'reason_code=other needs a note' });
+  }
+  /* A refutation or an exclusion without a reason is a label with no evidence:
+     the next person cannot replay the decision, which is the point of P1. A
+     structured code satisfies that requirement; the note explains it. */
+  if ((assessment === 'refuted' || disposition === 'excluded' || disposition === 'duplicate') && !reason && !reasonCode) {
+    return res.status(400).json({ ok: false, error: 'REASON_REQUIRED', detail: 'refuted/excluded/duplicate needs a reason code or note' });
+  }
+  const evidenceRefs = Array.isArray(body.evidence_refs)
+    ? body.evidence_refs.slice(0, 20).map((ref) => String(ref).slice(0, 300))
+    : null;
 
   /* The detailed form is a second door to the same verdict; it must obey the
      same control contract as the one-button path. */
@@ -6117,14 +6128,16 @@ app.patch('/api/findings/:id/review', (req, res) => {
       technical_assessment: assessment,
       reporting_disposition: disposition,
       reason,
+      reason_code: reasonCode,
       reviewer: body.reviewer || 'operator',
-      evidence_refs: body.evidence_refs || null,
+      evidence_refs: evidenceRefs,
       detector_version: body.detector_version || null,
     });
     store.audit('finding.review', {
       id: finding.id,
       technical_assessment: assessment,
       reporting_disposition: disposition,
+      reason_code: reasonCode,
       reviewer: String(body.reviewer || 'operator').slice(0, 80),
     });
     res.json({
@@ -6145,10 +6158,15 @@ function parseProofRequest(body = {}) {
   if (!proofGate.STATES.includes(state)) {
     return { ok: false, status: 400, error: 'INVALID_PROOF_STATE', detail: `one of ${proofGate.STATES.join(', ')}` };
   }
-  const code = body.reason_code ? String(body.reason_code).toLowerCase() : '';
-  if (code && !PROOF_REASONS.includes(code)) {
+  const code = reasonCodes.normalize(body.reason_code);
+  if (!reasonCodes.isKnown(code)) {
     return { ok: false, status: 400, error: 'INVALID_REASON_CODE', detail: `one of ${PROOF_REASONS.join(', ')}` };
   }
+  /* References to local, redacted evidence. Bound the shape here so a caller
+     cannot turn one verdict into a blob store; an absent list stays null. */
+  const evidenceRefs = Array.isArray(body.evidence_refs)
+    ? body.evidence_refs.slice(0, 20).map((ref) => String(ref).slice(0, 300))
+    : null;
   const note = body.reason ? String(body.reason).trim().slice(0, 1900) : '';
   if ((state === 'refuted' || state === 'untestable') && !note && !code) {
     return { ok: false, status: 400, error: 'REASON_REQUIRED', detail: 'refuted/untestable needs a reason code or note' };
@@ -6165,6 +6183,7 @@ function parseProofRequest(body = {}) {
     state,
     code,
     note,
+    evidenceRefs,
     disposition: state === 'verified' ? (disposition || 'eligible') : null,
     reason: [code, note].filter(Boolean).join(': ').slice(0, 2000),
     reviewer: body.reviewer || 'operator',
@@ -6212,6 +6231,8 @@ function writeProof(finding, parsed) {
   return store.setReview(finding.id, {
     ...review,
     reason: parsed.reason,
+    reason_code: parsed.code || null,
+    evidence_refs: parsed.evidenceRefs,
     reviewer: parsed.reviewer,
   });
 }
@@ -6689,6 +6710,7 @@ app.get('/api/learning/metrics', (req, res) => {
     labels: training.length,
     gate: ranking.eligible(training),
     provenance: ranking.provenance(corpus),
+    reasonCodes: store.reviewReasonCounts(days),
   });
 });
 

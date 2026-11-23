@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const lifecycle = require('../lib/lifecycle');
 const threatMap = require('../lib/threat-map');
 const evidenceSummary = require('../lib/evidence-summary');
+const reasonCodes = require('../lib/reason-codes');
 
 const DB_PATH = process.env.NEXUS_DB_PATH
   ? path.resolve(process.env.NEXUS_DB_PATH)
@@ -300,6 +301,7 @@ try {
   if (!columns.includes('technical_assessment')) db.exec("ALTER TABLE findings ADD COLUMN technical_assessment TEXT");
   if (!columns.includes('reporting_disposition')) db.exec('ALTER TABLE findings ADD COLUMN reporting_disposition TEXT');
   if (!columns.includes('review_reason')) db.exec('ALTER TABLE findings ADD COLUMN review_reason TEXT');
+  if (!columns.includes('review_reason_code')) db.exec('ALTER TABLE findings ADD COLUMN review_reason_code TEXT');
   if (!columns.includes('reviewed_by')) db.exec('ALTER TABLE findings ADD COLUMN reviewed_by TEXT');
   if (!columns.includes('reviewed_at')) db.exec('ALTER TABLE findings ADD COLUMN reviewed_at DATETIME');
 
@@ -328,12 +330,19 @@ try {
     technical_assessment  TEXT NOT NULL,
     reporting_disposition TEXT,
     reason                TEXT,
+    reason_code           TEXT,
     reviewer              TEXT,
     evidence_refs         TEXT,
     detector_version      TEXT,
     created_at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS idx_reviews_finding ON finding_reviews(finding_id)');
+  /* Reason codes predate this column as a `code: note` prefix in `reason`.
+     The prefix is left untouched; new rows carry the code here so trend
+     summaries do not depend on parsing prose. */
+  const reviewColumns = db.prepare('PRAGMA table_info(finding_reviews)').all().map((col) => col.name);
+  if (!reviewColumns.includes('reason_code')) db.exec('ALTER TABLE finding_reviews ADD COLUMN reason_code TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_reviews_code ON finding_reviews(reason_code)');
   /* One row per attempt, whatever the outcome. A clean miss is data: it says the
      class was tested in that context and found nothing, which is exactly what a
      later reviewer cannot otherwise tell apart from "never ran". */
@@ -649,11 +658,11 @@ const q = {
   experimentsByScan: db.prepare(`SELECT * FROM experiments WHERE scan_id = ? ORDER BY id ASC LIMIT ?`),
   experimentsByTarget: db.prepare(`SELECT * FROM experiments WHERE target_id = ? AND detector = ? ORDER BY id DESC LIMIT ?`),
   insertFindingReview: db.prepare(
-    `INSERT INTO finding_reviews (finding_id, technical_assessment, reporting_disposition, reason, reviewer, evidence_refs, detector_version)
-     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`
+    `INSERT INTO finding_reviews (finding_id, technical_assessment, reporting_disposition, reason, reason_code, reviewer, evidence_refs, detector_version)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
   ),
   updateFindingReview: db.prepare(
-    `UPDATE findings SET technical_assessment = ?, reporting_disposition = ?, review_reason = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?`
+    `UPDATE findings SET technical_assessment = ?, reporting_disposition = ?, review_reason = ?, review_reason_code = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?`
   ),
   reviewsByFinding: db.prepare(`SELECT * FROM finding_reviews WHERE finding_id = ? ORDER BY id DESC LIMIT ?`),
   experimentById: db.prepare(`SELECT * FROM experiments WHERE id = ?`),
@@ -1113,11 +1122,15 @@ const api = {
     const row = api.getFinding(Number(id));
     if (!row) throw Object.assign(new Error('finding not found'), { code: 'NOT_FOUND' });
     const reason = input.reason ? String(input.reason).slice(0, 2000) : null;
+    const reasonCode = reasonCodes.normalize(input.reason_code || input.reasonCode);
+    if (!reasonCodes.isKnown(reasonCode)) {
+      throw Object.assign(new Error(`reason_code must be one of ${reasonCodes.CODES.map((row) => row.code).join(', ')}`), { code: 'INVALID_REASON_CODE' });
+    }
     const reviewer = String(input.reviewer || 'operator').slice(0, 80);
     const evidenceRefs = input.evidence_refs ? JSON.stringify(input.evidence_refs).slice(0, 4000) : null;
     const detectorVersion = String(input.detector_version || row.template_id || 'unknown').slice(0, 120);
-    q.insertFindingReview.run(Number(id), assessment, disposition, reason, reviewer, evidenceRefs, detectorVersion);
-    q.updateFindingReview.run(assessment, disposition, reason, reviewer, new Date().toISOString(), Number(id));
+    q.insertFindingReview.run(Number(id), assessment, disposition, reason, reasonCode, reviewer, evidenceRefs, detectorVersion);
+    q.updateFindingReview.run(assessment, disposition, reason, reasonCode, reviewer, new Date().toISOString(), Number(id));
     return api.getFinding(Number(id));
   },
 
@@ -1353,6 +1366,50 @@ const api = {
       attempts: { total: attempts, byOutcome, detectors },
       requestsPerConfirmed: provenRows.length ? Number((provenRequests / provenRows.length).toFixed(1)) : null,
     };
+  },
+
+  /* Reviewed outcomes grouped by the code the analyst chose. Free-text trends
+     were regex guesses over prose; this is the query that can answer "which
+     mistake keeps recurring" without rereading every note. Legacy rows with no
+     code are counted as unclassified, never guessed. */
+  reviewReasonCounts(days = 3650) {
+    const since = new Date(Date.now() - Math.max(1, Number(days) || 3650) * 86_400_000).toISOString();
+    const rows = db.prepare(
+      `SELECT COALESCE(NULLIF(review_reason_code, ''), 'unclassified') AS code,
+              technical_assessment, reporting_disposition, COUNT(*) AS n
+         FROM findings
+        WHERE reviewed_at IS NOT NULL AND reviewed_at >= ?
+        GROUP BY code, technical_assessment, reporting_disposition
+        ORDER BY n DESC`
+    ).all(since);
+    const byCode = {};
+    let total = 0;
+    let unclassified = 0;
+    for (const row of rows) {
+      const code = String(row.code);
+      const n = Number(row.n) || 0;
+      total += n;
+      if (code === 'unclassified') unclassified += n;
+      if (!byCode[code]) {
+        byCode[code] = {
+          code,
+          label: reasonCodes.labelOf(code),
+          category: reasonCodes.categoryOf(code),
+          total: 0,
+          confirmed: 0,
+          refuted: 0,
+          inconclusive: 0,
+          dispositions: {},
+        };
+      }
+      const entry = byCode[code];
+      entry.total += n;
+      const assessment = String(row.technical_assessment || 'unreviewed');
+      if (entry[assessment] !== undefined) entry[assessment] += n;
+      const disposition = String(row.reporting_disposition || 'not_assessed');
+      entry.dispositions[disposition] = (entry.dispositions[disposition] || 0) + n;
+    }
+    return { total, unclassified, codes: Object.values(byCode).sort((a, b) => b.total - a.total) };
   },
 
   /* The P5 training corpus: one label per judged finding, joined to the
