@@ -124,4 +124,16 @@ Deliver each item as a bounded change with its focused offline acceptance tests.
 
 **P1 implemented.** `lib/evidence-summary.js` keeps the recorded observation separate from the analyst review, flags a positive attempt a reviewer refused, and is returned by `GET /api/findings/:id/reconstruct`, the report's withheld-candidate payload and the candidates appendix (new Attempt / Review columns). On finding #190 the summary reports `observation.outcome: proven`, `review: refuted / excluded`, `conflict: true`, `reportable: false`.
 
-**Not started:** P2, P3 and S1–S5. The fixtures added for P0/P1 (`reportability-consistency-test`, `nuclei-telemetry-test`, `evidence-summary-test`) are the offline base those items should reuse.
+**P2 implemented.** `lib/reason-codes.js` is the vocabulary; `findings.review_reason_code` and `finding_reviews.reason_code` store the code as a column, the proof route and `PATCH /api/findings/:id/review` accept it, `evidence_refs` is bounded and persisted, `/api/learning/metrics` returns `reasonCodes`, and `npm run labels:provenance` prints the split. Pre-code rows stay `unclassified`.
+
+**P3 implemented.** `npm run reviews:eval` (`lib/review-eval.js`) reports the reviewed sample, reportable/withheld split, agreement vs eligible-only agreement, linkage, evidence-reference coverage, telemetry coverage and reason frequency. Deterministic, no network, no writes; small samples are labelled, not rounded into a rate.
+
+**S1 implemented for internal stages.** `lib/budget.js` reserves requests, bytes and the deadline before dispatch. JS mining charges every page, bundle, map and redirect hop and streams bodies; the library allocates at most what remains. External CLI tools keep their own counters and are reported separately — the plan never claimed per-request enforcement for them.
+
+**S2 implemented.** Discovery fetches apply the full URL gate before every hop and follow redirects manually with a 5-hop cap and scheme check.
+
+**S3 implemented.** Discovery summaries persist on the scan (`scans.discovery_json`) and the coverage ledger/PDF/writeup show extracted vs tested vs untested; pre-column runs keep `tested` unknown rather than zero.
+
+**S4 implemented.** `lib/js-cache.js` caches routes per URL + scope + parser version with ETag/Last-Modified revalidation; cached routes are re-checked against the current scope.
+
+**S5 implemented for internal stages.** `lib/host-pacer.js` shares a capped cooldown per host/context between JS mining and the library verifier; 403 stays an authorisation answer, not a pause. External tools remain outside the pacer, as stated above.

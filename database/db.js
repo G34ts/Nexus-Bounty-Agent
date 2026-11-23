@@ -388,6 +388,7 @@ try {
      NULL and are read back from their final summary event instead. */
   const scanColumns = db.prepare('PRAGMA table_info(scans)').all().map((col) => col.name);
   if (!scanColumns.includes('nuclei_json')) db.exec('ALTER TABLE scans ADD COLUMN nuclei_json TEXT');
+  if (!scanColumns.includes('discovery_json')) db.exec('ALTER TABLE scans ADD COLUMN discovery_json TEXT');
 } catch (err) {
   console.warn(`[db] could not add findings scan attribution: ${err.message}`);
 }
@@ -720,6 +721,7 @@ const q = {
   markScanRunning: db.prepare(`UPDATE scans SET status = 'running' WHERE id = ?`),
   updateScanStage: db.prepare(`UPDATE scans SET stage = ? WHERE id = ?`),
   setScanTelemetry: db.prepare(`UPDATE scans SET nuclei_json = ? WHERE id = ?`),
+  setScanDiscovery: db.prepare(`UPDATE scans SET discovery_json = ? WHERE id = ?`),
   finishScan: db.prepare(
     `UPDATE scans SET status = ?, stage = ?, finished_at = CURRENT_TIMESTAMP, killed_by = ? WHERE id = ?`
   ),
@@ -764,6 +766,11 @@ const q = {
     lastNucleiSummary: db.prepare(
       `SELECT line, created_at FROM scan_events
         WHERE scan_id = ? AND stage = 'nuclei' AND line LIKE '%nuclei finished%'
+        ORDER BY id DESC LIMIT 1`
+    ),
+    lastDiscoverySummary: db.prepare(
+      `SELECT line, created_at FROM scan_events
+        WHERE scan_id = ? AND line LIKE '%js mining%'
         ORDER BY id DESC LIMIT 1`
     ),
 
@@ -1233,7 +1240,30 @@ const api = {
       findings: q.findingRowsByScan.all(String(scanId)),
       assets: q.assetCountsByScan.all(scan.target_id, String(scanId), String(scanId)),
       telemetry: api.scanTelemetry(scanId),
+      discovery: api.scanDiscovery(scanId),
     };
+  },
+
+  /* What the discovery stage extracted, kept next to the attempts that were
+     supposed to use it. A pre-column run falls back to its last js-mining log
+     line, which has counts but no path list; the reader labels that. */
+  scanDiscovery(scanId) {
+    const scan = q.getScan.get(String(scanId));
+    if (!scan) return null;
+    let recorded = null;
+    if (scan.discovery_json) {
+      try { recorded = JSON.parse(scan.discovery_json); } catch (_) { recorded = null; }
+    }
+    const legacy = recorded ? null : q.lastDiscoverySummary.get(String(scanId));
+    if (!recorded && !legacy) return null;
+    return { recorded, legacyLine: legacy ? legacy.line : null };
+  },
+
+  setScanDiscovery(scanId, payload) {
+    const json = payload === null || payload === undefined
+      ? null
+      : JSON.stringify(payload).slice(0, 120000);
+    return q.setScanDiscovery.run(json, String(scanId)).changes;
   },
 
   /* The run's own counters (requests, matches, errors, estimated completion),

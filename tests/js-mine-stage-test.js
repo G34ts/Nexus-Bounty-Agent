@@ -27,6 +27,8 @@ const fs = require('node:fs');
 process.env.PORT = '0';
 const DB_PATH = path.join(os.tmpdir(), `nexus-jsmine-${process.pid}.db`);
 process.env.NEXUS_DB_PATH = DB_PATH;
+const CACHE_DIR = path.join(os.tmpdir(), `nexus-jsmine-cache-${process.pid}`);
+process.env.NEXUS_JS_CACHE_DIR = CACHE_DIR;
 
 let passed = 0;
 const failures = [];
@@ -217,11 +219,72 @@ function stubFetch() {
   check('nothing is mined from the refused hop', result.paths.length === 0);
   check('the refusal is recorded', /scope: refused/.test(result.errors || ''), result.errors);
 
+  /* Case 8: an unchanged resource answers 304 and its routes are reused from
+     the cache, with the scope gate re-applied. */
+  console.log('\ncase 8 - conditional revalidation');
+  const cacheHtml = '<html><head><script>fetch("/inline/route");</script>' +
+    '<script src="/static/cacheable.js"></script></head><body></body></html>';
+  const seenHeaders = [];
+  global.fetch = async (url, opts = {}) => {
+    const requested = String(url);
+    const headers = opts.headers || {};
+    seenHeaders.push({ url: requested, inm: headers['If-None-Match'] || null });
+    const h = (obj) => ({ get: (name) => obj[String(name).toLowerCase()] || null });
+    if (requested === 'https://target.example/cache-page') {
+      if (headers['If-None-Match'] === '"page-1"') {
+        return { ok: false, status: 304, headers: h({ etag: '"page-1"' }), text: async () => '' };
+      }
+      return { ok: true, status: 200, headers: h({ etag: '"page-1"' }), text: async () => cacheHtml };
+    }
+    if (requested === 'https://target.example/static/cacheable.js') {
+      return { ok: true, status: 200, headers: h({ etag: '"bundle-1"' }), text: async () => 'fetch("/bundle/route");' };
+    }
+    return { ok: false, status: 404, headers: h({}), text: async () => '' };
+  };
+  const first = await mineJsEndpoints({ id: 'scan_test' }, [{ url: 'https://target.example/cache-page' }],
+    'target.example', null, { jsMineScripts: 4 }, () => true);
+  check('the first pass mines the inline route', first.paths.includes('https://target.example/inline/route'), JSON.stringify(first.paths));
+  check('the first pass mines the bundle route', first.paths.includes('https://target.example/bundle/route'), JSON.stringify(first.paths));
+
+  seenHeaders.length = 0;
+  const second = await mineJsEndpoints({ id: 'scan_test' }, [{ url: 'https://target.example/cache-page' }],
+    'target.example', null, { jsMineScripts: 4 }, () => true);
+  check('the second pass sends a conditional request',
+    seenHeaders.some((row) => row.url === 'https://target.example/cache-page' && row.inm === '"page-1"'), JSON.stringify(seenHeaders));
+  check('the cached routes are reused', second.paths.includes('https://target.example/inline/route'), JSON.stringify(second.paths));
+  check('the cached route is counted', second.cached >= 1, String(second.cached));
+  check('the bundle is not refetched when the page is unchanged',
+    !seenHeaders.some((row) => row.url === 'https://target.example/static/cacheable.js'), JSON.stringify(seenHeaders));
+  check('no route from the cached bundle leaks in without revalidation',
+    !second.paths.includes('https://target.example/bundle/route'), JSON.stringify(second.paths));
+
+  /* Case 9: the shared pacer is consulted before each fetch and told what came
+     back, so the library stage sees the same host cooldown. */
+  calls = stubFetch();
+  const paced = {
+    beforeCalls: [],
+    notes: [],
+    async before(host) { this.beforeCalls.push(host); return 0; },
+    note(host, info) { this.notes.push({ host, ...info }); },
+  };
+  result = await mineJsEndpoints(
+    { id: 'scan_test' },
+    [{ url: 'https://target.example/' }],
+    'target.example',
+    null,
+    { jsMineScripts: 4, hostPacer: paced },
+    () => true,
+  );
+  console.log('\ncase 9 - pacing hooks');
+  check('before() sees the page host', paced.beforeCalls.includes('target.example'), JSON.stringify(paced.beforeCalls));
+  check('note() records the response class', paced.notes.some((row) => row.status === 200), JSON.stringify(paced.notes));
+
   console.log(`\n  ${passed} passed, ${failures.length} failed`);
   try { server.close(); } catch (_) { /* already closed */ }
   for (const suffix of ['', '-wal', '-shm']) {
     try { fs.unlinkSync(`${DB_PATH}${suffix}`); } catch (_) { /* absent */ }
   }
+  try { fs.rmSync(CACHE_DIR, { recursive: true, force: true }); } catch (_) { /* absent */ }
   process.exit(failures.length ? 1 : 0);
 })().catch((err) => {
   console.error(err);

@@ -53,6 +53,8 @@ const proofGate = require('./lib/proof-gate');
 const evidenceSummary = require('./lib/evidence-summary');
 const reasonCodes = require('./lib/reason-codes');
 const { Budget } = require('./lib/budget');
+const { DiscoveryCache } = require('./lib/js-cache');
+const { HostPacer } = require('./lib/host-pacer');
 const proofProvenance = require('./lib/proof-provenance');
 const reproLib = require('./lib/repro');
 const scanFailure = require('./lib/scan-failure');
@@ -2591,7 +2593,7 @@ async function checkEgress(proxy) {
 async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, deadline = null) {
   const MINE_MAX_SCRIPTS = Math.max(1, Math.min(40, Number(options.jsMineScripts) || 12));
   const MAX_BODY_BYTES = 6_000_000;
-  const result = { paths: [], scripts: 0, pages: 0, bundles: 0, maps: 0, bytes: 0, requests: 0 };
+  const result = { paths: [], scripts: 0, pages: 0, bundles: 0, maps: 0, cached: 0, bytes: 0, requests: 0 };
 
   /* No crawl values means nothing to fetch. Running anyway produced the
      misleading "no script fetched (ERR_INVALID_URL)" line - the error came from
@@ -2616,6 +2618,15 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
     bytes: 24_000_000,
     deadline,
     label: 'js-mine',
+  });
+
+  /* Discovery cache: URL + access scope + parser version. A cache failure is a
+     miss, never a stage failure; cached routes are re-checked against the
+     current scope before they enter the result. */
+  const cache = options.jsMineCache === false ? null : new DiscoveryCache({
+    dir: options.jsMineCacheDir || process.env.NEXUS_JS_CACHE_DIR || path.join(ROOT, 'config', '.cache', 'js-discovery'),
+    version: `${require('./package.json').version}:js-mine/2`,
+    scope: [apex, exactHost || '', options.seedPath || ''].join('|'),
   });
 
   /* Live rows arrive as `{ url }` objects from the crawl and as bare strings
@@ -2673,7 +2684,8 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
   /* Fetch with the scan's FULL URL policy, not just a host check, and follow
      redirects manually: a 302 from an in-scope host to an excluded path (or to
      another origin) must be refused before the destination is contacted. Each
-     hop is a budgeted request. */
+     hop is a budgeted request. Conditional headers let an unchanged resource
+     answer 304 and reuse its cached routes. */
   const MAX_REDIRECTS = 5;
   const fetchText = async (url) => {
     let current = String(url);
@@ -2692,16 +2704,34 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
         lastError = `budget: ${slot.reason}`;
         return { text: '', url: current };
       }
+      const pacer = options.hostPacer;
+      const host = (() => { try { return new URL(current).hostname; } catch (_) { return null; } })();
+      if (pacer && host && typeof pacer.before === 'function') await pacer.before(host);
       let res;
       try {
+        const headers = { 'User-Agent': DEFAULT_USER_AGENT };
+        if (cache) Object.assign(headers, cache.conditional(current));
         res = await fetch(current, {
           redirect: 'manual',
           signal: AbortSignal.timeout(10000),
-          headers: { 'User-Agent': DEFAULT_USER_AGENT },
+          headers,
         });
       } catch (err) {
         lastError = String((err && (err.cause && err.cause.code)) || err.message || err).slice(0, 80);
         return { text: '', url: current };
+      }
+      if (pacer && host && typeof pacer.note === 'function') {
+        pacer.note(host, { status: res.status, headers: res.headers });
+      }
+      if (Number(res.status) === 304) {
+        if (cache) cache.touch(current);
+        const entry = cache ? cache.get(current) : null;
+        return {
+          text: '',
+          url: current,
+          notModified: true,
+          cachedRoutes: entry ? entry.routes : [],
+        };
       }
       if ([301, 302, 303, 307, 308].includes(Number(res.status))) {
         const location = res.headers && typeof res.headers.get === 'function'
@@ -2738,38 +2768,63 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
         lastError = 'budget: bytes';
         return { text: '', url: current };
       }
-      return { text, url: current };
+      const etag = res.headers && typeof res.headers.get === 'function' ? res.headers.get('etag') : null;
+      const lastModified = res.headers && typeof res.headers.get === 'function' ? res.headers.get('last-modified') : null;
+      return { text, url: current, etag, lastModified };
     }
     lastError = `redirect: more than ${MAX_REDIRECTS} hop(s)`;
     return { text: '', url: current };
   };
 
+  const acceptRoute = (absolute) => {
+    let parsed;
+    try { parsed = new URL(absolute); } catch (_) { return false; }
+    if (!validateDiscoveredHost(parsed.hostname, apex, exactHost)) return false;
+    if (!scopeGate(absolute)) return false;
+    if (seenPaths.has(absolute)) return false;
+    seenPaths.add(absolute);
+    result.paths.push(absolute);
+    return true;
+  };
+
   const absorb = (text, baseUrl) => {
     result.bytes += text.length;
+    const accepted = [];
     for (const route of jsMine.extractPaths(text, { limit: 400 })) {
       let absolute;
       try { absolute = new URL(route, baseUrl).toString(); } catch (_) { continue; }
-      let parsed;
-      try { parsed = new URL(absolute); } catch (_) { continue; }
-      if (!validateDiscoveredHost(parsed.hostname, apex, exactHost)) continue;
-      if (!scopeGate(absolute)) continue;
-      if (seenPaths.has(absolute)) continue;
-      seenPaths.add(absolute);
-      result.paths.push(absolute);
+      if (acceptRoute(absolute)) accepted.push(absolute);
     }
+    return accepted;
+  };
+
+  const absorbCached = (routes, baseUrl) => {
+    const accepted = [];
+    for (const route of Array.isArray(routes) ? routes : []) {
+      let absolute;
+      try { absolute = new URL(String(route), baseUrl).toString(); } catch (_) { continue; }
+      if (acceptRoute(absolute)) accepted.push(absolute);
+    }
+    return accepted;
   };
 
   /* The pages themselves first: inline scripts and a manifest live there. */
   for (const pageUrl of pageCandidates.slice(0, 4)) {
     if (result.scripts >= MINE_MAX_SCRIPTS) break;
     const page = await fetchText(pageUrl);
+    if (page.notModified) {
+      result.cached += 1;
+      absorbCached(page.cachedRoutes, page.url);
+      continue;
+    }
     if (!page.text) {
       if (budget.exhausted) break;
       continue;
     }
     result.pages += 1;
     result.scripts += 1;
-    absorb(page.text, page.url);
+    const pageRoutes = absorb(page.text, page.url);
+    if (cache) cache.save(page.url, { etag: page.etag, lastModified: page.lastModified, routes: pageRoutes });
     for (const scriptUrl of jsMine.scriptUrls(page.text, page.url).slice(0, 6)) {
       /* Check the cap BEFORE fetching the next bundle. The old loop fetched
          first and checked after, so a 12-script cap could read 13 sources. */
@@ -2778,10 +2833,15 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
       try { host = new URL(scriptUrl).hostname; } catch (_) { continue; }
       if (!validateDiscoveredHost(host, apex, exactHost).ok) continue;
       const bundle = await fetchText(scriptUrl);
+      if (bundle.notModified) {
+        result.cached += 1;
+        absorbCached(bundle.cachedRoutes, bundle.url);
+        continue;
+      }
       if (!bundle.text) continue;
       result.bundles += 1;
       result.scripts += 1;
-      absorb(bundle.text, bundle.url);
+      let bundleRoutes = absorb(bundle.text, bundle.url);
 
       /* Source map: un-minified original, and the richest source of routes. */
       const mapUrl = jsMine.sourceMapFor(bundle.text, bundle.url);
@@ -2791,11 +2851,23 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
         /* A map on a third-party CDN is that vendor's, not the target's. */
         if (mapHost && !validateDiscoveredHost(mapHost, apex, exactHost).ok) continue;
         const map = await fetchText(mapUrl);
-        if (!map.text || !jsMine.looksLikeMap(map.text)) continue;
-        result.maps += 1;
-        const { contents } = jsMine.sourcesFromMap(map.text);
-        absorb(contents.join('\n'), map.url);
+        if (map.notModified) {
+          result.cached += 1;
+          bundleRoutes = bundleRoutes.concat(absorbCached(map.cachedRoutes, map.url));
+        } else if (map.text && jsMine.looksLikeMap(map.text)) {
+          result.maps += 1;
+          const { contents } = jsMine.sourcesFromMap(map.text);
+          const mapRoutes = absorb(contents.join('\n'), map.url);
+          bundleRoutes = bundleRoutes.concat(mapRoutes);
+          if (cache) cache.save(map.url, { etag: map.etag, lastModified: map.lastModified, routes: mapRoutes });
+        }
       }
+      if (cache) cache.save(bundle.url, {
+        etag: bundle.etag,
+        lastModified: bundle.lastModified,
+        routes: bundleRoutes,
+        mapUrl: mapUrl || null,
+      });
     }
     if (budget.exhausted) break;
   }
@@ -2937,6 +3009,13 @@ async function runPipeline(scan, target) {
      could run for 45 minutes under a UI that promised 20. */
   const totalBudgetMs = scan.timeoutMs || SCAN_TIMEOUT_MS;
   const deadline = Date.now() + totalBudgetMs;
+  /* Shared by the internal stages that can consult it: JS mining and the library
+     verifier. External tools keep their own retry logic and are reported on
+     their own counters, not paced from here. */
+  const hostPacer = options.hostPacer && typeof options.hostPacer.note === 'function'
+    ? options.hostPacer
+    : new HostPacer();
+  options.hostPacer = hostPacer;
   /* The diagnosis needs the same numbers the stage got, otherwise it can only
      say "timed out" without saying which clock. */
   const stageCtx = (stage, result, extra = {}) => {
@@ -3581,6 +3660,24 @@ async function runPipeline(scan, target) {
           bytes: mined.bytes,
           budget: mined.budget || null,
         };
+        /* Persist the discovery summary so the ledger can compare extracted
+           routes with the attempts that followed. The path list is capped: this
+           is a coverage index, not an asset store. */
+        try {
+          store.setScanDiscovery(scan.id, {
+            paths: (mined.paths || []).slice(0, 500),
+            pages: mined.pages || 0,
+            bundles: mined.bundles || 0,
+            scripts: mined.scripts || 0,
+            maps: mined.maps || 0,
+            cached: mined.cached || 0,
+            requests: mined.requests || 0,
+            bytes: mined.bytes || 0,
+            skipped: mined.skipped || null,
+            errors: mined.errors || '',
+            budget: mined.budget || null,
+          });
+        } catch (_) { /* discovery telemetry is not worth failing a scan */ }
         if (mined.paths.length) {
           for (const endpoint of mined.paths) {
             endpoints.push(endpoint);
