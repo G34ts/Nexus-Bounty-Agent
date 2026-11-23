@@ -886,7 +886,7 @@ const api = {
     const inScan = sameScan
       ? q.findFingerprint.get(Number(targetId), fp, null, null)
       : null;
-    if (inScan && inScan.scan_id === sameScan) return inScan;
+    if (inScan && inScan.scan_id === sameScan) return { ...inScan, created: false };
 
     const prior = q.findFingerprint.get(Number(targetId), fp, sameScan, sameScan);
     const seenBefore = Boolean(prior);
@@ -927,7 +927,7 @@ const api = {
       q.markFindingSuperseded.run(prior.id);
     }
 
-    return api.getFinding(row.id);
+    return { ...api.getFinding(row.id), created: true };
   },
 
   /**
@@ -1267,6 +1267,15 @@ const api = {
     const attempts = outcomes.reduce((sum, row) => sum + Number(row.n || 0), 0);
     const confirmed = one("SELECT COUNT(*) AS n FROM findings WHERE technical_assessment = 'confirmed'");
     const refuted = one("SELECT COUNT(*) AS n FROM findings WHERE technical_assessment = 'refuted'");
+    /* "Confirmed" is two different things in a report: a payable finding and an
+       informational observation. Counting them together inflated the number
+       shown as vulnerability precision, so the split is part of the answer now. */
+    const informational = one("SELECT COUNT(*) AS n FROM findings WHERE technical_assessment = 'confirmed' AND reporting_disposition = 'informational'");
+    const eligibleConfirmed = one("SELECT COUNT(*) AS n FROM findings WHERE technical_assessment = 'confirmed' AND reporting_disposition = 'eligible'");
+    /* Triage closes a class before a human sees it. Those rows are evidence the
+       check ran, not analyst labels: every one keeps technical_assessment NULL. */
+    const autoClosed = one("SELECT COUNT(*) AS n FROM findings WHERE triage LIKE 'closed:%' AND (technical_assessment IS NULL OR technical_assessment = 'unreviewed')");
+    const unreviewed = one("SELECT COUNT(*) AS n FROM findings WHERE technical_assessment IS NULL OR technical_assessment = 'unreviewed'");
     const duplicates = one("SELECT COUNT(*) AS n FROM findings WHERE reporting_disposition = 'duplicate'");
     const excluded = one("SELECT COUNT(*) AS n FROM findings WHERE reporting_disposition = 'excluded'");
     const totalFindings = one("SELECT COUNT(*) AS n FROM findings");
@@ -1279,7 +1288,19 @@ const api = {
     const detectors = db.prepare(`SELECT COUNT(DISTINCT detector) AS n FROM experiments WHERE created_at >= ?`).get(since).n || 0;
     return {
       windowDays: Number(days) || 30,
-      reviewed: { confirmed, refuted, judged: confirmed + refuted, precision: confirmed + refuted ? Number((confirmed / (confirmed + refuted)).toFixed(3)) : null },
+      reviewed: {
+        confirmed,
+        refuted,
+        informational,
+        eligible: eligibleConfirmed,
+        judged: confirmed + refuted,
+        /* Agreement rate: confirmed / judged. Kept under its historical name so
+           existing dashboards keep working; read `eligible` next to it before
+           treating this as vulnerability precision. */
+        precision: confirmed + refuted ? Number((confirmed / (confirmed + refuted)).toFixed(3)) : null,
+        vulnerabilityPrecision: eligibleConfirmed + refuted ? Number((eligibleConfirmed / (eligibleConfirmed + refuted)).toFixed(3)) : null,
+      },
+      coverage: { autoClosed, unreviewed },
       excluded,
       duplicates,
       totalFindings,
@@ -1296,7 +1317,8 @@ const api = {
      holdout can actually be evaluated. */
   learningCorpus() {
     const reviews = db.prepare(
-      `SELECT id AS finding_id, technical_assessment, reviewed_at AS created_at
+      `SELECT id AS finding_id, technical_assessment, reporting_disposition,
+              template_id, scan_id, reviewed_at AS created_at
          FROM findings
         WHERE technical_assessment IN ('confirmed','refuted')`
     ).all();
