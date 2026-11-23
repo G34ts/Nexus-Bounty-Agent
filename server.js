@@ -2564,7 +2564,7 @@ async function checkEgress(proxy) {
  * script. Mining is additive: it appends endpoints, it never removes the
  * crawler's, and every failure is a warning rather than a stage failure.
  */
-async function mineJsEndpoints(scan, live, apex, exactHost, options) {
+async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl) {
   const MINE_MAX_SCRIPTS = Math.max(1, Math.min(40, Number(options.jsMineScripts) || 12));
   const result = { paths: [], scripts: 0, maps: 0, bytes: 0 };
 
@@ -2578,18 +2578,31 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options) {
     return result;
   }
 
-  const scriptCandidates = [];
-  for (const entry of live) {
-    if (scriptCandidates.length >= MINE_MAX_SCRIPTS) break;
+  /* The scope gate belongs to the scan, not to this stage. Fail closed when a
+     caller forgets it: mining is additive, so yielding nothing is recoverable,
+     while probing a URL the scan never authorised is not. */
+  const scopeGate = typeof allowUrl === 'function' ? allowUrl : () => false;
+
+  /* Live rows arrive as `{ url }` objects from the crawl and as bare strings
+     from the resume path. Normalise ONCE, so the page loop below reads a URL
+     and never `entry.url` off a string - that read produced `fetch(undefined)`
+     and surfaced as "js mining: no script fetched (ERR_INVALID_URL)" on every
+     scan with a crawl list, after the earlier sourceMapFor guard had already
+     fixed the same throw one layer down. */
+  const pageCandidates = [];
+  for (const entry of Array.isArray(live) ? live : []) {
+    if (pageCandidates.length >= MINE_MAX_SCRIPTS) break;
+    const pageUrl = typeof entry === 'string' ? entry : entry && entry.url;
+    if (!pageUrl) continue;
     /* Same-origin bundles only. A CDN script is a vendor library and its
        'routes' are not this application's surface. */
     try {
-      const host = new URL(entry.url).hostname.toLowerCase();
+      const host = new URL(pageUrl).hostname.toLowerCase();
       if (host !== String(apex).toLowerCase() && !validateDiscoveredHost(host, apex, exactHost).ok) continue;
     } catch (_) { continue; }
-    scriptCandidates.push(entry.url);
+    pageCandidates.push(pageUrl);
   }
-  if (!scriptCandidates.length) return result;
+  if (!pageCandidates.length) return result;
 
   const seenPaths = new Set();
   let lastError = '';
@@ -2623,7 +2636,7 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options) {
       let parsed;
       try { parsed = new URL(absolute); } catch (_) { continue; }
       if (!validateDiscoveredHost(parsed.hostname, apex, exactHost)) continue;
-      if (!allowUrl(absolute)) continue;
+      if (!scopeGate(absolute)) continue;
       if (seenPaths.has(absolute)) continue;
       seenPaths.add(absolute);
       result.paths.push(absolute);
@@ -2631,12 +2644,12 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options) {
   };
 
   /* The pages themselves first: inline scripts and a manifest live there. */
-  for (const entry of scriptCandidates.slice(0, 4)) {
-    const html = await fetchText(entry.url);
+  for (const pageUrl of pageCandidates.slice(0, 4)) {
+    const html = await fetchText(pageUrl);
     if (!html) continue;
     result.scripts += 1;
-    absorb(html, entry.url);
-    for (const scriptUrl of jsMine.scriptUrls(html, entry.url).slice(0, 6)) {
+    absorb(html, pageUrl);
+    for (const scriptUrl of jsMine.scriptUrls(html, pageUrl).slice(0, 6)) {
       let host;
       try { host = new URL(scriptUrl).hostname; } catch (_) { continue; }
       if (!validateDiscoveredHost(host, apex, exactHost).ok) continue;
@@ -3431,7 +3444,7 @@ async function runPipeline(scan, target) {
      * this stage must never become the scan's whole budget. */
     if (options.jsMine !== false) {
       try {
-        const mined = await mineJsEndpoints(scan, live, apex, exactHost, options);
+        const mined = await mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl);
         scan.jsMined = { paths: mined.paths, scripts: mined.scripts, maps: mined.maps };
         if (mined.paths.length) {
           for (const endpoint of mined.paths) {
@@ -6643,9 +6656,18 @@ app.get('/api/learning/metrics', (req, res) => {
   /* The gate is part of the answer: "judged: 12" says nothing about whether a
      model can be trained. `gate.missing` names the diversity still missing, so
      an operator can see what reviewing more findings from the same host will
-     not fix. */
-  const training = ranking.labels(store.learningCorpus());
-  res.json({ ok: true, ...store.learningMetrics(days), labels: training.length, gate: ranking.eligible(training) });
+     not fix. `provenance` says how many saved verdicts never became labels and
+     whether the attempt behind each one is recoverable - without it the gate
+     reads as "review more", when the real blocker may be a missing link. */
+  const corpus = store.learningCorpus();
+  const training = ranking.labels(corpus);
+  res.json({
+    ok: true,
+    ...store.learningMetrics(days),
+    labels: training.length,
+    gate: ranking.eligible(training),
+    provenance: ranking.provenance(corpus),
+  });
 });
 
 app.get('/api/findings/:id/reconstruct', (req, res) => {
@@ -8703,4 +8725,4 @@ process.on('unhandledRejection', (err) => {
   store.audit('unhandled.rejection', { error: clean(String(err?.message || err)) });
 });
 
-module.exports = { app, server, detectChallenge: challengeDetect.detectChallenge, edgeBodyVendor: challengeDetect.edgeBodyVendor, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof, familiesForTags, normaliseScanOptions, agentOptions };
+module.exports = { app, server, detectChallenge: challengeDetect.detectChallenge, edgeBodyVendor: challengeDetect.edgeBodyVendor, redact, validateDomain, parseScanTarget, isOutOfScope, vetTarget, killTree, recommendFor, parseProof, familiesForTags, normaliseScanOptions, agentOptions, mineJsEndpoints };
