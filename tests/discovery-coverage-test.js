@@ -71,6 +71,8 @@ check('the old line still parses', legacy && legacy.extracted === 230 && legacy.
 const legacyView = discovery.describe({ legacyLine }, []);
 check('a legacy summary is labelled and cannot claim tested',
   legacyView.source === 'legacy-log' && legacyView.tested === null && legacyView.extracted === 230);
+check('missing legacy counters stay unknown, not zero',
+  legacyView.requests === null && legacyView.pages === null && legacyView.bundles === null, JSON.stringify(legacyView));
 check('a skipped line keeps its reason',
   /nothing to mine/.test(discovery.parseLine('[nexus] js mining · skipped · nothing to mine: the crawl returned no URL').skipped || ''));
 
