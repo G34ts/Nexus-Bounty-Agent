@@ -41,6 +41,10 @@ const HTML = '<html><head><script src="/static/app.js"></script>' +
   '<script src="https://cdn.thirdparty.test/vendor.js"></script></head><body></body></html>';
 const BUNDLE = 'fetch("/api/v1/orders"); const r = [{ path: "/admin/users" }];';
 const VENDOR = 'fetch("/vendor-only/route");';
+const HTML_MANY = '<html><head>' +
+  [1, 2, 3, 4, 5].map((n) => `<script src="/static/app${n}.js"></script>`).join('') +
+  '</head><body></body></html>';
+const HUGE = 'x'.repeat(6_000_001);
 
 function stubFetch() {
   const calls = [];
@@ -55,6 +59,35 @@ function stubFetch() {
     }
     if (requested === 'https://cdn.thirdparty.test/vendor.js') {
       return { ok: true, status: 200, text: async () => VENDOR };
+    }
+    if (requested === 'https://target.example/many') {
+      return { ok: true, status: 200, text: async () => HTML_MANY };
+    }
+    if (requested === 'https://target.example/redirect-page') {
+      return {
+        ok: false,
+        status: 302,
+        headers: { get: (name) => (String(name).toLowerCase() === 'location' ? '/real-page' : null) },
+        text: async () => '',
+      };
+    }
+    if (requested === 'https://target.example/real-page') {
+      return { ok: true, status: 200, text: async () => HTML };
+    }
+    if (requested === 'https://target.example/offsite') {
+      return {
+        ok: false,
+        status: 302,
+        headers: { get: (name) => (String(name).toLowerCase() === 'location' ? 'https://evil.example/landing' : null) },
+        text: async () => '',
+      };
+    }
+    if (requested === 'https://target.example/huge') {
+      return { ok: true, status: 200, text: async () => HUGE };
+    }
+    const bundle = /^https:\/\/target\.example\/static\/app([1-5])\.js$/.exec(requested);
+    if (bundle) {
+      return { ok: true, status: 200, text: async () => `fetch("/many/route-${bundle[1]}");` };
     }
     return { ok: false, status: 404, text: async () => '' };
   };
@@ -118,6 +151,71 @@ function stubFetch() {
     result.paths.includes('https://target.example/api/v1/orders'), JSON.stringify(result.paths));
   check('refused route dropped',
     !result.paths.some((p) => /admin\/users/.test(p)), JSON.stringify(result.paths));
+
+  /* Case 4: the cap is checked before the next bundle, not after reading it. */
+  calls = stubFetch();
+  result = await mineJsEndpoints(
+    { id: 'scan_test' },
+    [{ url: 'https://target.example/many' }],
+    'target.example',
+    null,
+    { jsMineScripts: 2 },
+    () => true,
+  );
+  console.log('\ncase 4 - script cap');
+  check('the page counts as one source', result.pages === 1, `pages=${result.pages}`);
+  check('exactly one bundle fills the cap', result.bundles === 1, `bundles=${result.bundles}`);
+  check('the second bundle is never requested', !calls.includes('https://target.example/static/app2.js'), JSON.stringify(calls));
+  check('requests and scripts stay within the cap',
+    result.scripts === 2 && result.requests <= result.budget.limitRequests,
+    JSON.stringify(result.budget));
+  check('the budget snapshot is part of the result', Boolean(result.budget && result.budget.limitRequests));
+
+  /* Case 5: a body above the per-response cap is refused while reading. */
+  calls = stubFetch();
+  result = await mineJsEndpoints(
+    { id: 'scan_test' },
+    [{ url: 'https://target.example/huge' }],
+    'target.example',
+    null,
+    { jsMineScripts: 4 },
+    () => true,
+  );
+  console.log('\ncase 5 - oversized response');
+  check('no route is mined from a refused body', result.paths.length === 0, JSON.stringify(result.paths));
+  check('the error names the byte cap', /response above/.test(result.errors || ''), result.errors);
+  check('the page is not counted as read', result.pages === 0, `pages=${result.pages}`);
+
+  /* Case 6: a same-scope redirect is followed, and routes resolve against the
+     verified final URL. */
+  calls = stubFetch();
+  result = await mineJsEndpoints(
+    { id: 'scan_test' },
+    [{ url: 'https://target.example/redirect-page' }],
+    'target.example',
+    null,
+    { jsMineScripts: 4 },
+    (u) => new URL(u).hostname === 'target.example',
+  );
+  console.log('\ncase 6 - in-scope redirect');
+  check('the redirect target is requested', calls.includes('https://target.example/real-page'), JSON.stringify(calls));
+  check('the final page is mined', result.paths.includes('https://target.example/api/v1/orders'), JSON.stringify(result.paths));
+  check('both hops are charged to the budget', result.requests >= 2, String(result.requests));
+
+  /* Case 7: an off-scope redirect is refused before its destination is contacted. */
+  calls = stubFetch();
+  result = await mineJsEndpoints(
+    { id: 'scan_test' },
+    [{ url: 'https://target.example/offsite' }],
+    'target.example',
+    null,
+    { jsMineScripts: 4 },
+    (u) => new URL(u).hostname === 'target.example',
+  );
+  console.log('\ncase 7 - off-scope redirect');
+  check('the out-of-scope destination is never requested', !calls.includes('https://evil.example/landing'), JSON.stringify(calls));
+  check('nothing is mined from the refused hop', result.paths.length === 0);
+  check('the refusal is recorded', /scope: refused/.test(result.errors || ''), result.errors);
 
   console.log(`\n  ${passed} passed, ${failures.length} failed`);
   try { server.close(); } catch (_) { /* already closed */ }

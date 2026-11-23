@@ -52,6 +52,7 @@ const writeupExport = require('./lib/writeup-export');
 const proofGate = require('./lib/proof-gate');
 const evidenceSummary = require('./lib/evidence-summary');
 const reasonCodes = require('./lib/reason-codes');
+const { Budget } = require('./lib/budget');
 const proofProvenance = require('./lib/proof-provenance');
 const reproLib = require('./lib/repro');
 const scanFailure = require('./lib/scan-failure');
@@ -2587,9 +2588,10 @@ async function checkEgress(proxy) {
  * script. Mining is additive: it appends endpoints, it never removes the
  * crawler's, and every failure is a warning rather than a stage failure.
  */
-async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl) {
+async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, deadline = null) {
   const MINE_MAX_SCRIPTS = Math.max(1, Math.min(40, Number(options.jsMineScripts) || 12));
-  const result = { paths: [], scripts: 0, maps: 0, bytes: 0 };
+  const MAX_BODY_BYTES = 6_000_000;
+  const result = { paths: [], scripts: 0, pages: 0, bundles: 0, maps: 0, bytes: 0, requests: 0 };
 
   /* No crawl values means nothing to fetch. Running anyway produced the
      misleading "no script fetched (ERR_INVALID_URL)" line - the error came from
@@ -2606,12 +2608,19 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl) {
      while probing a URL the scan never authorised is not. */
   const scopeGate = typeof allowUrl === 'function' ? allowUrl : () => false;
 
+  /* Requests, bytes and the scan deadline are enforced BEFORE a fetch, not
+     counted after one. The cap covers pages, bundles and source maps together;
+     the byte cap is per response and for the stage. */
+  const budget = new Budget({
+    requests: MINE_MAX_SCRIPTS + 6,
+    bytes: 24_000_000,
+    deadline,
+    label: 'js-mine',
+  });
+
   /* Live rows arrive as `{ url }` objects from the crawl and as bare strings
      from the resume path. Normalise ONCE, so the page loop below reads a URL
-     and never `entry.url` off a string - that read produced `fetch(undefined)`
-     and surfaced as "js mining: no script fetched (ERR_INVALID_URL)" on every
-     scan with a crawl list, after the earlier sourceMapFor guard had already
-     fixed the same throw one layer down. */
+     and never `entry.url` off a string. */
   const pageCandidates = [];
   for (const entry of Array.isArray(live) ? live : []) {
     if (pageCandidates.length >= MINE_MAX_SCRIPTS) break;
@@ -2629,26 +2638,110 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl) {
 
   const seenPaths = new Set();
   let lastError = '';
-  const fetchText = async (url) => {
-    try {
-      const res = await fetch(url, {
-        redirect: 'follow',
-        signal: AbortSignal.timeout(10000),
-        headers: { 'User-Agent': DEFAULT_USER_AGENT },
-      });
-      if (!res.ok) { lastError = `HTTP ${res.status}`; return ''; }
-      const text = await res.text();
-      /* A bundle bigger than 6 MB is not worth parsing for routes: it is a
-         vendored library or a source map already found by another pass. */
-      if (text.length > 6_000_000) { lastError = 'bundle above 6 MB'; return ''; }
-      return text;
-    } catch (err) {
-      /* A TLS fingerprint rejection surfaces only as "fetch failed". Record the
-         cause so the log can say why nothing was mined instead of staying
-         silent. */
-      lastError = String((err && (err.cause && err.cause.code)) || err.message || err).slice(0, 80);
-      return '';
+
+  /* Read at most `cap` bytes. `res.text()` has already consumed the body by the
+     time a length check runs, so an oversized bundle is bounded while streaming
+     and cancelled at the cap instead. */
+  const readCapped = async (res, cap) => {
+    if (cap <= 0) return { text: '', truncated: true };
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > cap) {
+            try { await reader.cancel(); } catch (_) { /* already closed */ }
+            return { text: '', truncated: true };
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        try { reader.releaseLock?.(); } catch (_) { /* released */ }
+      }
+      return { text: Buffer.concat(chunks).toString('utf8'), truncated: false };
     }
+    const text = await res.text();
+    return Buffer.byteLength(text) > cap
+      ? { text: '', truncated: true }
+      : { text, truncated: false };
+  };
+
+  /* Fetch with the scan's FULL URL policy, not just a host check, and follow
+     redirects manually: a 302 from an in-scope host to an excluded path (or to
+     another origin) must be refused before the destination is contacted. Each
+     hop is a budgeted request. */
+  const MAX_REDIRECTS = 5;
+  const fetchText = async (url) => {
+    let current = String(url);
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      if (!scopeGate(current)) {
+        lastError = 'scope: refused before fetch';
+        return { text: '', url: current };
+      }
+      if (budget.remainingBytes() <= 0) {
+        budget.exhaust('bytes');
+        lastError = 'budget: bytes';
+        return { text: '', url: current };
+      }
+      const slot = budget.take();
+      if (!slot.ok) {
+        lastError = `budget: ${slot.reason}`;
+        return { text: '', url: current };
+      }
+      let res;
+      try {
+        res = await fetch(current, {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(10000),
+          headers: { 'User-Agent': DEFAULT_USER_AGENT },
+        });
+      } catch (err) {
+        lastError = String((err && (err.cause && err.cause.code)) || err.message || err).slice(0, 80);
+        return { text: '', url: current };
+      }
+      if ([301, 302, 303, 307, 308].includes(Number(res.status))) {
+        const location = res.headers && typeof res.headers.get === 'function'
+          ? res.headers.get('location')
+          : null;
+        if (!location) {
+          lastError = `HTTP ${res.status} without a location`;
+          return { text: '', url: current };
+        }
+        let next;
+        try { next = new URL(location, current).toString(); } catch (_) {
+          lastError = 'redirect: invalid location';
+          return { text: '', url: current };
+        }
+        if (!/^https?:\/\//i.test(next)) {
+          lastError = 'redirect: refused scheme';
+          return { text: '', url: current };
+        }
+        current = next;
+        continue;
+      }
+      if (!res.ok) {
+        lastError = `HTTP ${res.status}`;
+        return { text: '', url: current };
+      }
+      const cap = Math.min(MAX_BODY_BYTES, budget.remainingBytes() === Infinity ? MAX_BODY_BYTES : budget.remainingBytes());
+      const { text, truncated } = await readCapped(res, cap);
+      if (truncated) {
+        lastError = `response above ${cap} byte(s)`;
+        return { text: '', url: current };
+      }
+      const size = Buffer.byteLength(text);
+      if (!budget.spendBytes(size)) {
+        lastError = 'budget: bytes';
+        return { text: '', url: current };
+      }
+      return { text, url: current };
+    }
+    lastError = `redirect: more than ${MAX_REDIRECTS} hop(s)`;
+    return { text: '', url: current };
   };
 
   const absorb = (text, baseUrl) => {
@@ -2668,37 +2761,47 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl) {
 
   /* The pages themselves first: inline scripts and a manifest live there. */
   for (const pageUrl of pageCandidates.slice(0, 4)) {
-    const html = await fetchText(pageUrl);
-    if (!html) continue;
+    if (result.scripts >= MINE_MAX_SCRIPTS) break;
+    const page = await fetchText(pageUrl);
+    if (!page.text) {
+      if (budget.exhausted) break;
+      continue;
+    }
+    result.pages += 1;
     result.scripts += 1;
-    absorb(html, pageUrl);
-    for (const scriptUrl of jsMine.scriptUrls(html, pageUrl).slice(0, 6)) {
+    absorb(page.text, page.url);
+    for (const scriptUrl of jsMine.scriptUrls(page.text, page.url).slice(0, 6)) {
+      /* Check the cap BEFORE fetching the next bundle. The old loop fetched
+         first and checked after, so a 12-script cap could read 13 sources. */
+      if (result.scripts >= MINE_MAX_SCRIPTS || budget.exhausted) break;
       let host;
       try { host = new URL(scriptUrl).hostname; } catch (_) { continue; }
       if (!validateDiscoveredHost(host, apex, exactHost).ok) continue;
-      const body = await fetchText(scriptUrl);
-      if (!body) continue;
+      const bundle = await fetchText(scriptUrl);
+      if (!bundle.text) continue;
+      result.bundles += 1;
       result.scripts += 1;
-      absorb(body, scriptUrl);
+      absorb(bundle.text, bundle.url);
 
       /* Source map: un-minified original, and the richest source of routes. */
-      const mapUrl = jsMine.sourceMapFor(body, scriptUrl);
-      if (mapUrl) {
+      const mapUrl = jsMine.sourceMapFor(bundle.text, bundle.url);
+      if (mapUrl && !budget.exhausted) {
         let mapHost;
         try { mapHost = new URL(mapUrl).hostname; } catch (_) { mapHost = null; }
         /* A map on a third-party CDN is that vendor's, not the target's. */
         if (mapHost && !validateDiscoveredHost(mapHost, apex, exactHost).ok) continue;
-        const mapText = await fetchText(mapUrl);
-        if (!mapText || !jsMine.looksLikeMap(mapText)) continue;
+        const map = await fetchText(mapUrl);
+        if (!map.text || !jsMine.looksLikeMap(map.text)) continue;
         result.maps += 1;
-        const { contents } = jsMine.sourcesFromMap(mapText);
-        absorb(contents.join('\n'), scriptUrl);
+        const { contents } = jsMine.sourcesFromMap(map.text);
+        absorb(contents.join('\n'), map.url);
       }
-      if (result.scripts >= MINE_MAX_SCRIPTS) break;
     }
-    if (result.scripts >= MINE_MAX_SCRIPTS) break;
+    if (budget.exhausted) break;
   }
 
+  result.requests = budget.usedRequests;
+  result.budget = budget.snapshot();
   result.errors = lastError || '';
   return result;
 }
@@ -3467,16 +3570,25 @@ async function runPipeline(scan, target) {
      * this stage must never become the scan's whole budget. */
     if (options.jsMine !== false) {
       try {
-        const mined = await mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl);
-        scan.jsMined = { paths: mined.paths, scripts: mined.scripts, maps: mined.maps };
+        const mined = await mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, deadline);
+        scan.jsMined = {
+          paths: mined.paths,
+          scripts: mined.scripts,
+          pages: mined.pages,
+          bundles: mined.bundles,
+          maps: mined.maps,
+          requests: mined.requests,
+          bytes: mined.bytes,
+          budget: mined.budget || null,
+        };
         if (mined.paths.length) {
           for (const endpoint of mined.paths) {
             endpoints.push(endpoint);
             emitAsset('endpoint', endpoint);
           }
           const line =
-            `[nexus] js mining · ${mined.scripts} script(s), ${mined.maps} source map(s) ` +
-            `· ${mined.paths.length} new endpoint(s) from ${mined.bytes} byte(s) of JavaScript`;
+            `[nexus] js mining · ${mined.pages} page(s), ${mined.bundles} bundle(s), ${mined.maps} source map(s) ` +
+            `· ${mined.paths.length} new endpoint(s) from ${mined.bytes} byte(s) of JavaScript · ${mined.requests} request(s)`;
           broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'jsmine', raw: false, data: line, ts: new Date().toISOString() });
           try { store.addEvents(scan.id, 'jsmine', [{ stream: 'operator', line }]); } catch (_) {}
         } else {
