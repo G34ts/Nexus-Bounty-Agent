@@ -1,4 +1,8 @@
-# Prompt for external review (Gemini Neon) — Nexus-Bounty-Agent diagnose
+# Prompt for external review — Nexus-Bounty-Agent diagnose (v1, superseded)
+
+> **Superseded by `PROMPT-2026-11-23-external-diagnose-v2.md`.** v1 uses security vocabulary
+> that a hosted model's content filter rejects. Kept because the data tables are identical
+> to v2 and this file records what changed.
 
 Copy everything below the line into the reviewer. It is self-contained: the reviewer will
 not have repo access unless you give it, so the state is stated with the exact numbers
@@ -26,8 +30,9 @@ chips, PDF and writeup all call it.
 **Code:** `main` at `fd4c696` (2026-11-23, local time UTC+07:00). Working tree clean, remote
 matches local. Updated today by a second machine: 11 commits, `f774a93 → fd4c696`.
 
-**Test suite:** `npm test` = 125 chained suites, **2,564 PASS assertions, 0 FAIL**, exit 0,
-verified after the pull. 315 tracked JS files pass `node --check`.
+**Test suite:** `npm test` = 125 chained test commands. Latest run: **2,564 PASS assertions,
+0 FAIL**, exit 0, verified after the pull. `node --check` was run on the 315 tracked JS files
+at the other endpoint, not re-run here.
 
 **Local data store** (this machine's `database/nexus.db`, gitignored — data does not travel
 through git):
