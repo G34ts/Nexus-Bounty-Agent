@@ -621,3 +621,43 @@ knows; it cannot make Nexus act.**
 | `tests/mcp-bridge-test.js` | protocol + route + UI registration |
 | `tests/artex-ui-test.js` | desktop/narrow layout, button sizing, overflow |
 | `docs/PLAN-2026-11-23-artex-bridge.md` | architecture plan and phases |
+
+---
+
+## 15. LLM and agent visibility checklist
+
+Registering the MCP server is only half of the wiring. ARTEX also needs an LLM
+profile and an agent-visible MCP row; otherwise a worker will report
+"tool not available" even though `GET /api/mcp` shows the server as healthy.
+
+1. **Save and activate an LLM profile.** Use an OpenAI-compatible endpoint or
+   Ollama. The profile needs `format`, `base_url`, `model`, and (for hosted
+   endpoints) `api_key`.
+2. **Register the Nexus MCP server.** `POST /api/mcp` with
+   `transport: "http"`, `url: "http://127.0.0.1:3997/mcp"`, and the Bearer
+   token in `env.Authorization`.
+3. **Grant agent visibility.** The server is not automatically visible to the
+   agents that run a task. Get its id from `GET /api/mcp`, then for each agent
+   that must use it:
+
+   ```http
+   PUT /api/agents/worker/visibility
+   {"mcp": [3], "skill": []}
+   ```
+
+   Repeat for `planner`, `mainagent`, and `goals` when the planner must see the
+   same tools. `GET /api/agents/{key}/visibility` returns `{"mcp":null}` until
+   this is done.
+4. **Start the task.** A task created while the engine is already running may
+   wait for a restart before its seed intent is claimed in this build; restart
+   ARTEX after creating the task, or use the normal plan-then-execute flow.
+
+### Free-tier caveat
+
+The local `9router` exposes `*-free` models, but they share a small free-usage
+budget. A successful `POST /api/llm/test` only proves that one request works;
+a task needs several LLM calls (planner, worker, goal decomposition). When the
+budget is exhausted the router returns HTTP 429
+`FreeUsageLimitError`, and ARTEX trips the profile circuit breaker. Use a
+model with capacity for real task execution, or wait for the free quota to
+reset. The MCP transport itself is independent of this limit.

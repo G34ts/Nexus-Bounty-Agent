@@ -415,6 +415,20 @@
         </div>
       </section>
 
+      <section>
+        <h2>15. LLM and agent visibility</h2>
+        <p>Registering the MCP server is not enough. ARTEX also needs an active LLM profile and an agent-visible MCP row. Without the second step the worker reports that <code>mcp__nexus__nexus_scan_coverage</code> is unavailable even though <code>GET /api/mcp</code> shows the server healthy.</p>
+        <ol>
+          <li>Save and activate an OpenAI-compatible or Ollama LLM profile.</li>
+          <li>Register the Nexus server with its Bearer token in <code>env.Authorization</code>.</li>
+          <li>Read the server id from <code>GET /api/mcp</code>, then grant it per agent: <code>PUT /api/agents/worker/visibility</code> with <code>{"mcp":[3],"skill":[]}</code>. Repeat for <code>planner</code>, <code>mainagent</code>, and <code>goals</code>.</li>
+          <li>Restart ARTEX after creating a task so the seed intent is claimed reliably.</li>
+        </ol>
+        <div class="callout">
+          <b>Free-tier caveat:</b> a successful <code>/api/llm/test</code> only proves one request. A task needs several calls; when the shared free budget is exhausted the router returns HTTP 429 <code>FreeUsageLimitError</code>. The MCP transport is independent of that limit.
+        </div>
+      </section>
+
       <div class="docfoot">
         <span>NEXUS-BOUNTY · ARTEX bridge</span>
         <span><a href="/docs.html">Pipeline documentation</a> · <a href="/#artex">ARTEX console page</a></span>
