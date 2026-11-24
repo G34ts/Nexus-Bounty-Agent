@@ -1760,9 +1760,119 @@ const PAGES = {
       body.append(h('tr', {},
         h('td', { text: when }),
         h('td', {}, h('code', { text: call.tool || '—' })),
-        h('td', {}, h('code', { text: call.scanId || '—' })),
+        h('td', {}, h('code', { text: call.scanId || call.ref || '—' })),
         h('td', {}, h('span', { class: `badge ${call.ok ? '' : 'bad'}`, text: call.ok ? 'ok' : 'error' })),
         h('td', { class: 'num', text: call.ms != null ? String(call.ms) : '—' })));
+    }
+  }
+
+  async function copyArtexBundle() {
+    const select = $('artex-scan-select');
+    const focus = ($('artex-focus-select') && $('artex-focus-select').value) || 'gaps';
+    const scanId = select ? select.value : '';
+    if (!scanId) return toast('Pick a scan first.', true);
+    try {
+      const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}/artex-bundle?format=markdown&focus=${encodeURIComponent(focus)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const md = await res.text();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(md);
+        toast('Opus 5.5 handoff bundle (.md) copied to clipboard.');
+      } else {
+        toast('Handoff bundle ready (clipboard unavailable).');
+      }
+    } catch (err) {
+      toast(`Handoff bundle failed: ${err.message}`, true);
+    }
+  }
+
+  async function handoffToArtex() {
+    const select = $('artex-scan-select');
+    const focus = ($('artex-focus-select') && $('artex-focus-select').value) || 'gaps';
+    const btn = $('btn-artex-handoff');
+    const scanId = select ? select.value : '';
+    if (!scanId) return toast('Pick a scan first.', true);
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/artex/handoff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scanId, focus, pushAssets: true }),
+      });
+      const body = await res.json();
+      if (!body.ok) throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+      const taskId = body.link && body.link.taskId ? body.link.taskId : 'created';
+      toast(`ARTEX task ${taskId} created (${body.assetsPushed || 0} asset(s) pushed).`);
+      if ($('artex-task-id') && body.link && body.link.taskId) $('artex-task-id').value = String(body.link.taskId);
+      loadArtexTasks({ quiet: true }).catch(() => {});
+    } catch (err) {
+      toast(`ARTEX handoff failed: ${err.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function loadArtexTasks({ quiet = false } = {}) {
+    const host = $('artex-tasks-list');
+    if (!host) return;
+    try {
+      const res = await fetch('/api/artex/tasks');
+      const body = await res.json();
+      if (!body.ok) throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+      const links = Array.isArray(body.links) ? body.links : [];
+      const tasks = Array.isArray(body.tasks) ? body.tasks : [];
+      if ($('artex-task-count')) $('artex-task-count').textContent = String(tasks.length || links.length);
+      if (!tasks.length && !links.length) {
+        host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'No ARTEX tasks or handoff links recorded yet.' })));
+        return;
+      }
+      const ul = h('ul', {});
+      for (const row of links.slice(0, 10)) {
+        ul.append(h('li', { text: `task #${row.taskId || '?'} ← ${row.scanId} (${row.target} · ${row.focus} · ${row.assetsPushed || 0} assets)` }));
+      }
+      for (const t of tasks.slice(0, 10)) {
+        const tid = t.id || t.task_id || '?';
+        if (links.some((l) => String(l.taskId) === String(tid))) continue;
+        ul.append(h('li', { text: `task #${tid} · ${t.name || 'Untitled'} (${t.status || 'unknown'})` }));
+      }
+      host.replaceChildren(ul);
+    } catch (err) {
+      if (!quiet) toast(`ARTEX tasks failed: ${err.message}`, true);
+      host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Tasks unavailable: ${err.message}` })));
+    }
+  }
+
+  async function reconcileArtexTask() {
+    const input = $('artex-task-id');
+    const host = $('artex-reconcile');
+    const badge = $('artex-conflict-badge');
+    const taskId = input ? String(input.value || '').trim() : '';
+    if (!taskId) return toast('Enter an ARTEX task id first.', true);
+    if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Reconciling ARTEX findings…' })));
+    try {
+      const scanId = ($('artex-scan-select') && $('artex-scan-select').value) || '';
+      const q = scanId ? `?scanId=${encodeURIComponent(scanId)}` : '';
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/reconcile${q}`);
+      const body = await res.json();
+      if (!body.ok) throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+      const c = body.counts || {};
+      if (badge) {
+        badge.textContent = c.conflicts ? `${c.conflicts} conflict(s)` : 'no conflicts';
+        badge.className = `badge ${c.conflicts ? 'bad' : 'neutral'}`;
+      }
+      const summary = h('dl', { class: 'kv' },
+        h('dt', { text: 'ARTEX findings' }), h('dd', { text: String(c.artexTotal || 0) }),
+        h('dt', { text: 'Matched Nexus' }), h('dd', { text: String(c.matched || 0) }),
+        h('dt', { text: 'ARTEX only' }), h('dd', { text: String(c.artexOnly || 0) }),
+        h('dt', { text: 'Conflicts' }), h('dd', { text: String(c.conflicts || 0) }));
+      const list = h('ul', {});
+      for (const row of (body.rows || []).slice(0, 12)) {
+        const prefix = row.conflict ? '[CONFLICT] ' : (row.relation === 'aligned' ? '[ALIGNED] ' : '[ARTEX-ONLY] ');
+        list.append(h('li', { text: `${prefix}${row.artex.title} — ${row.note}` }));
+      }
+      host.replaceChildren(summary, list);
+    } catch (err) {
+      if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Reconciliation failed: ${err.message}` })));
     }
   }
 
@@ -1796,8 +1906,8 @@ const PAGES = {
     if ($('artex-body-cap')) $('artex-body-cap').textContent = body.maxBodyBytes ? `${Math.round(body.maxBodyBytes / 1024)} KB` : '—';
     if ($('artex-upstream')) {
       $('artex-upstream').textContent = body.upstream && body.upstream.configured
-        ? String(body.upstream.url)
-        : 'not wired (read-only MVP)';
+        ? `${body.upstream.url} (${body.upstream.mode || 'configured'})`
+        : 'not configured (set ARTEX_URL)';
     }
     if ($('artex-tool-count')) $('artex-tool-count').textContent = String((body.tools || []).length);
     if ($('artex-chip-tools')) $('artex-chip-tools').textContent = String((body.tools || []).length);
@@ -1805,9 +1915,11 @@ const PAGES = {
     renderArtexTools(Array.isArray(body.tools) ? body.tools : []);
     renderArtexCalls(body.calls);
     loadArtexScans().catch(() => {});
+    loadArtexTasks({ quiet: true }).catch(() => {});
+    const toolCount = (body.tools || []).length;
     if ($('artex-note')) {
       $('artex-note').textContent = enabled
-        ? 'Point ARTEX → System → MCP at this URL with the same Bearer token. Three read-only tools are registered.'
+        ? `Point ARTEX → System → MCP at this URL with the same Bearer token. ${toolCount} read-only tools are registered.`
         : 'Set ARTEX_BRIDGE_TOKEN to enable the endpoint. The token is never returned to this page.';
     }
   }
@@ -6561,6 +6673,10 @@ function renderDrawerBody() {
   $('btn-artex-test')?.addEventListener('click', () => testArtexBridge());
   $('btn-artex-load-scans')?.addEventListener('click', () => loadArtexScans().catch(() => {}));
   $('btn-artex-preview')?.addEventListener('click', () => loadArtexCoverage());
+  $('btn-artex-bundle')?.addEventListener('click', () => copyArtexBundle());
+  $('btn-artex-handoff')?.addEventListener('click', () => handoffToArtex());
+  $('btn-artex-tasks')?.addEventListener('click', () => loadArtexTasks());
+  $('btn-artex-reconcile')?.addEventListener('click', () => reconcileArtexTask());
   $('btn-artex-reconstruct')?.addEventListener('click', () => loadArtexReconstruct());
   $('btn-artex-copy')?.addEventListener('click', async () => {
     const url = `${location.origin}/mcp`;

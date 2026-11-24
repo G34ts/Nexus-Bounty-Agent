@@ -1,6 +1,6 @@
 # ARTEX × Nexus — setup, operation and every case
 
-**Status:** read-only bridge shipped; external ARTEX client not yet connected.
+**Status:** 9-tool read-only MCP bridge + Nexus→ARTEX REST handoff/reconciliation + Opus 5.5 skill + `npm run artex:wire` shipped; live ARTEX calls verified.
 **Audience:** the operator running both tools on one machine or on a Docker host.
 **Related:** `docs/PLAN-2026-11-23-artex-bridge.md` (design), `docs/QA-REVIEW-2026-11-23.md`
 (the defects that keep `start_scan` disabled).
@@ -663,8 +663,8 @@ profile and an agent-visible MCP row; otherwise a worker will report
    Ollama. The profile needs `format`, `base_url`, `model`, and (for hosted
    endpoints) `api_key`.
 2. **Register the Nexus MCP server.** `POST /api/mcp` with
-   `transport: "http"`, `url: "http://127.0.0.1:3997/mcp"`, and the Bearer
-   token in `env.Authorization`.
+   `transport: "http"`, `url: "http://127.0.0.1:3000/mcp"`, and the Bearer
+   token in `env.Authorization` (or run `npm run artex:wire` to automate steps 2–3 and install `config/artex/skills/nexus-bounty/SKILL.md`).
 3. **Grant agent visibility.** The server is not automatically visible to the
    agents that run a task. Get its id from `GET /api/mcp`, then for each agent
    that must use it:
@@ -700,8 +700,8 @@ reset. The MCP transport itself is independent of this limit.
 2. Add an LLM profile in ARTEX with an OpenAI-compatible base URL, a model that
    passes `POST /api/llm/test`, and the API key. Free models share a small
    quota; `FreeUsageLimitError` means switch models or wait for the reset.
-3. Register `http://127.0.0.1:3997/mcp` as a remote MCP server with
-   `Authorization: Bearer <ARTEX_BRIDGE_TOKEN>` and Streamable HTTP.
+3. Register `http://127.0.0.1:3000/mcp` as a remote MCP server with
+   `Authorization: Bearer <ARTEX_BRIDGE_TOKEN>` and Streamable HTTP (or run `npm run artex:wire`).
 4. Grant visibility: read the MCP id from `GET /api/mcp`, then
    `PUT /api/agents/worker/visibility` with `{"mcp":[3],"skill":[]}`. Repeat
    for `planner`, `mainagent`, and `goals`.

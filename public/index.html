@@ -880,7 +880,7 @@ username=§admin§&password=password</textarea>
         </div>
         <div class="chips">
           <span class="chip"><i class="dot" id="artex-chip-dot" aria-hidden="true"></i><b id="artex-chip-state">checking</b></span>
-          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="artex-chip-tools">3</b> read-only tools</span>
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b id="artex-chip-tools">0</b> read-only tools</span>
           <span class="chip"><i class="dot" aria-hidden="true"></i><b id="artex-chip-calls">0</b> calls this process</span>
         </div>
       </section>
@@ -951,7 +951,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
         <section class="card" aria-labelledby="artex-tools-title">
           <div class="card-head">
             <h2 id="artex-tools-title">Tools ARTEX can call</h2>
-            <span class="badge neutral" id="artex-tool-count">3</span>
+            <span class="badge neutral" id="artex-tool-count">0</span>
           </div>
           <div class="card-body" id="artex-tool-list">
             <div class="empty"><span>Loading tool list…</span></div>
@@ -968,8 +968,19 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <label for="artex-scan-select">Scan</label>
               <select class="input" id="artex-scan-select"><option value="">Loading scans…</option></select>
             </div>
+            <div class="field field--tight">
+              <label for="artex-focus-select">Opus 5.5 focus</label>
+              <select class="input" id="artex-focus-select">
+                <option value="gaps">Untested &amp; WAF-filtered gaps</option>
+                <option value="business-logic">Business logic &amp; chaining</option>
+                <option value="auth-bola">Auth, BOLA &amp; IDOR</option>
+                <option value="verify-candidates">Verify withheld candidates</option>
+              </select>
+            </div>
             <div class="artex-actions">
               <button class="btn sm" id="btn-artex-preview" type="button">Load coverage</button>
+              <button class="btn primary sm" id="btn-artex-handoff" type="button">Send to ARTEX</button>
+              <button class="btn ghost sm" id="btn-artex-bundle" type="button">Copy Handoff (.md)</button>
               <button class="btn ghost sm" id="btn-artex-load-scans" type="button">Refresh scans</button>
             </div>
             <div class="artex-preview" id="artex-preview">
@@ -1017,12 +1028,48 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
         </section>
       </div>
 
+      <div class="artex-grid">
+        <section class="card" aria-labelledby="artex-tasks-title">
+          <div class="card-head">
+            <h2 id="artex-tasks-title">ARTEX tasks &amp; links</h2>
+            <span class="badge neutral" id="artex-task-count">0</span>
+          </div>
+          <div class="card-body">
+            <div class="artex-actions">
+              <button class="btn ghost sm" id="btn-artex-tasks" type="button">Refresh tasks</button>
+            </div>
+            <div class="artex-preview" id="artex-tasks-list">
+              <div class="empty"><span>Configure <code>ARTEX_URL</code> and <code>ARTEX_TOKEN</code> to push tasks and list live ARTEX runs.</span></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="artex-reconcile-title">
+          <div class="card-head">
+            <h2 id="artex-reconcile-title">Finding reconciliation</h2>
+            <span class="badge neutral" id="artex-conflict-badge">conflict check</span>
+          </div>
+          <div class="card-body">
+            <div class="field field--tight">
+              <label for="artex-task-id">ARTEX task id</label>
+              <input class="input" id="artex-task-id" type="text" placeholder="e.g. 42" />
+            </div>
+            <div class="artex-actions">
+              <button class="btn sm" id="btn-artex-reconcile" type="button">Reconcile findings</button>
+            </div>
+            <div class="artex-preview" id="artex-reconcile">
+              <div class="empty"><span>Compares ARTEX findings against Nexus verdicts on origin + path + class and flags conflicts.</span></div>
+            </div>
+          </div>
+        </section>
+      </div>
+
       <div class="callout">
-        <b>Boundary.</b> This is the read-only MVP: coverage, withheld candidates and one
-        finding's evidence. <code>nexus_start_scan</code> and <code>nexus_review</code> are
-        deliberately absent until Nexus discovery is fixed and ARTEX approvals can wrap
-        writes. ARTEX's REST findings are not imported; Nexus remains the reportability
-        authority. <a href="/artex.html">Read every case and the runbook.</a>
+        <b>Boundary.</b> Nexus exposes nine read-only MCP tools (scans, coverage, surface,
+        target profile, findings, candidates, reconstruct, repro and payload packs) and an
+        optional REST handoff/reconciliation client. <code>nexus_start_scan</code> and
+        <code>nexus_review</code> stay disabled; ARTEX findings are reconciled for conflicts
+        without overwriting Nexus reportability. <a href="/artex.html">Read every case and the runbook.</a>
       </div>
     </section>
 

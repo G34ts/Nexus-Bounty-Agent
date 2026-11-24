@@ -382,6 +382,26 @@ try {
   db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_scan ON experiments(scan_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_experiments_target ON experiments(target_id, detector)');
 
+  /* Multi-finding linkage: one template or family attempt can emit several
+     distinct findings. Keeping experiments 1-row-per-attempt preserves exact
+     budget and coverage counts while experiment_findings links every finding
+     produced by that attempt so multi-hit checks stop creating orphans. */
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS experiment_findings (
+      experiment_id INTEGER NOT NULL REFERENCES experiments(id) ON DELETE CASCADE,
+      finding_id    INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+      PRIMARY KEY (experiment_id, finding_id)
+    )
+  `);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_exp_findings_finding ON experiment_findings(finding_id)');
+  db.exec(`
+    INSERT OR IGNORE INTO experiment_findings (experiment_id, finding_id)
+    SELECT e.id, e.finding_id
+      FROM experiments e
+      JOIN findings f ON f.id = e.finding_id
+     WHERE e.finding_id IS NOT NULL
+  `);
+
   /* Stage telemetry used to exist only as a log line. A report that shows
      "0 matched" without the request/error counts beside it reads as a clean
      result, so the closing stats are persisted on the scan. Older rows stay
@@ -650,12 +670,28 @@ const q = {
                f.id DESC
       LIMIT ?`
   ),
+  listAllFindings: db.prepare(
+    `SELECT f.*, t.apex_domain FROM findings f
+       JOIN targets t ON t.id = f.target_id
+      ORDER BY CASE f.severity
+                 WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Med' THEN 2 ELSE 3 END,
+               f.id DESC
+      LIMIT ?`
+  ),
   markVerified: db.prepare(`UPDATE findings SET verified = ? WHERE id = ?`),
   insertExperiment: db.prepare(
     `INSERT INTO experiments (scan_id, target_id, finding_id, stage, detector, detector_version, endpoint, method, param, identity, egress, response_class, outcome, reason, evidence_json, budget_json, content_type, timing_ms, timeout_ms, baseline_ref, test_ref, control_ref, redacted)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
   ),
-  experimentsByFinding: db.prepare(`SELECT * FROM experiments WHERE finding_id = ? ORDER BY id DESC LIMIT ?`),
+  insertExperimentFinding: db.prepare(
+    `INSERT OR IGNORE INTO experiment_findings (experiment_id, finding_id) VALUES (?, ?)`
+  ),
+  experimentsByFinding: db.prepare(
+    `SELECT DISTINCT e.* FROM experiments e
+       LEFT JOIN experiment_findings ef ON ef.experiment_id = e.id
+      WHERE ef.finding_id = ? OR e.finding_id = ?
+      ORDER BY e.id DESC LIMIT ?`
+  ),
   experimentsByScan: db.prepare(`SELECT * FROM experiments WHERE scan_id = ? ORDER BY id ASC LIMIT ?`),
   experimentsByTarget: db.prepare(`SELECT * FROM experiments WHERE target_id = ? AND detector = ? ORDER BY id DESC LIMIT ?`),
   insertFindingReview: db.prepare(
@@ -671,9 +707,10 @@ const q = {
      does the grouping in lib/coverage.js. Keeping the SQL here means a change to
      the shape is visible in the same file as the schema it reads. */
   experimentRowsByScan: db.prepare(
-    `SELECT detector, stage, finding_id, outcome, response_class, reason, endpoint,
-            identity, egress, baseline_ref, test_ref, control_ref, content_type, redacted
-       FROM experiments WHERE scan_id = ?`
+    `SELECT e.id, e.detector, e.stage, e.finding_id, e.outcome, e.response_class, e.reason, e.endpoint,
+            e.identity, e.egress, e.baseline_ref, e.test_ref, e.control_ref, e.content_type, e.redacted,
+            (SELECT GROUP_CONCAT(ef.finding_id) FROM experiment_findings ef WHERE ef.experiment_id = e.id) AS finding_ids
+       FROM experiments e WHERE e.scan_id = ?`
   ),
   findingRowsByScan: db.prepare(
     `SELECT id, severity, title, template_id, triage, confidence,
@@ -689,7 +726,9 @@ const q = {
      scans: two scans of the same host are one current state, and adding their
      outcomes would double-count the same surface. */
   latestExperimentsByTarget: db.prepare(
-    `SELECT e.* FROM experiments e
+    `SELECT e.*,
+            (SELECT GROUP_CONCAT(ef.finding_id) FROM experiment_findings ef WHERE ef.experiment_id = e.id) AS finding_ids
+       FROM experiments e
        JOIN (SELECT detector, MAX(id) AS mid FROM experiments WHERE target_id = ? GROUP BY detector) latest
          ON latest.mid = e.id
       ORDER BY e.detector`
@@ -1066,6 +1105,10 @@ const api = {
     return q.listFindings.all(Number(limit)).map(withThreat);
   },
 
+  allFindings(limit = 200) {
+    return q.listAllFindings.all(Number(limit)).map(withThreat);
+  },
+
   /** Record one asset sighting for a scan. Idempotent per (target, kind, value). */
   addAsset({ targetId, kind, value, scanId, meta = null } = {}) {
     const k = String(kind || '').trim();
@@ -1165,10 +1208,19 @@ const api = {
     const param = input.param ? redactor.scrub(input.param) : null;
     const reason = input.reason ? redactor.scrub(String(input.reason)).slice(0, 1000) : null;
     const budget = input.budget ? JSON.stringify(input.budget).slice(0, 4000) : null;
+    const linkedIds = [];
+    const rawList = Array.isArray(input.findingIds || input.finding_ids) ? (input.findingIds || input.finding_ids) : [];
+    const singleId = input.findingId || input.finding_id ? Number(input.findingId || input.finding_id) : null;
+    if (Number.isInteger(singleId) && singleId > 0) linkedIds.push(singleId);
+    for (const candidate of rawList) {
+      const n = Number(candidate);
+      if (Number.isInteger(n) && n > 0 && !linkedIds.includes(n)) linkedIds.push(n);
+    }
+    const primaryFindingId = linkedIds.length ? linkedIds[0] : null;
     const res = q.insertExperiment.get(
       input.scanId || input.scan_id || null,
       Number(input.targetId || input.target_id),
-      input.findingId || input.finding_id ? Number(input.findingId || input.finding_id) : null,
+      primaryFindingId,
       String(input.stage || 'unknown').slice(0, 40),
       String(input.detector || 'unknown').slice(0, 160),
       input.detectorVersion || input.detector_version ? String(input.detectorVersion || input.detector_version).slice(0, 120) : null,
@@ -1190,6 +1242,9 @@ const api = {
       input.controlRef || input.control_ref || null,
       input.redacted || (cleaned && cleaned.removed && cleaned.removed.length) ? 1 : 0
     );
+    for (const fid of linkedIds) {
+      try { q.insertExperimentFinding.run(res.id, fid); } catch (_) { /* finding may be synthetic in unit tests */ }
+    }
     return api.getExperiment(res.id);
   },
 
@@ -1198,7 +1253,8 @@ const api = {
   },
 
   experimentsForFinding(id, limit = 50) {
-    return q.experimentsByFinding.all(Number(id), Number(limit) || 50);
+    const n = Number(id);
+    return q.experimentsByFinding.all(n, n, Number(limit) || 50);
   },
 
   experimentsForScan(scanId, limit = 500) {
@@ -1217,6 +1273,7 @@ const api = {
     if (!target) return null;
     const tx = db.transaction(() => {
       const reviews = db.prepare('DELETE FROM finding_reviews WHERE finding_id IN (SELECT id FROM findings WHERE target_id = ?)').run(targetId).changes;
+      db.prepare('DELETE FROM experiment_findings WHERE experiment_id IN (SELECT id FROM experiments WHERE target_id = ?) OR finding_id IN (SELECT id FROM findings WHERE target_id = ?)').run(targetId, targetId);
       const experiments = db.prepare('DELETE FROM experiments WHERE target_id = ?').run(targetId).changes;
       const findings = db.prepare('DELETE FROM findings WHERE target_id = ?').run(targetId).changes;
       const scans = db.prepare('DELETE FROM scans WHERE target_id = ?').run(targetId).changes;
@@ -1469,14 +1526,18 @@ const api = {
         WHERE technical_assessment IN ('confirmed','refuted')`
     ).all();
     const experiments = db.prepare(
-      `SELECT e.id, e.scan_id, e.target_id, e.finding_id, e.detector,
-              e.detector_version, e.identity, e.egress, e.created_at,
+      `SELECT e.id, e.scan_id, e.target_id,
+              COALESCE(ef.finding_id, e.finding_id) AS finding_id,
+              e.detector, e.detector_version, e.identity, e.egress, e.outcome, e.created_at,
               t.apex_domain AS host
          FROM experiments e
          JOIN targets t ON t.id = e.target_id
-         JOIN findings f ON f.id = e.finding_id
-        WHERE e.finding_id IS NOT NULL
-          AND f.technical_assessment IN ('confirmed','refuted')
+         LEFT JOIN experiment_findings ef ON ef.experiment_id = e.id
+         LEFT JOIN findings f ON f.id = COALESCE(ef.finding_id, e.finding_id)
+        WHERE (COALESCE(ef.finding_id, e.finding_id) IS NOT NULL
+               AND f.technical_assessment IN ('confirmed','refuted'))
+           OR (e.scan_id IS NOT NULL
+               AND e.scan_id IN (SELECT DISTINCT scan_id FROM findings WHERE technical_assessment IN ('confirmed','refuted') AND scan_id IS NOT NULL))
         ORDER BY e.id ASC`
     ).all();
     return { reviews, experiments };
@@ -1509,7 +1570,7 @@ const api = {
       : ["(f.triage LIKE 'closed:%' OR f.triage LIKE 'review:%')"];
     const args = [];
     if (!proofState) clauses.push("(f.technical_assessment IS NULL OR f.technical_assessment = 'unreviewed')");
-    if (labelsOnly) clauses.push('EXISTS (SELECT 1 FROM experiments e WHERE e.finding_id = f.id)');
+    if (labelsOnly) clauses.push('(EXISTS (SELECT 1 FROM experiment_findings ef WHERE ef.finding_id = f.id) OR EXISTS (SELECT 1 FROM experiments e WHERE e.finding_id = f.id))');
     if (proofState) { clauses.push('f.proof_state = ?'); args.push(String(proofState)); }
     if (severity) {
       clauses.push('f.severity = ?');
@@ -1552,7 +1613,13 @@ const api = {
   },
 
   hasExperiment(findingId) {
-    const row = db.prepare('SELECT 1 AS ok FROM experiments WHERE finding_id = ? LIMIT 1').get(Number(findingId));
+    const n = Number(findingId);
+    const row = db.prepare(
+      `SELECT 1 AS ok FROM experiments e
+         LEFT JOIN experiment_findings ef ON ef.experiment_id = e.id
+        WHERE ef.finding_id = ? OR e.finding_id = ?
+        LIMIT 1`
+    ).get(n, n);
     return Boolean(row && row.ok);
   },
 
@@ -1564,7 +1631,8 @@ const api = {
       `SELECT f.template_id, f.technical_assessment, f.reporting_disposition
          FROM findings f
         WHERE f.technical_assessment IN ('confirmed', 'refuted')
-          AND EXISTS (SELECT 1 FROM experiments e WHERE e.finding_id = f.id)`
+          AND (EXISTS (SELECT 1 FROM experiment_findings ef WHERE ef.finding_id = f.id)
+               OR EXISTS (SELECT 1 FROM experiments e WHERE e.finding_id = f.id))`
     ).all();
   },
 
@@ -1576,23 +1644,34 @@ const api = {
               f.technical_assessment, f.reporting_disposition, f.proof_state,
               e.id AS experiment_id, e.detector, e.detector_version, e.outcome
          FROM findings f
-         JOIN experiments e ON e.finding_id = f.id
-        WHERE e.id = (SELECT MAX(e2.id) FROM experiments e2 WHERE e2.finding_id = f.id)`
+         JOIN experiments e
+           ON e.id = (
+             SELECT MAX(e2.id) FROM experiments e2
+               LEFT JOIN experiment_findings ef2 ON ef2.experiment_id = e2.id
+              WHERE ef2.finding_id = f.id OR e2.finding_id = f.id
+           )`
     ).all();
   },
 
   latestExperiment(findingId) {
+    const n = Number(findingId);
     return db.prepare(
-      'SELECT * FROM experiments WHERE finding_id = ? ORDER BY id DESC LIMIT 1'
-    ).get(Number(findingId)) || null;
+      `SELECT DISTINCT e.* FROM experiments e
+         LEFT JOIN experiment_findings ef ON ef.experiment_id = e.id
+        WHERE ef.finding_id = ? OR e.finding_id = ?
+        ORDER BY e.id DESC LIMIT 1`
+    ).get(n, n) || null;
   },
 
   hasControlEvidence(findingId) {
+    const n = Number(findingId);
     const row = db.prepare(
-      `SELECT 1 AS ok FROM experiments
-        WHERE finding_id = ? AND control_ref IS NOT NULL AND TRIM(control_ref) != ''
+      `SELECT 1 AS ok FROM experiments e
+         LEFT JOIN experiment_findings ef ON ef.experiment_id = e.id
+        WHERE (ef.finding_id = ? OR e.finding_id = ?)
+          AND e.control_ref IS NOT NULL AND TRIM(e.control_ref) != ''
         LIMIT 1`
-    ).get(Number(findingId));
+    ).get(n, n);
     return Boolean(row && row.ok);
   },
 

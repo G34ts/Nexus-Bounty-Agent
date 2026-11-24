@@ -26,6 +26,8 @@ config/scope-targets.json
 config/programs/
 # scope presets: a saved snapshot of an imported program's asset list
 config/scope-presets/
+# ARTEX scan-to-task handoff links
+config/artex-links.json
 # local binary paths (see tools.example.json)
 config/tools.json
 # assessment output for this install

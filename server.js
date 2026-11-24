@@ -2714,12 +2714,26 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
       let res;
       try {
         const headers = { 'User-Agent': DEFAULT_USER_AGENT };
+        for (const line of Array.isArray(options.headers) ? options.headers : []) {
+          const idx = String(line).indexOf(':');
+          if (idx > 0) headers[String(line).slice(0, idx).trim()] = String(line).slice(idx + 1).trim();
+        }
         if (cache) Object.assign(headers, cache.conditional(current));
-        res = await fetch(current, {
+        const fetchOpts = {
           redirect: 'manual',
           signal: AbortSignal.timeout(10000),
           headers,
-        });
+        };
+        if (options.proxy && !options.fetch && /^https?:/i.test(String(options.proxy))) {
+          try {
+            const { ProxyAgent } = require('undici');
+            fetchOpts.dispatcher = new ProxyAgent(String(options.proxy));
+          } catch (_) { /* undici optional */ }
+        }
+        res = await fetch(current, fetchOpts);
+        if (fetchOpts.dispatcher && typeof fetchOpts.dispatcher.close === 'function') {
+          fetchOpts.dispatcher.close().catch(() => {});
+        }
       } catch (err) {
         lastError = String((err && (err.cause && err.cause.code)) || err.message || err).slice(0, 80);
         return { text: '', url: current };
@@ -2735,6 +2749,7 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
           url: current,
           notModified: true,
           cachedRoutes: entry ? entry.routes : [],
+          cachedScriptUrls: entry && Array.isArray(entry.scriptUrls) ? entry.scriptUrls : [],
         };
       }
       if ([301, 302, 303, 307, 308].includes(Number(res.status))) {
@@ -2783,7 +2798,7 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
   const acceptRoute = (absolute) => {
     let parsed;
     try { parsed = new URL(absolute); } catch (_) { return false; }
-    if (!validateDiscoveredHost(parsed.hostname, apex, exactHost)) return false;
+    if (!validateDiscoveredHost(parsed.hostname, apex, exactHost).ok) return false;
     if (!scopeGate(absolute)) return false;
     if (seenPaths.has(absolute)) return false;
     seenPaths.add(absolute);
@@ -2794,10 +2809,13 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
   const absorb = (text, baseUrl) => {
     result.bytes += text.length;
     const accepted = [];
-    for (const route of jsMine.extractPaths(text, { limit: 400 })) {
+    for (const route of jsMine.extractPaths(text, { limit: 400, preserveQuery: true, expandTemplates: true })) {
       let absolute;
       try { absolute = new URL(route, baseUrl).toString(); } catch (_) { continue; }
       if (acceptRoute(absolute)) accepted.push(absolute);
+    }
+    for (const rawUrl of jsMine.extractUrls(text)) {
+      if (acceptRoute(rawUrl)) accepted.push(rawUrl);
     }
     return accepted;
   };
@@ -2813,23 +2831,38 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
   };
 
   /* The pages themselves first: inline scripts and a manifest live there. */
-  for (const pageUrl of pageCandidates.slice(0, 4)) {
+  for (const pageUrl of pageCandidates.slice(0, 6)) {
     if (result.scripts >= MINE_MAX_SCRIPTS) break;
     const page = await fetchText(pageUrl);
+    let scriptsForPage = [];
     if (page.notModified) {
       result.cached += 1;
       absorbCached(page.cachedRoutes, page.url);
-      continue;
-    }
-    if (!page.text) {
+      if (options.revalidateBundles !== true) continue;
+      scriptsForPage = Array.isArray(page.cachedScriptUrls) ? page.cachedScriptUrls : [];
+    } else if (!page.text) {
       if (budget.exhausted) break;
       continue;
+    } else {
+      result.pages += 1;
+      result.scripts += 1;
+      const pageRoutes = absorb(page.text, page.url);
+      const nextInfo = jsMine.nextManifestRoutes(page.text, page.url);
+      for (const r of nextInfo.routes) {
+        try {
+          const abs = new URL(r, page.url).toString();
+          if (acceptRoute(abs)) pageRoutes.push(abs);
+        } catch (_) { /* ignore */ }
+      }
+      scriptsForPage = [...new Set([...nextInfo.manifests, ...jsMine.scriptUrls(page.text, page.url)])];
+      if (cache) cache.save(page.url, {
+        etag: page.etag,
+        lastModified: page.lastModified,
+        routes: pageRoutes,
+        scriptUrls: scriptsForPage.slice(0, 20),
+      });
     }
-    result.pages += 1;
-    result.scripts += 1;
-    const pageRoutes = absorb(page.text, page.url);
-    if (cache) cache.save(page.url, { etag: page.etag, lastModified: page.lastModified, routes: pageRoutes });
-    for (const scriptUrl of jsMine.scriptUrls(page.text, page.url).slice(0, 6)) {
+    for (const scriptUrl of scriptsForPage.slice(0, 10)) {
       /* Check the cap BEFORE fetching the next bundle. The old loop fetched
          first and checked after, so a 12-script cap could read 13 sources. */
       if (result.scripts >= MINE_MAX_SCRIPTS || budget.exhausted) break;
@@ -2846,6 +2879,13 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
       result.bundles += 1;
       result.scripts += 1;
       let bundleRoutes = absorb(bundle.text, bundle.url);
+      const manifestRoutes = jsMine.nextManifestRoutes(bundle.text, bundle.url).routes;
+      for (const r of manifestRoutes) {
+        try {
+          const abs = new URL(r, bundle.url).toString();
+          if (acceptRoute(abs)) bundleRoutes.push(abs);
+        } catch (_) { /* ignore */ }
+      }
 
       /* Source map: un-minified original, and the richest source of routes. */
       const mapUrl = jsMine.sourceMapFor(bundle.text, bundle.url);
@@ -3732,7 +3772,7 @@ async function runPipeline(scan, target) {
         const harvestWanted = options.netHarvest === true
           || (options.netHarvestAuto !== false && (endpoints.length < 5 || parameterised < 5));
     let harvested = null;
-    if (harvestWanted && !options.proxy && live.length) {
+    if (harvestWanted && live.length) {
       try {
         const headerMap = {};
         for (const line of options.headers || []) {
@@ -3741,13 +3781,14 @@ async function runPipeline(scan, target) {
         }
         harvested = await netHarvest.harvest({
           urls: live.slice(0, 3).map((row) => row.url),
-          launch: () => browserLauncher.launch(),
+          launch: () => browserLauncher.launch(options.proxy ? { proxy: options.proxy } : {}),
           allowUrl,
           maxPages: 3,
           maxRequests: 200,
           timeoutMs: 12_000,
           waitMs: 3500,
           headers: headerMap,
+          userAgent: DEFAULT_USER_AGENT,
         });
         const fresh = (harvested.endpoints || []).filter((url) => !endpoints.includes(url));
                 endpoints.push(...fresh);
@@ -4151,6 +4192,7 @@ async function runPipeline(scan, target) {
         allFamilies: INJECT_FAMILIES,
         meta: INJECT_META,
         budget: scriptBudget,
+        surface: scan.surface || null,
       });
       scan.scriptStageRan = Boolean(scriptResult.ok);
       stageState(scan.id, 'script', scriptResult.ok ? 'done' : 'skipped', {
@@ -5241,10 +5283,51 @@ app.use(
         return cb(null, false);
       }
     },
-    methods: ['GET', 'POST', 'PATCH'],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE'],
     allowedHeaders: ['Content-Type', 'X-Nexus-Token'],
   })
 );
+
+/* ---- load shedder (fixed window, per remote address) ---- */
+const rateBuckets = new Map();
+app.use((req, res, next) => {
+  /* /mcp enforces its own per-token rate limit inside lib/mcp-bridge.js. */
+  if (req.path === '/mcp') return next();
+  const key = req.ip || 'local';
+  const now = Date.now();
+  const windowStart = Math.floor(now / 60000);
+  if (rateBuckets.size > 500) {
+    for (const [k, v] of rateBuckets) {
+      if (v.window !== windowStart) rateBuckets.delete(k);
+    }
+  }
+  const bucket = rateBuckets.get(key);
+  if (!bucket || bucket.window !== windowStart) {
+    rateBuckets.set(key, { window: windowStart, count: 1 });
+    return next();
+  }
+  bucket.count += 1;
+  if (bucket.count > RATE_LIMIT_PER_MIN) {
+    res.setHeader('Retry-After', '60');
+    return res.status(429).json({ ok: false, error: 'RATE_LIMITED', detail: 'slow down' });
+  }
+  next();
+});
+
+/* ---- optional shared-secret gate for mutating routes ---- */
+app.use((req, res, next) => {
+  if (!API_TOKEN) return next();
+  /* /mcp authenticates with its own dedicated ARTEX_BRIDGE_TOKEN Bearer. */
+  if (req.path === '/mcp') return next();
+  if (req.method === 'GET' || req.path === '/api/health') return next();
+  const provided = req.get('x-nexus-token') || '';
+  const a = Buffer.from(provided);
+  const b = Buffer.from(API_TOKEN);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
+  }
+  next();
+});
 
 /* ------------------------------ imported scope ----------------------------- *
  * The CSV import gets its own parser: a program with a few thousand rows is
@@ -5348,6 +5431,15 @@ app.delete('/api/scope/presets/:slug', (req, res) => {
  * own Bearer token. It never starts a scan and never writes a review.
  * ------------------------------------------------------------------------ */
 const mcpBridge = require('./lib/mcp-bridge');
+const artexClient = require('./lib/artex-client');
+const redactor = require('./lib/redact');
+
+const artexUpstream = artexClient.createClient({
+  url: ARTEX_URL,
+  token: process.env.ARTEX_TOKEN || '',
+  username: process.env.ARTEX_USER || '',
+  password: process.env.ARTEX_PASSWORD || '',
+});
 
 const toolError = (code, detail) => {
   const err = new Error(detail || code);
@@ -5355,9 +5447,147 @@ const toolError = (code, detail) => {
   return err;
 };
 
+function buildScanSurfacePayload(scanId, { kind = '', limit = 60 } = {}) {
+  const scan = store.getScan(String(scanId));
+  if (!scan) return null;
+  const target = store.getTarget(scan.target_id);
+  const maxRows = Math.max(1, Math.min(200, Number(limit) || 60));
+  const wantKind = String(kind || '').trim().toLowerCase();
+
+  const assets = store.assetsForTarget(scan.target_id, 500) || [];
+  const liveHosts = [...new Set(
+    assets
+      .filter((a) => ['live', 'host', 'subdomain', 'url'].includes(String(a.kind || '').toLowerCase()))
+      .map((a) => redactor.scrub(String(a.value || '')))
+      .filter(Boolean)
+  )].slice(0, maxRows);
+
+  const endpointsFile = path.join(LOG_DIR, `${scan.id}.endpoints.txt`);
+  let endpoints = [];
+  if (fs.existsSync(endpointsFile)) {
+    try {
+      endpoints = fs.readFileSync(endpointsFile, 'utf8')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^https?:\/\//i.test(line))
+        .map((line) => redactor.scrub(line));
+    } catch (_) { endpoints = []; }
+  }
+  if (!endpoints.length) {
+    endpoints = assets
+      .filter((a) => String(a.kind || '') === 'endpoint' || /^https?:\/\//i.test(String(a.value || '')))
+      .map((a) => redactor.scrub(String(a.value || '')))
+      .filter(Boolean);
+  }
+  endpoints = [...new Set(endpoints)].slice(0, maxRows);
+
+  let points = [];
+  let surfaceCounts = { total: 0, query: 0, bodyJson: 0, bodyForm: 0, graphql: 0, pathIds: 0 };
+  const surfaceFile = path.join(LOG_DIR, `${scan.id}.surface.json`);
+  if (fs.existsSync(surfaceFile)) {
+    try {
+      const doc = JSON.parse(fs.readFileSync(surfaceFile, 'utf8'));
+      if (doc && doc.counts && typeof doc.counts === 'object') surfaceCounts = doc.counts;
+      if (doc && Array.isArray(doc.points)) {
+        points = doc.points
+          .filter((p) => !wantKind || String(p.in || '').toLowerCase() === wantKind)
+          .slice(0, maxRows)
+          .map((p) => ({
+            url: redactor.scrub(String(p.url || '')),
+            method: String(p.method || 'GET').toUpperCase(),
+            in: String(p.in || 'query'),
+            param: redactor.scrub(String(p.param || '')),
+            contentType: p.contentType ? String(p.contentType).slice(0, 80) : null,
+            operationName: p.operationName ? String(p.operationName).slice(0, 80) : null,
+          }));
+      }
+    } catch (_) { /* ignore malformed artifact */ }
+  }
+
+  return {
+    scan: {
+      id: scan.id,
+      status: scan.status || null,
+      target: (target && target.apex_domain) || scan.target || null,
+    },
+    liveHosts,
+    endpoints,
+    points,
+    counts: {
+      liveHosts: liveHosts.length,
+      endpoints: endpoints.length,
+      points: points.length,
+      surface: surfaceCounts,
+    },
+  };
+}
+
+function buildTargetProfilePayload({ scanId = '', target: targetInput = '' } = {}) {
+  let targetRecord = null;
+  let scanRecord = null;
+  if (scanId) {
+    scanRecord = store.getScan(String(scanId));
+    if (!scanRecord) return null;
+    targetRecord = store.getTarget(scanRecord.target_id);
+  } else if (targetInput) {
+    targetRecord = store.getTargetByDomain(String(targetInput).trim().toLowerCase());
+    if (!targetRecord) return null;
+  } else {
+    return null;
+  }
+  if (!targetRecord) return null;
+
+  const globalScope = currentScope();
+  const imported = scopeTargets.readDoc();
+  const domain = String(targetRecord.apex_domain || '').toLowerCase();
+  const matchingImported = (imported.entries || [])
+    .filter((e) => {
+      const h = String(e.host || '').toLowerCase().replace(/^\*\./, '');
+      return h && (domain === h || domain.endsWith(`.${h}`) || h.endsWith(`.${domain}`));
+    })
+    .slice(0, 60)
+    .map((e) => ({ type: e.type, host: e.host, pathPrefix: e.pathPrefix || null, scannable: Boolean(e.scannable) }));
+
+  const experiments = scanRecord
+    ? store.experimentsForScan(scanRecord.id, 300)
+    : (store.raw ? store.raw.prepare('SELECT detector, outcome, response_class, reason FROM experiments WHERE target_id = ? ORDER BY id DESC LIMIT 200').all(targetRecord.id) : []);
+  const filteredDetectors = [...new Set(experiments.filter((e) => e.outcome === 'filtered').map((e) => e.detector))];
+  const throttledDetectors = [...new Set(experiments.filter((e) => e.outcome === 'throttled').map((e) => e.detector))];
+
+  let targetTraits = [];
+  try {
+    if (store.raw) {
+      targetTraits = store.raw.prepare('SELECT trait, value, confidence, observed_at FROM target_traits WHERE target_id = ? ORDER BY observed_at DESC LIMIT 40').all(targetRecord.id);
+    }
+  } catch (_) { targetTraits = []; }
+
+  return {
+    target: {
+      id: targetRecord.id,
+      apex_domain: targetRecord.apex_domain,
+      wildcard_scope: Boolean(targetRecord.wildcard_scope),
+      default_ports: targetRecord.default_ports || null,
+    },
+    scope: {
+      outOfScope: globalScope.outOfScope,
+      blockedCidrs: globalScope.blockedCidrs,
+      importedEnforced: Boolean(imported.enforced),
+      importedSource: imported.source || null,
+      importedMatches: matchingImported,
+    },
+    waf: {
+      filteredDetectors,
+      throttledDetectors,
+      knownWafGaps: waf.summary(),
+    },
+    traits: targetTraits,
+  };
+}
+
 const artexBridge = mcpBridge.create({
   token: ARTEX_BRIDGE_TOKEN,
   version: require('./package.json').version,
+  rateLimitPerMin: Number(process.env.NEXUS_MCP_RATE_LIMIT || mcpBridge.DEFAULT_RATE_LIMIT),
   audit: (event, detail) => store.audit(event, detail),
   tools: [
     {
@@ -5542,6 +5772,113 @@ const artexBridge = mcpBridge.create({
         };
       },
     },
+    {
+      name: 'nexus_scan_surface',
+      description: 'Read discovered live hosts, ranked endpoints, and mined injectable surface (JSON body, form, GraphQL variables, path IDs) for one scan. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scanId: { type: 'string', description: 'Nexus scan id' },
+          kind: { type: 'string', description: 'optional surface filter: query, body-json, body-form, graphql-variables, path-id' },
+          limit: { type: 'integer', minimum: 1, maximum: 200, description: 'max rows per section (default 60)' },
+        },
+        required: ['scanId'],
+        additionalProperties: false,
+      },
+      handler: async ({ scanId, kind, limit }) => {
+        if (!scanId || typeof scanId !== 'string') throw toolError('INVALID_SCAN_ID');
+        const payload = buildScanSurfacePayload(scanId, { kind, limit });
+        if (!payload) throw toolError('SCAN_NOT_FOUND');
+        return payload;
+      },
+    },
+    {
+      name: 'nexus_target_profile',
+      description: 'Read target scope rules, imported program scope matches, WAF/edge observations, and target traits. Call before probing to stay strictly in scope. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scanId: { type: 'string', description: 'Nexus scan id (or pass target)' },
+          target: { type: 'string', description: 'Target apex domain (if scanId is omitted)' },
+        },
+        additionalProperties: false,
+      },
+      handler: async ({ scanId, target }) => {
+        if (!scanId && !target) throw toolError('TARGET_OR_SCAN_REQUIRED', 'provide scanId or target');
+        const profile = buildTargetProfilePayload({ scanId, target });
+        if (!profile) throw toolError('TARGET_NOT_FOUND');
+        return profile;
+      },
+    },
+    {
+      name: 'nexus_finding_repro',
+      description: 'Build a deterministic reproduction recipe (curl command, baseline/test/control refs, steps, honest retention limits) for one finding. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          findingId: { type: 'integer', minimum: 1, description: 'Nexus finding id' },
+        },
+        required: ['findingId'],
+        additionalProperties: false,
+      },
+      handler: async ({ findingId }) => {
+        const id = Number(findingId);
+        if (!Number.isInteger(id) || id <= 0) throw toolError('INVALID_FINDING_ID');
+        const finding = store.getFinding(id);
+        if (!finding) throw toolError('FINDING_NOT_FOUND');
+        const latestExp = store.latestExperiment(id);
+        const recipe = reproLib.buildRepro(finding, latestExp);
+        return {
+          ...recipe,
+          markdown: reproLib.toMarkdown(recipe),
+        };
+      },
+    },
+    {
+      name: 'nexus_payload_pack',
+      description: 'Return lab-verified payloads from Nexus hunt library for a vulnerability family plus relevant WAF gap notes. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          family: { type: 'string', description: 'Vulnerability family id (e.g. xss, sqli, ssrf, ssti, lfi, jwt, graphql, proto, cors, bypass_403)' },
+          waf: { type: 'string', description: 'Optional WAF/CDN name filter (e.g. f5, imperva, akamai, cloudflare)' },
+          limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max payloads to return (default 20)' },
+        },
+        required: ['family'],
+        additionalProperties: false,
+      },
+      handler: async ({ family, waf: wafFilter, limit }) => {
+        const famId = String(family || '').trim().toLowerCase();
+        const meta = hunt.familyById(famId);
+        if (!meta) {
+          throw toolError('UNKNOWN_FAMILY', `unknown family "${famId}"; available: ${hunt.families().map((f) => f.id).join(', ')}`);
+        }
+        const n = Math.max(1, Math.min(50, Number(limit) || 20));
+        const payloads = hunt.search({ family: famId }).slice(0, n);
+        const wafNeedle = String(wafFilter || '').trim().toLowerCase();
+        const gaps = (waf.gaps() || [])
+          .filter((g) => !wafNeedle || String(g.waf || '').toLowerCase().includes(wafNeedle) || String(g.title || '').toLowerCase().includes(wafNeedle))
+          .slice(0, 6)
+          .map((g) => ({ id: g.id, waf: g.waf, severity: g.severity, title: g.title, why: g.why, test: g.test }));
+        return {
+          family: {
+            id: meta.id,
+            label: meta.label,
+            cwe: meta.cwe || null,
+            severity: meta.severity || null,
+            where: meta.where || null,
+            confirm: meta.confirm || null,
+          },
+          count: payloads.length,
+          payloads,
+          wafGaps: gaps,
+        };
+      },
+    },
   ],
 });
 
@@ -5560,8 +5897,22 @@ app.post('/mcp', mcpJson, async (req, res) => {
   return res.status(result.status).json(result.body);
 });
 
+app.delete('/mcp', (req, res) => {
+  if (!ARTEX_BRIDGE_TOKEN) {
+    return res.status(404).json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'ARTEX bridge is disabled' } });
+  }
+  if (!mcpBridge.timingEqual(mcpBridge.bearer(req.get('authorization') || ''), ARTEX_BRIDGE_TOKEN)) {
+    return res.status(401).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'unauthorized' } });
+  }
+  const sid = req.get('mcp-session-id') || '';
+  if (!sid || !artexBridge.closeSession(sid)) {
+    return res.status(404).json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'unknown session' } });
+  }
+  return res.status(204).end();
+});
+
 /* Express's body parser errors otherwise reach the generic handler and become
-   a 500. A 413 with the cap named is the honest answer. */
+   a 500. Return honest JSON-RPC errors for 413 (cap) and 400 (parse error). */
 app.use('/mcp', (err, req, res, next) => {
   if (err && (err.type === 'entity.too.large' || err.status === 413)) {
     return res.status(413).json({
@@ -5570,17 +5921,25 @@ app.use('/mcp', (err, req, res, next) => {
       error: { code: -32600, message: `request body exceeds ${mcpBridge.MAX_BODY_BYTES} bytes` },
     });
   }
+  if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400))) {
+    return res.status(400).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32700, message: 'parse error: invalid JSON' },
+    });
+  }
   return next(err);
 });
 
 /* A real protocol self-test: initialize then tools/list through the same handler
-   the MCP client uses. It never returns the token and never starts a scan. */
+   the MCP client uses. Cleans up its temporary session so it never leaks. */
 app.get('/api/artex/test', async (req, res) => {
   if (!ARTEX_BRIDGE_TOKEN) {
     return res.status(409).json({ ok: false, error: 'BRIDGE_DISABLED', detail: 'set ARTEX_BRIDGE_TOKEN first' });
   }
   const started = Date.now();
   const authorization = `Bearer ${ARTEX_BRIDGE_TOKEN}`;
+  let tempSessionId = null;
   try {
     const init = await artexBridge.handle({
       authorization,
@@ -5589,6 +5948,7 @@ app.get('/api/artex/test', async (req, res) => {
     if (init.status !== 200 || !init.sessionId) {
       return res.status(502).json({ ok: false, error: 'INIT_FAILED', detail: init.body });
     }
+    tempSessionId = init.sessionId;
     const list = await artexBridge.handle({
       authorization,
       sessionId: init.sessionId,
@@ -5607,6 +5967,8 @@ app.get('/api/artex/test', async (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ ok: false, error: 'SELF_TEST_FAILED', detail: String(err.message || err).slice(0, 300) });
+  } finally {
+    if (tempSessionId) artexBridge.closeSession(tempSessionId);
   }
 });
 
@@ -5617,50 +5979,186 @@ app.get('/api/artex/status', (req, res) => {
     ...status,
     endpoint: '/mcp',
     upstream: {
-      configured: Boolean(ARTEX_URL),
-      url: ARTEX_URL || null,
-      mode: 'rest-read-not-wired',
+      ...artexUpstream.statusSummary(),
+      linksCount: artexClient.readLinks().length,
     },
   });
 });
 
 app.use(express.json({ limit: '128kb' }));
 
-/* ---- load shedder (fixed window, per remote address) ---- */
-const rateBuckets = new Map();
-app.use((req, res, next) => {
-  const key = req.ip || 'local';
-  const now = Date.now();
-  const windowStart = Math.floor(now / 60000);
-  const bucket = rateBuckets.get(key);
-  if (!bucket || bucket.window !== windowStart) {
-    rateBuckets.set(key, { window: windowStart, count: 1 });
-    return next();
-  }
-  bucket.count += 1;
-  if (bucket.count > RATE_LIMIT_PER_MIN) {
-    res.setHeader('Retry-After', '60');
-    return res.status(429).json({ ok: false, error: 'RATE_LIMITED', detail: 'slow down' });
-  }
-  next();
-});
-
-/* ---- optional shared-secret gate for mutating routes ---- */
-app.use((req, res, next) => {
-  if (!API_TOKEN) return next();
-  if (req.method === 'GET' || req.path === '/api/health') return next();
-  const provided = req.get('x-nexus-token') || '';
-  const a = Buffer.from(provided);
-  const b = Buffer.from(API_TOKEN);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return res.status(401).json({ ok: false, error: 'UNAUTHORIZED' });
-  }
-  next();
-});
-
 app.use(express.static(PUBLIC_DIR, { extensions: ['html'], dotfiles: 'deny', index: 'index.html' }));
 
 const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+/* -------------------- Nexus -> ARTEX handoff & reconciliation ------------ */
+
+app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
+  const scanId = String(req.params.id || '');
+  const scan = store.getScan(scanId);
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  const target = store.getTarget(scan.target_id);
+  const coverage = await scanCoverageLedger(scanId);
+  const surface = buildScanSurfacePayload(scanId, { limit: 80 });
+  const candidates = candidatesPayload(scanId, 50);
+  const profile = buildTargetProfilePayload({ scanId });
+  const focus = String(req.query.focus || 'gaps');
+  const bundle = artexClient.buildHandoffBundle({
+    scan,
+    target,
+    coverage,
+    surface,
+    candidates,
+    scope: profile ? profile.scope : null,
+    focus,
+  });
+  if (String(req.query.format || '').toLowerCase() === 'markdown') {
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    return res.send(artexClient.handoffBundleToMarkdown(bundle));
+  }
+  return res.json({ ok: true, bundle, markdown: artexClient.handoffBundleToMarkdown(bundle) });
+}));
+
+app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
+  const { scanId, focus = 'gaps', goal = '', pushAssets = true, timeoutSeconds = 3600 } = req.body || {};
+  if (!scanId || typeof scanId !== 'string') {
+    return res.status(400).json({ ok: false, error: 'INVALID_SCAN_ID' });
+  }
+  const scan = store.getScan(scanId);
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  if (!artexUpstream.configured()) {
+    return res.status(409).json({
+      ok: false,
+      error: 'ARTEX_URL_UNSET',
+      detail: 'Set ARTEX_URL and ARTEX_TOKEN (or use GET /api/scans/:id/artex-bundle for manual handoff).',
+    });
+  }
+  const target = store.getTarget(scan.target_id);
+  const coverage = await scanCoverageLedger(scanId);
+  const surface = buildScanSurfacePayload(scanId, { limit: 80 });
+  const candidates = candidatesPayload(scanId, 50);
+  const profile = buildTargetProfilePayload({ scanId });
+  const bundle = artexClient.buildHandoffBundle({
+    scan,
+    target,
+    coverage,
+    surface,
+    candidates,
+    scope: profile ? profile.scope : null,
+    focus,
+  });
+  const taskName = `Nexus: ${bundle.scan.target} (${focus})`;
+  const taskDescription = [
+    `Scan ID: ${scan.id}`,
+    `Coverage: ${bundle.scan.headline || 'n/a'}`,
+    `Untested gaps (${bundle.gaps.untested.length}): ${bundle.gaps.untested.slice(0, 12).join(', ') || 'none'}`,
+  ].join('\n');
+
+  const created = await artexUpstream.createTask({
+    name: taskName,
+    description: taskDescription,
+    goal: String(goal || '').trim() || bundle.goal,
+    timeoutSeconds,
+  });
+  if (!created.ok) {
+    return res.status(created.status >= 400 ? created.status : 502).json({
+      ok: false,
+      error: created.error,
+      detail: created.detail,
+    });
+  }
+  const taskObj = (created.data && (created.data.task || created.data)) || {};
+  const taskId = taskObj.id || taskObj.task_id || taskObj.uuid || '';
+
+  let assetsPushed = 0;
+  let assetPushError = null;
+  if (pushAssets !== false && taskId) {
+    const assetList = [
+      ...(bundle.surface.liveHosts || []).map((v) => ({ type: 'host', value: v })),
+      ...(bundle.surface.endpoints || []).slice(0, 50).map((v) => ({ type: 'url', value: v })),
+    ];
+    if (assetList.length) {
+      const pushed = await artexUpstream.pushTaskAssets(taskId, assetList);
+      if (pushed.ok) assetsPushed = assetList.length;
+      else assetPushError = `${pushed.error}: ${pushed.detail}`;
+    }
+  }
+
+  const link = artexClient.saveLink({
+    scanId: scan.id,
+    taskId,
+    taskName,
+    target: bundle.scan.target,
+    focus: bundle.focus,
+    assetsPushed,
+    assetPushError,
+  });
+  try {
+    store.audit('artex.handoff', { scanId: scan.id, taskId, focus: bundle.focus, assetsPushed, assetPushError });
+  } catch (_) { /* best effort */ }
+
+  return res.status(201).json({
+    ok: true,
+    task: taskObj,
+    link,
+    assetsPushed,
+    assetPushError,
+  });
+}));
+
+app.get('/api/artex/tasks', asyncRoute(async (req, res) => {
+  const links = artexClient.readLinks();
+  if (!artexUpstream.configured()) {
+    return res.json({ ok: true, upstream: artexUpstream.statusSummary(), tasks: [], links });
+  }
+  const listed = await artexUpstream.listTasks();
+  if (!listed.ok) {
+    return res.status(listed.status >= 400 ? listed.status : 502).json({
+      ok: false,
+      error: listed.error,
+      detail: listed.detail,
+      links,
+    });
+  }
+  const tasks = Array.isArray(listed.data) ? listed.data : (listed.data && listed.data.tasks) || [];
+  return res.json({ ok: true, upstream: artexUpstream.statusSummary(), tasks, links });
+}));
+
+app.get('/api/artex/tasks/:id/reconcile', asyncRoute(async (req, res) => {
+  const taskId = String(req.params.id || '').trim();
+  if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+  if (!artexUpstream.configured()) {
+    return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+  }
+  const [findingsRes, coverageRes] = await Promise.all([
+    artexUpstream.taskFindings(taskId),
+    artexUpstream.taskCoverage(taskId),
+  ]);
+  if (!findingsRes.ok) {
+    return res.status(findingsRes.status >= 400 ? findingsRes.status : 502).json({
+      ok: false,
+      error: findingsRes.error,
+      detail: findingsRes.detail,
+    });
+  }
+  const artexFindings = Array.isArray(findingsRes.data)
+    ? findingsRes.data
+    : (findingsRes.data && findingsRes.data.findings) || [];
+
+  const scanIdParam = String(req.query.scanId || '').trim();
+  const link = artexClient.readLinks().find((row) => String(row.taskId) === taskId);
+  const scanId = scanIdParam || (link && link.scanId) || '';
+  const nexusFindings = scanId ? store.allFindingsForScan(scanId) : store.allFindings(500);
+  const reconciliation = artexClient.reconcileFindings(nexusFindings, artexFindings);
+
+  return res.json({
+    ok: true,
+    taskId,
+    scanId: scanId || null,
+    coverage: coverageRes.ok ? coverageRes.data : null,
+    ...reconciliation,
+  });
+}));
 
 app.get('/api/health', (req, res) => {
   res.json({

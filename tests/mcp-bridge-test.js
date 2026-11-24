@@ -260,13 +260,13 @@ function waitHealth() {
 
     const status = await get('/api/artex/status');
     check('status route answers', status.status === 200 && status.json.ok === true);
-    check('status names exactly five read-only tools', status.json.tools.length === 5
+    check('status names exactly nine read-only tools', status.json.tools.length === 9
       && status.json.tools.every((tool) => tool.readOnly === true));
     check('status never returns the token', !JSON.stringify(status.json).includes(TOKEN));
 
     const selfTest = await get('/api/artex/test');
-    check('the self-test initializes and lists five tools', selfTest.status === 200
-      && selfTest.json.ok === true && selfTest.json.tools.length === 5);
+    check('the self-test initializes and lists nine tools', selfTest.status === 200
+      && selfTest.json.ok === true && selfTest.json.tools.length === 9);
     check('the self-test never returns the token', !JSON.stringify(selfTest.json).includes(TOKEN));
 
     const init = await post('/mcp', {
@@ -282,8 +282,9 @@ function waitHealth() {
       'mcp-session-id': session,
     });
     const names = (list.json.result.tools || []).map((tool) => tool.name).sort();
-    check('tools/list exposes the five read-only tools', names.join(',') === [
-      'nexus_findings', 'nexus_reconstruct', 'nexus_scan_candidates', 'nexus_scan_coverage', 'nexus_scan_list',
+    check('tools/list exposes the nine read-only tools', names.join(',') === [
+      'nexus_finding_repro', 'nexus_findings', 'nexus_payload_pack', 'nexus_reconstruct',
+      'nexus_scan_candidates', 'nexus_scan_coverage', 'nexus_scan_list', 'nexus_scan_surface', 'nexus_target_profile',
     ].join(','));
 
     const scanList = await post('/mcp', {
@@ -332,6 +333,34 @@ function waitHealth() {
       reconstructDoc.evidence_summary.conflict === true
       && reconstructDoc.evidence_summary.observation.outcome === 'proven'
       && reconstructDoc.evidence_summary.review.assessment === 'refuted');
+
+    const surface = await post('/mcp', {
+      jsonrpc: '2.0', id: 20, method: 'tools/call',
+      params: { name: 'nexus_scan_surface', arguments: { scanId, limit: 20 } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const surfaceDoc = JSON.parse(surface.json.result.content[0].text);
+    check('surface tool returns scan target and counts', surfaceDoc.scan.id === scanId && surfaceDoc.counts != null);
+
+    const profile = await post('/mcp', {
+      jsonrpc: '2.0', id: 21, method: 'tools/call',
+      params: { name: 'nexus_target_profile', arguments: { scanId } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const profileDoc = JSON.parse(profile.json.result.content[0].text);
+    check('target profile returns scope and WAF summary', profileDoc.target.apex_domain === 'artex.example' && Array.isArray(profileDoc.scope.outOfScope));
+
+    const repro = await post('/mcp', {
+      jsonrpc: '2.0', id: 22, method: 'tools/call',
+      params: { name: 'nexus_finding_repro', arguments: { findingId: refuted.id } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const reproDoc = JSON.parse(repro.json.result.content[0].text);
+    check('finding repro returns curl and markdown', Array.isArray(reproDoc.curls) && reproDoc.curls.length >= 1 && /Reproduction/.test(reproDoc.markdown));
+
+    const pack = await post('/mcp', {
+      jsonrpc: '2.0', id: 23, method: 'tools/call',
+      params: { name: 'nexus_payload_pack', arguments: { family: 'xss', limit: 5 } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const packDoc = JSON.parse(pack.json.result.content[0].text);
+    check('payload pack returns verified family payloads', packDoc.family.id === 'xss' && packDoc.payloads.length === 5);
 
     const missing = await post('/mcp', {
       jsonrpc: '2.0', id: 15, method: 'tools/call',

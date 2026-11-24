@@ -16,7 +16,7 @@ const asJson = process.argv.includes('--json');
 const dayIndex = process.argv.indexOf('--days');
 const days = dayIndex > -1 ? Math.max(1, Number(process.argv[dayIndex + 1]) || 3650) : 3650;
 
-const findings = store.listFindings(10000);
+const findings = store.allFindings(10000);
 const corpus = store.learningCorpus();
 const reasonCounts = store.reviewReasonCounts(days);
 const evidence = store.reviewEvidenceStats();
