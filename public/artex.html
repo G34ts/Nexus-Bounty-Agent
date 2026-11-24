@@ -32,6 +32,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
         Console
       </a>
+      <a href="#tutorial">Tutorial</a>
       <a href="#overview">Overview</a>
       <a href="#setup">Setup</a>
       <a href="#connect">Connect ARTEX</a>
@@ -46,7 +47,7 @@
     <div class="side-spacer"></div>
     <div class="side-card">
       <p class="side-card-title">Boundary</p>
-      <div class="status-row"><i class="dot ok"></i><span>Read-only MCP · 3 tools</span></div>
+      <div class="status-row"><i class="dot ok"></i><span>Read-only MCP · 5 tools</span></div>
       <div class="status-row"><i class="dot"></i><span>No start_scan · no review writes</span></div>
       <div class="status-row"><i class="dot"></i><span>No ARTEX findings imported</span></div>
       <p class="side-note">Nexus remains the reportability authority.</p>
@@ -71,7 +72,7 @@
         <h1>Nexus answers.<br /><em>ARTEX decides.</em></h1>
         <p class="lede">
           A read-only MCP bridge between a deterministic evidence ledger and an
-          LLM-driven planner. Three tools, one direction, no scan traffic from the
+          LLM-driven planner. Five tools, one direction, no scan traffic from the
           bridge.
         </p>
         <p class="docs-note">
@@ -82,6 +83,7 @@
       </section>
 
       <nav class="toc" aria-label="Contents">
+        <a href="#tutorial">Tutorial</a>
         <a href="#overview">Overview</a>
         <a href="#setup">Nexus setup</a>
         <a href="#connect">ARTEX setup</a>
@@ -93,6 +95,22 @@
         <a href="#troubleshoot">Troubleshooting</a>
         <a href="#next">Next</a>
       </nav>
+
+      <section id="tutorial" aria-labelledby="tutorial-title">
+        <h2 id="tutorial-title">Tutorial — first ARTEX task</h2>
+        <p>This is the shortest path from two running services to one worker reading the Nexus ledger.</p>
+        <ol class="steps">
+          <li><b>Start both services.</b> Nexus on <code>:3997</code> with <code>ARTEX_BRIDGE_TOKEN</code>, ARTEX on <code>:8787</code>. Check <code>/api/health</code> and <code>/api/ready</code>.</li>
+          <li><b>Add the LLM provider.</b> In ARTEX open <b>System → Models</b> (or <code>POST /api/llm/profiles</code>). Use an OpenAI-compatible base URL such as <code>http://localhost:20128/v1</code>, choose a model that answers <code>/api/llm/test</code>, and save the key. Free models share a small quota; if you see <code>FreeUsageLimitError</code>, pick another model or wait for the reset.</li>
+          <li><b>Register Nexus as an MCP server.</b> <b>System → MCP → Add remote server</b>: URL <code>http://127.0.0.1:3997/mcp</code>, header <code>Authorization: Bearer &lt;ARTEX_BRIDGE_TOKEN&gt;</code>, transport <b>Streamable HTTP</b>. Refresh and confirm five tools.</li>
+          <li><b>Grant visibility.</b> A registered server is not automatically visible to the worker. Read its id from <code>GET /api/mcp</code> and call <code>PUT /api/agents/worker/visibility</code> with <code>{"mcp":[3],"skill":[]}</code>; repeat for <code>planner</code>, <code>mainagent</code> and <code>goals</code>.</li>
+          <li><b>Create a task and chat.</b> Start a task with a tight goal, for example: <code>[targetless] Call nexus_scan_list with {"limit":5}; report the newest scan id and status only.</code> Then use the task chat: <i>“Use nexus_scan_list and show me the newest scan.”</i></li>
+          <li><b>Prove the call.</b> Open <b>Nexus → ARTEX</b> and check <b>Recent calls</b>; the same tool name, scan id, latency and <code>ok:true</code> must appear. A tool list alone is not an integration test.</li>
+        </ol>
+        <div class="callout">
+          <b>Rule of thumb.</b> Nexus answers; ARTEX plans. Do not ask ARTEX to write a Nexus verdict or start a Nexus scan. Those remain outside the bridge.
+        </div>
+      </section>
 
       <section id="overview" aria-labelledby="overview-title">
         <h2 id="overview-title">Overview</h2>
@@ -147,7 +165,7 @@
         <pre class="cmd">› curl -s http://127.0.0.1:3000/api/artex/status
 › curl -s http://127.0.0.1:3000/api/artex/test</pre>
         <p>
-          <code>enabled</code> must be true, the tool list must have three entries, and
+          <code>enabled</code> must be true, the tool list must have five entries, and
           no response may contain the token. The self-test only proves Nexus can talk to
           its own handler; it does not prove ARTEX can reach the URL.
         </p>
@@ -170,7 +188,7 @@
               <tr><td>URL</td><td><code>http://host.docker.internal:3000/mcp</code> (Docker Desktop) or the Docker bridge gateway on Linux</td></tr>
               <tr><td>Header</td><td><code>Authorization: Bearer &lt;ARTEX_BRIDGE_TOKEN&gt;</code></td></tr>
               <tr><td>Transport</td><td>Streamable HTTP. This bridge does not serve a GET SSE stream.</td></tr>
-              <tr><td>Expected tools</td><td><code>nexus_scan_coverage</code>, <code>nexus_scan_candidates</code>, <code>nexus_reconstruct</code></td></tr>
+              <tr><td>Expected tools</td><td><code>nexus_scan_list</code>, <code>nexus_findings</code>, <code>nexus_scan_coverage</code>, <code>nexus_scan_candidates</code>, <code>nexus_reconstruct</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -194,7 +212,7 @@
         <code>http://127.0.0.1:8787</code>, finish <code>/setup</code>, then add Nexus under
         <b>System → MCP</b>. Verify with <code>/api/health</code> and <code>/api/ready</code>.</p>
         <div class="callout">
-          <b>Tested result.</b> The MCP page showed <code>nexus · HTTP · ok</code> with three
+          <b>Tested result.</b> The MCP page showed <code>nexus · HTTP · ok</code> with five
           tools, and a real <code>nexus_scan_coverage</code> call through ARTEX's own
           <code>mcphttp</code> client returned the live Nexus ledger in 241 ms. Use
           <code>start.bat</code> if you want the restart supervisor; it does not add
@@ -203,7 +221,7 @@
 
         <div class="callout">
           A passing Nexus self-test is not an ARTEX integration test. The proof is
-          ARTEX listing the three tools, then a worker calling one and the Nexus
+          ARTEX listing the five tools, then a worker calling one and the Nexus
           <b>Recent calls</b> table showing the invocation.
         </div>
       </section>
@@ -211,6 +229,24 @@
       <section id="tools" aria-labelledby="tools-title">
         <h2 id="tools-title">Tool reference</h2>
         <p>All tools are read-only. None of them contacts a target.</p>
+
+        <article class="tool">
+          <div class="tool-head"><h3>nexus_scan_list</h3><span class="tag">read-only</span></div>
+          <dl>
+            <dt>Input</dt><dd><code>{"limit":10}</code> · limit 1–100</dd>
+            <dt>Returns</dt><dd><code>count</code> and scans with id, status, stage, target, timestamps and findings (total/reportable/withheld)</dd>
+            <dt>Use</dt><dd>Let the planner choose a real scan before it asks for coverage. No scan id means no ledger to read.</dd>
+          </dl>
+        </article>
+
+        <article class="tool">
+          <div class="tool-head"><h3>nexus_findings</h3><span class="tag">read-only</span></div>
+          <dl>
+            <dt>Input</dt><dd><code>{"scanId":"scan_...","limit":50}</code> · limit 1–200</dd>
+            <dt>Returns</dt><dd>scan summary, counts (total/reportable/withheld), and per-finding id, severity, title, endpoint, lifecycle, triage, state, reportable</dd>
+            <dt>Use</dt><dd>Inspect a scan's rows without pulling raw evidence. Reportable is a Nexus decision; a row marked <code>false</code> is not a report claim.</dd>
+          </dl>
+        </article>
 
         <article class="tool">
           <div class="tool-head"><h3>nexus_scan_coverage</h3><span class="tag">read-only</span></div>
@@ -270,7 +306,7 @@
         <code>host.docker.internal</code> or <code>NEXUS_ALLOWED_HOSTS</code>.</p>
 
         <h3>Case E — ARTEX is not running</h3>
-        <p>The page shows ready, three tools, zero sessions, zero calls. Correct. Nothing
+        <p>The page shows ready, five tools, zero sessions, zero calls. Correct. Nothing
         is integrated until a worker calls a tool.</p>
 
         <h3>Case F — wrong or missing token</h3>
@@ -335,7 +371,7 @@
               <tr><td>Disabled by default</td><td>No token → <code>/mcp</code> 404, page disabled</td></tr>
               <tr><td>Sessions</td><td>In-memory, 30-minute TTL, bounded to 100, never persisted</td></tr>
               <tr><td>Body cap</td><td>256 KB, JSON-RPC 413 on overflow</td></tr>
-              <tr><td>Tools</td><td>Allowlist of three read-only handlers; no shell, no arbitrary URL fetch</td></tr>
+              <tr><td>Tools</td><td>Allowlist of five read-only handlers; no shell, no arbitrary URL fetch</td></tr>
               <tr><td>Audit</td><td>Tool name, scan id, success, duration; not full arguments</td></tr>
               <tr><td>Host guard</td><td>DNS-rebinding protection stays in front of <code>/mcp</code></td></tr>
               <tr><td>AGPL</td><td>ARTEX stays a separate process; no source copied into Nexus</td></tr>
@@ -370,7 +406,7 @@
 › curl -s http://127.0.0.1:3000/api/artex/test
 ›
 › # verify ARTEX
-&gt; System → MCP → refresh tools → expect three names
+&gt; System → MCP → refresh tools → expect five names
 &gt; run a worker that calls nexus_scan_coverage
 &gt; Nexus ARTEX page → Recent calls shows the invocation</pre>
         <p><b>Rotate:</b> stop Nexus, set a new token, start, update ARTEX's Bearer,

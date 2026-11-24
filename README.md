@@ -652,10 +652,11 @@ border, and that the walk columns actually differ.
 
 ### ARTEX bridge — read-only MCP
 
-ARTEX is a separate LLM-driven planner. Nexus exposes three read-only tools over
-`POST /mcp` — `nexus_scan_coverage`, `nexus_scan_candidates` and
-`nexus_reconstruct` — so an ARTEX worker can read the coverage ledger, the
-reportable/withheld split and one finding's attempt/review evidence before it
+ARTEX is a separate LLM-driven planner. Nexus exposes five read-only tools over
+`POST /mcp` — `nexus_scan_list`, `nexus_findings`, `nexus_scan_coverage`,
+`nexus_scan_candidates` and `nexus_reconstruct` — so an ARTEX worker can list
+scans, inspect findings, read the coverage ledger, the reportable/withheld split
+and one finding's attempt/review evidence before it
 spends a turn on its own scanner. Set `ARTEX_BRIDGE_TOKEN` to enable it; the
 **ARTEX** sidebar page shows setup, state, tool schemas, live previews and recent
 calls. Full setup, every case and troubleshooting: **[docs/ARTEX.md](docs/ARTEX.md)**

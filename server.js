@@ -5422,6 +5422,89 @@ const artexBridge = mcpBridge.create({
       },
     },
     {
+      name: 'nexus_scan_list',
+      description: 'List recent scans with status, target, stage, timestamps and finding counts. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer', minimum: 1, maximum: 100, description: 'scans to return (default 10)' },
+        },
+        additionalProperties: false,
+      },
+      handler: async ({ limit }) => {
+        const n = Math.max(1, Math.min(100, Number(limit) || 10));
+        const scans = store.listScans(n);
+        return {
+          count: scans.length,
+          scans: scans.map((scan) => {
+            const all = store.allFindingsForScan(scan.id);
+            const reportable = proofGate.reportable(all);
+            return {
+              id: scan.id,
+              status: scan.status || null,
+              stage: scan.stage || null,
+              target: scan.apex_domain || scan.target || null,
+              started_at: scan.started_at || null,
+              finished_at: scan.finished_at || null,
+              findings: {
+                total: all.length,
+                reportable: reportable.length,
+                withheld: all.length - reportable.length,
+              },
+            };
+          }),
+        };
+      },
+    },
+    {
+      name: 'nexus_findings',
+      description: 'List the findings of one scan with severity, endpoint, proof state and reportability. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scanId: { type: 'string', description: 'Nexus scan id' },
+          limit: { type: 'integer', minimum: 1, maximum: 200, description: 'rows to return (default 50)' },
+        },
+        required: ['scanId'],
+        additionalProperties: false,
+      },
+      handler: async ({ scanId, limit }) => {
+        if (!scanId || typeof scanId !== 'string') throw toolError('INVALID_SCAN_ID');
+        const scan = store.getScan(String(scanId));
+        if (!scan) throw toolError('SCAN_NOT_FOUND');
+        const all = store.allFindingsForScan(scan.id);
+        const reportable = proofGate.reportable(all);
+        const n = Math.max(1, Math.min(200, Number(limit) || 50));
+        const rows = all.slice(0, n).map((finding) => ({
+          id: finding.id,
+          severity: finding.severity || null,
+          title: finding.title || null,
+          endpoint: finding.endpoint || null,
+          lifecycle: finding.lifecycle || null,
+          triage: finding.triage || null,
+          state: proofGate.stateOf(finding),
+          reportable: proofGate.isReportable(finding),
+        }));
+        return {
+          scan: {
+            id: scan.id,
+            status: scan.status || null,
+            stage: scan.stage || null,
+            target: scan.apex_domain || scan.target || null,
+          },
+          counts: {
+            total: all.length,
+            reportable: reportable.length,
+            withheld: all.length - reportable.length,
+          },
+          findings: rows,
+          truncated: all.length > rows.length,
+        };
+      },
+    },
+    {
       name: 'nexus_reconstruct',
       description: 'Read one finding and its recorded attempt/review evidence summary. Reports conflicts and missing references. Read-only.',
       readOnly: true,

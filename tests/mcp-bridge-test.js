@@ -260,13 +260,13 @@ function waitHealth() {
 
     const status = await get('/api/artex/status');
     check('status route answers', status.status === 200 && status.json.ok === true);
-    check('status names exactly three read-only tools', status.json.tools.length === 3
+    check('status names exactly five read-only tools', status.json.tools.length === 5
       && status.json.tools.every((tool) => tool.readOnly === true));
     check('status never returns the token', !JSON.stringify(status.json).includes(TOKEN));
 
     const selfTest = await get('/api/artex/test');
-    check('the self-test initializes and lists three tools', selfTest.status === 200
-      && selfTest.json.ok === true && selfTest.json.tools.length === 3);
+    check('the self-test initializes and lists five tools', selfTest.status === 200
+      && selfTest.json.ok === true && selfTest.json.tools.length === 5);
     check('the self-test never returns the token', !JSON.stringify(selfTest.json).includes(TOKEN));
 
     const init = await post('/mcp', {
@@ -282,9 +282,28 @@ function waitHealth() {
       'mcp-session-id': session,
     });
     const names = (list.json.result.tools || []).map((tool) => tool.name).sort();
-    check('tools/list exposes coverage, candidates, reconstruct', names.join(',') === [
-      'nexus_reconstruct', 'nexus_scan_candidates', 'nexus_scan_coverage',
+    check('tools/list exposes the five read-only tools', names.join(',') === [
+      'nexus_findings', 'nexus_reconstruct', 'nexus_scan_candidates', 'nexus_scan_coverage', 'nexus_scan_list',
     ].join(','));
+
+    const scanList = await post('/mcp', {
+      jsonrpc: '2.0', id: 18, method: 'tools/call',
+      params: { name: 'nexus_scan_list', arguments: { limit: 5 } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const scanListDoc = JSON.parse(scanList.json.result.content[0].text);
+    check('scan list includes the seeded scan and its counts',
+      scanListDoc.count >= 1
+      && scanListDoc.scans.some((row) => row.id === scanId && row.target === 'artex.example'));
+
+    const findings = await post('/mcp', {
+      jsonrpc: '2.0', id: 19, method: 'tools/call',
+      params: { name: 'nexus_findings', arguments: { scanId } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const findingsDoc = JSON.parse(findings.json.result.content[0].text);
+    const refutedFinding = (findingsDoc.findings || []).find((row) => row.id === refuted.id);
+    check('findings tool keeps reportability per row',
+      findingsDoc.counts.reportable === 1
+      && Boolean(refutedFinding) && refutedFinding.reportable === false);
 
     const coverage = await post('/mcp', {
       jsonrpc: '2.0', id: 12, method: 'tools/call',

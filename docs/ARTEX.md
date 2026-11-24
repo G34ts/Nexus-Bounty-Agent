@@ -6,7 +6,7 @@
 (the defects that keep `start_scan` disabled).
 
 **Verified:** `tests/mcp-bridge-test.js` 26/26, `tests/artex-ui-test.js` 9/9; full suite 127
-chained commands / 2,648 assertions, 0 failures. The ARTEX container itself is not part of that run.
+chained commands / 2,650 assertions, 0 failures. The ARTEX container itself is not part of that run.
 
 ---
 
@@ -21,11 +21,13 @@ Two different jobs:
 
 MCP is the phone line between them, not a sync daemon. ARTEX does not receive
 Nexus data automatically. An ARTEX worker must decide to call a Nexus tool. The
-bridge gives that worker three read-only questions:
+bridge gives that worker five read-only questions:
 
-1. **What did Nexus actually cover on this scan, and what is still unknown?**
-2. **Which rows are reportable, which are withheld, and where is the conflict?**
-3. **What exactly happened on this one finding?**
+1. **Which scans exist, and what is their state?**
+2. **What rows does one scan hold, and which are reportable?**
+3. **What did Nexus actually cover on this scan, and what is still unknown?**
+4. **Which rows are reportable, which are withheld, and where is the conflict?**
+5. **What exactly happened on this one finding?**
 
 Nexus never starts a scan for ARTEX, never writes an ARTEX review, and never
 imports ARTEX traffic. That boundary is deliberate: two systems writing the same
@@ -103,7 +105,7 @@ curl -s http://127.0.0.1:3000/api/health
 curl -s http://127.0.0.1:3000/api/artex/status
 ```
 
-`status.enabled` must be `true`, `tools` must have three entries, and the token
+`status.enabled` must be `true`, `tools` must have five entries, and the token
 must not appear anywhere in the response.
 
 Run the protocol self-test:
@@ -143,7 +145,7 @@ Then:
 5. Transport: **Streamable HTTP** (plain JSON responses). This bridge does not
    serve a `GET /mcp` SSE stream; do not select SSE-only.
 6. Save and refresh the tool list. Expect exactly:
-   `nexus_scan_coverage`, `nexus_scan_candidates`, `nexus_reconstruct`.
+   `nexus_scan_list`, `nexus_findings`, `nexus_scan_coverage`, `nexus_scan_candidates`, `nexus_reconstruct`.
 
 A passing Nexus self-test does not prove ARTEX can reach the URL. The proof is
 ARTEX listing the tools and then calling one.
@@ -203,8 +205,9 @@ curl -s http://127.0.0.1:8787/api/health   # {"ok":true}
 curl -s http://127.0.0.1:8787/api/ready    # {"ready":true}
 ```
 
-**Tested result:** the MCP page showed `nexus · HTTP · ok`, three tools
-(`nexus_scan_coverage`, `nexus_scan_candidates`, `nexus_reconstruct`), and a
+**Tested result:** the MCP page showed `nexus · HTTP · ok`, five tools
+(`nexus_scan_list`, `nexus_findings`, `nexus_scan_coverage`, `nexus_scan_candidates`,
+`nexus_reconstruct`), and a
 real `nexus_scan_coverage` call through ARTEX's own `mcphttp` client returned the
 live Nexus ledger (241 ms). That is a platform-client call, not just a route
 fixture.
@@ -274,7 +277,7 @@ curl -s -X POST "$BASE/mcp" -H "Authorization: Bearer $TOKEN" \
 
 ## 6. Tool reference
 
-All three are read-only. No request reaches a target.
+All five are read-only. No request reaches a target.
 
 ### 6.1 `nexus_scan_coverage`
 
@@ -348,6 +351,32 @@ The conflict shape:
   "reportable":false}}
 ```
 
+### 6.4 `nexus_scan_list`
+
+Input:
+
+```json
+{"limit":10}
+```
+
+Returns `count` and recent scans with `id`, `status`, `stage`, `target`,
+`started_at`, `finished_at`, and `findings` (`total`, `reportable`,
+`withheld`). Use it when the planner needs a real scan id before asking for a
+ledger.
+
+### 6.5 `nexus_findings`
+
+Input:
+
+```json
+{"scanId":"scan_mwswj9iz_2b453f","limit":50}
+```
+
+Returns the scan summary, `counts` (`total`, `reportable`, `withheld`), and
+per-finding `id`, `severity`, `title`, `endpoint`, `lifecycle`, `triage`,
+`state`, and `reportable`. `limit` is 1–200. A row with `reportable:false` is
+not a report claim; Nexus owns that decision.
+
 ---
 
 ## 7. End-to-end cases
@@ -403,7 +432,7 @@ Fixes, in order:
 
 ### Case E — ARTEX is not running yet
 
-The Nexus page shows `ready`, three tools, zero sessions, zero calls. That is
+The Nexus page shows `ready`, five tools, zero sessions, zero calls. That is
 correct. Nothing is integrated until an ARTEX worker performs `tools/list` and
 `tools/call`; the page is a configuration and status surface, not proof of a
 live client.
@@ -444,7 +473,7 @@ requires discovery/telemetry fixes first (see QA review).
 ### Case K — version drift
 
 ARTEX routes and MCP behavior can change between releases. Pin the ARTEX image
-tag and re-run the three tool calls after an upgrade. A missing/changed route
+tag and re-run the five tool calls after an upgrade. A missing/changed route
 disables one capability, not the Nexus page.
 
 ### Case L — Windows + WSL
@@ -559,7 +588,7 @@ curl -s http://127.0.0.1:3000/api/artex/status
 curl -s http://127.0.0.1:3000/api/artex/test
 ```
 
-In ARTEX: System → MCP → refresh tools → expect three names.
+In ARTEX: System → MCP → refresh tools → expect five names.
 In Nexus: ARTEX page → Recent calls → call `nexus_scan_coverage` from a worker.
 
 ### Rotate token
@@ -661,3 +690,23 @@ budget is exhausted the router returns HTTP 429
 `FreeUsageLimitError`, and ARTEX trips the profile circuit breaker. Use a
 model with capacity for real task execution, or wait for the free quota to
 reset. The MCP transport itself is independent of this limit.
+
+---
+
+## 16. Tutorial — first task
+
+1. Start Nexus with `ARTEX_BRIDGE_TOKEN` and ARTEX on `127.0.0.1:8787`; confirm
+   `/api/health` and `/api/ready`.
+2. Add an LLM profile in ARTEX with an OpenAI-compatible base URL, a model that
+   passes `POST /api/llm/test`, and the API key. Free models share a small
+   quota; `FreeUsageLimitError` means switch models or wait for the reset.
+3. Register `http://127.0.0.1:3997/mcp` as a remote MCP server with
+   `Authorization: Bearer <ARTEX_BRIDGE_TOKEN>` and Streamable HTTP.
+4. Grant visibility: read the MCP id from `GET /api/mcp`, then
+   `PUT /api/agents/worker/visibility` with `{"mcp":[3],"skill":[]}`. Repeat
+   for `planner`, `mainagent`, and `goals`.
+5. Create a task with a tight goal, for example:
+   `[targetless] Call nexus_scan_list with {"limit":5}; report the newest scan id and status only.`
+6. Open task chat and ask: "Use nexus_scan_list and show me the newest scan."
+7. Prove it in Nexus → ARTEX → Recent calls: the call must show `ok:true` and a
+   latency. A tool list is not an integration test.
