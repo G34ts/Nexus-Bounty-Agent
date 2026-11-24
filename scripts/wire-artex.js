@@ -127,9 +127,16 @@ async function getJson(url) {
     console.log(`  [OK]   Found existing Nexus MCP server in ARTEX (id=${nexusMcp.id}, url=${nexusMcp.url})`);
   }
 
-  /* 6. Grant agent visibility across worker, planner, mainagent, goals */
+  /* 6. Refresh MCP tool cache in ARTEX & grant agent visibility */
   const mcpId = Number(nexusMcp && nexusMcp.id);
   if (Number.isInteger(mcpId) && mcpId > 0) {
+    const refreshed = await client.refreshMcpServer(mcpId);
+    if (refreshed.ok) {
+      const count = Array.isArray(refreshed.data && refreshed.data.tools) ? refreshed.data.tools.length : 0;
+      console.log(`  [OK]   ARTEX refreshed Nexus MCP tool cache (${count} tool(s) discovered)`);
+    } else {
+      console.log(`  [WARN] Could not refresh MCP tool cache: ${refreshed.error} (${refreshed.detail})`);
+    }
     for (const agentKey of AGENTS) {
       const current = await client.getAgentVisibility(agentKey);
       const curMcp = (current.ok && current.data && Array.isArray(current.data.mcp)) ? current.data.mcp.map(Number) : [];
