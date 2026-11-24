@@ -69,7 +69,27 @@ check('runTemplate forwards egressHttp', /egressHttp: input\.egressHttp/.test(en
 const libSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'lib', 'library-stage.js'), 'utf8');
 check('the stage passes the mined surface to the chooser', /chooseTarget\(urls, template, familyScripts, options\.surface/.test(libSrc));
 const srvSrc = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'server.js'), 'utf8');
-check('the server passes scan.surface into the stage', /surface: scan\.surface \|\| null/.test(srvSrc));
+/* EVERY runProbeStage call site must forward the surface, not just one. A
+   pattern grep (`/surface: scan\.surface/`) passed while the post-nuclei pass
+   omitted it, so every body-json/body-form/GraphQL point net-harvest mined was
+   untested whenever the script stage did not run. Inspect each call block: a
+   global count is not enough, because the pattern also occurs in callers and
+   other stages. */
+function probeStageBlocks(src) {
+  const out = [];
+  const re = /runProbeStage\(\{/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    /* The block ends at the first `});` at the same nesting depth. A bounded
+       window is enough and cannot run away on a malformed file. */
+    out.push(src.slice(m.index, m.index + 2000).split('});')[0]);
+  }
+  return out;
+}
+const blocks = probeStageBlocks(srvSrc);
+check('every runProbeStage call site forwards the mined surface',
+  blocks.length > 0 && blocks.every((b) => /surface: scan\.surface \|\| null/.test(b)),
+  `${blocks.filter((b) => /surface: scan\.surface/.test(b)).length} of ${blocks.length} call site(s) forward it`);
 
 /* ---- live: the parameter exists ONLY in the body ---- */
 const seen = [];

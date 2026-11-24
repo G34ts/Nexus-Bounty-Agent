@@ -114,6 +114,31 @@ function waitHealth(port) {
   check('reconcile tracks ARTEX-only findings separately',
     unitReconcile.counts.artexOnly === 1 && unitReconcile.rows[1].relation === 'artex-only');
 
+  /* Two Nexus rows on one identity key is the normal cross-scan case (a row per
+     fingerprint per scan), and the verdict must not depend on which came first.
+     hits[0] made it order-dependent: the same data reported conflicts 0 with a
+     confirmed row first and 1 with a refuted row first, so ARTEX could re-file a
+     finding Nexus had already refuted and the screen said "aligned". */
+  const twoOnOneKey = [
+    { id: 1, title: 'SQLi', template_id: 'family:sqli', endpoint: 'https://s.example/api/orders?id=1', technical_assessment: 'confirmed', reporting_disposition: 'eligible' },
+    { id: 2, title: 'SQLi', template_id: 'family:sqli', endpoint: 'https://s.example/api/orders?id=2', technical_assessment: 'refuted', reporting_disposition: 'excluded' },
+  ];
+  const artexOpen = [{ id: 'ax-9', title: 'SQL injection in orders', endpoint: 'https://s.example/api/orders?id=9', status: 'open' }];
+  const forward = artexClient.reconcileFindings(twoOnOneKey, artexOpen);
+  const reversed = artexClient.reconcileFindings([...twoOnOneKey].reverse(), artexOpen);
+  check('a refuted row behind a confirmed one on the same key still conflicts',
+    forward.counts.conflicts === 1 && forward.rows[0].conflict === true,
+    JSON.stringify(forward.counts));
+  check('and the verdict does not depend on input order',
+    reversed.counts.conflicts === forward.counts.conflicts,
+    `${forward.counts.conflicts} forward vs ${reversed.counts.conflicts} reversed`);
+  check('the conflict note names the refused row, not the reportable one',
+    /#2 \(refuted\)/.test(forward.rows[0].note) && /nexus_reconstruct\(2\)/.test(forward.rows[0].note),
+    forward.rows[0].note);
+  check('every Nexus row on the key is listed for the reviewer',
+    Array.isArray(forward.rows[0].nexusIds) && forward.rows[0].nexusIds.length === 2,
+    JSON.stringify(forward.rows[0].nexusIds));
+
   /* Rate limit unit test in mcp-bridge */
   const limited = mcpBridge.create({
     token: 'rl-tok',

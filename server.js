@@ -4750,6 +4750,12 @@ async function runActiveProbeStage(scan, target, options) {
     allFamilies: INJECT_FAMILIES,
     meta: INJECT_META,
     budget: Math.min(1000, Math.max(20, Number(process.env.NEXUS_PROBE_MAX || 300))),
+    /* The mined injectable surface must reach the stage that uses it, exactly as
+       it does on the script-stage call above. Without this the post-nuclei pass
+       probes only URL-shaped targets and every body-json / body-form / GraphQL /
+       path-id point net-harvest mined is silently untested - the same defect the
+       comment on probe-stage's `surface || options.surface` fallback describes. */
+    surface: scan.surface || null,
   });
 }
 

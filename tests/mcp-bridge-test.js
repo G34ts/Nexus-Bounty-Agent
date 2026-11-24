@@ -153,6 +153,60 @@ function waitHealth() {
   });
   check('a tool call without a session is refused', noSession.status === 400);
 
+  /* ---- the session TTL is enforced on the request path -------------------
+     prune() ran on initialize/status alone, so a client that stopped calling
+     kept a usable session for ever: an abandoned token stayed live and the TTL
+     was decorative. Both directions matter here — an idle session must expire,
+     and a session that keeps calling must not be reaped underneath a client. */
+  let ttlClock = 1_000_000;
+  const ttl = bridge.create({
+    token: 'ttl-token',
+    now: () => ttlClock,
+    tools: [{ name: 'echo', handler: async ({ value }) => ({ value }) }],
+  });
+  const auth = 'Bearer ttl-token';
+  const activeSid = (await ttl.handle({ authorization: auth, body: { jsonrpc: '2.0', id: 1, method: 'initialize' } })).sessionId;
+  const idleSid = (await ttl.handle({ authorization: auth, body: { jsonrpc: '2.0', id: 2, method: 'initialize' } })).sessionId;
+
+  /* Keep the active session warm for an hour in 10-minute steps. */
+  for (let i = 0; i < 6; i += 1) {
+    ttlClock += 10 * 60 * 1000;
+    await ttl.handle({ authorization: auth, sessionId: activeSid, body: { jsonrpc: '2.0', id: 10 + i, method: 'tools/list' } });
+  }
+  const live = await ttl.handle({ authorization: auth, sessionId: activeSid, body: { jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'echo', arguments: { value: 'ok' } } } });
+  check('an active session is not reaped underneath its client',
+    live.status === 200 && !live.body.error, `HTTP ${live.status}`);
+  const stale = await ttl.handle({ authorization: auth, sessionId: idleSid, body: { jsonrpc: '2.0', id: 21, method: 'tools/list' } });
+  check('an idle session past the TTL is refused, not accepted',
+    stale.status === 400 && /expired|initialize/i.test(String(stale.body?.error?.message || '')),
+    `HTTP ${stale.status} ${stale.body?.error?.message || ''}`);
+  check('and the expired session is reclaimed rather than held',
+    ttl.status().sessions === 1, `${ttl.status().sessions} held`);
+
+  /* The two 202 paths have no id and must not fall through to the TTL check
+     below them with a body the client is waiting on. */
+  const notifyInit = await ttl.handle({
+    authorization: auth,
+    sessionId: activeSid,
+    body: { jsonrpc: '2.0', method: 'notifications/initialized' },
+  });
+  check('notifications/initialized answers 202 with no body',
+    notifyInit.status === 202 && notifyInit.body === null, `HTTP ${notifyInit.status}`);
+  const notifyOther = await ttl.handle({
+    authorization: auth,
+    sessionId: activeSid,
+    body: { jsonrpc: '2.0', method: 'notifications/progress', params: { progress: 1 } },
+  });
+  check('an unknown notification answers 202 rather than an error',
+    notifyOther.status === 202 && notifyOther.body === null, `HTTP ${notifyOther.status}`);
+  const notifyNoSession = await ttl.handle({
+    authorization: auth,
+    body: { jsonrpc: '2.0', method: 'notifications/progress' },
+  });
+  check('a notification without a session is still refused',
+    notifyNoSession.status === 400, `HTTP ${notifyNoSession.status}`);
+
+
   const badToken = await unit.handle({
     authorization: 'Bearer wrong',
     body: { jsonrpc: '2.0', id: 5, method: 'initialize' },
