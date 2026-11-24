@@ -958,7 +958,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
           <div class="artex-chat-bar">
             <div class="field field--tight artex-chat-taskfield">
               <label for="artex-chat-task">Task id</label>
-              <input class="input" id="artex-chat-task" type="text" placeholder="e.g. 42 (or create via Send to ARTEX below)" />
+              <input class="input" id="artex-chat-task" type="text" placeholder="e.g. 2 (or create via Send to ARTEX below)" />
             </div>
             <div class="artex-actions artex-chat-bar-actions">
               <button class="btn primary sm" id="btn-artex-chat-stream" type="button">Live stream</button>
@@ -968,13 +968,22 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
             </div>
           </div>
 
+          <div class="artex-ws-tabs" id="artex-ws-tabs" role="tablist" aria-label="ARTEX task views">
+            <button class="artex-tab is-active" type="button" role="tab" data-artex-tab="sessions" aria-selected="true">Sessions</button>
+            <button class="artex-tab" type="button" role="tab" data-artex-tab="overview" aria-selected="false">Overview</button>
+            <button class="artex-tab" type="button" role="tab" data-artex-tab="findings" aria-selected="false">Findings <span class="artex-tab-count" id="artex-tab-findings-n">0</span></button>
+            <button class="artex-tab" type="button" role="tab" data-artex-tab="coverage" aria-selected="false">Coverage</button>
+            <button class="artex-tab" type="button" role="tab" data-artex-tab="approvals" aria-selected="false">Approvals <span class="artex-tab-count" id="artex-tab-approvals-n">0</span></button>
+            <button class="artex-tab" type="button" role="tab" data-artex-tab="report" aria-selected="false">Report</button>
+          </div>
+
           <div class="artex-telemetry-strip" id="artex-telemetry-strip" aria-live="polite">
             <div class="artex-metric">
               <span class="artex-metric-label">Stream</span>
               <strong class="artex-metric-val" id="artex-stat-mode"><i class="artex-live-dot" id="artex-live-dot" aria-hidden="true"></i><span id="artex-stat-mode-text">standby</span></strong>
             </div>
             <div class="artex-metric">
-              <span class="artex-metric-label">Task / Model</span>
+              <span class="artex-metric-label">Task / Time</span>
               <strong class="artex-metric-val" id="artex-stat-task">—</strong>
             </div>
             <div class="artex-metric">
@@ -982,40 +991,108 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <strong class="artex-metric-val" id="artex-stat-in">0</strong>
             </div>
             <div class="artex-metric">
+              <span class="artex-metric-label">Cache read</span>
+              <strong class="artex-metric-val" id="artex-stat-cache">0</strong>
+            </div>
+            <div class="artex-metric">
               <span class="artex-metric-label">Output tokens</span>
               <strong class="artex-metric-val" id="artex-stat-out">0</strong>
             </div>
             <div class="artex-metric">
-              <span class="artex-metric-label">Total / Cache</span>
-              <strong class="artex-metric-val" id="artex-stat-total">0</strong>
-            </div>
-            <div class="artex-metric">
-              <span class="artex-metric-label">Turns / Cost</span>
+              <span class="artex-metric-label">Findings / Calls</span>
               <strong class="artex-metric-val" id="artex-stat-turns">0</strong>
             </div>
           </div>
 
-          <div class="artex-chat-approvals" id="artex-chat-approvals" aria-live="polite"></div>
+          <!-- TAB 1: SESSIONS (ARTEX split-pane live terminal) -->
+          <div class="artex-ws-panel" id="artex-panel-sessions" data-artex-panel="sessions">
+            <div class="artex-split">
+              <aside class="artex-sessions-rail" aria-label="ARTEX sessions">
+                <div class="artex-rail-head">
+                  <span class="artex-rail-title">Sessions</span>
+                  <span class="artex-rail-live" id="artex-rail-live"><i class="artex-live-dot" id="artex-rail-dot" aria-hidden="true"></i><span id="artex-rail-live-text">Standby</span></span>
+                </div>
+                <div class="artex-rail-totals" id="artex-rail-totals">
+                  <span>Task total</span>
+                  <b id="artex-rail-total-line">In 0 · Cache 0 · Out 0</b>
+                </div>
+                <div class="artex-rail-list" id="artex-sessions-list">
+                  <div class="artex-rail-empty">Load or stream a task to list Main Agent, Planner, System audit, and Workers.</div>
+                </div>
+              </aside>
 
-          <div class="artex-chat-log" id="artex-chat-log" role="log" aria-live="polite">
-            <div class="artex-chat-empty">
-              Enter an ARTEX task id and click <b>Live stream</b> to mirror real-time agent output, tool calls, approvals,
-              and live token usage directly inside Nexus — or use the quick-context buttons below to steer the planner.
+              <div class="artex-session-pane">
+                <div class="artex-session-head">
+                  <div class="artex-session-head-left">
+                    <strong id="artex-active-session-title">Planner · situational analysis</strong>
+                    <span class="artex-session-pill" id="artex-active-session-model">multi-model</span>
+                  </div>
+                  <div class="artex-session-head-tokens" id="artex-active-session-tokens">
+                    <span>input <b>0</b></span>
+                    <span>cache <b>0</b></span>
+                    <span>output <b>0</b></span>
+                  </div>
+                </div>
+
+                <div class="artex-chat-log" id="artex-chat-log" role="log" aria-live="polite">
+                  <div class="artex-chat-empty">
+                    Enter an ARTEX task id (e.g. <code>2</code>) and click <b>Live stream</b> to mirror Planner, Main Agent,
+                    and Worker sessions live with tool calls, thinking traces, and per-session token counters.
+                  </div>
+                </div>
+
+                <div class="artex-chat-composer">
+                  <div class="artex-actions artex-chat-chips">
+                    <button class="btn ghost sm" id="btn-artex-ctx-gaps" type="button">+ Scan gaps</button>
+                    <button class="btn ghost sm" id="btn-artex-ctx-surface" type="button">+ Surface</button>
+                    <button class="btn ghost sm" id="btn-artex-ctx-conflicts" type="button">+ Conflicts</button>
+                    <button class="btn ghost sm" id="btn-artex-chat-copy" type="button">Copy prompt</button>
+                  </div>
+                  <textarea class="input artex-chat-input" id="artex-chat-input" rows="2" placeholder="Steer the ARTEX planner or ask about a specific endpoint/conflict… (Ctrl+Enter to send)"></textarea>
+                  <div class="artex-actions">
+                    <button class="btn primary sm" id="btn-artex-chat-send" type="button">Send prompt</button>
+                    <span class="hint artex-chat-status" id="artex-chat-status">Ready. Credentials stay on the Nexus server.</span>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div class="artex-chat-composer">
-            <div class="artex-actions artex-chat-chips">
-              <button class="btn ghost sm" id="btn-artex-ctx-gaps" type="button">+ Scan gaps</button>
-              <button class="btn ghost sm" id="btn-artex-ctx-surface" type="button">+ Surface</button>
-              <button class="btn ghost sm" id="btn-artex-ctx-conflicts" type="button">+ Conflicts</button>
-              <button class="btn ghost sm" id="btn-artex-chat-copy" type="button">Copy prompt</button>
+          <!-- TAB 2: OVERVIEW -->
+          <div class="artex-ws-panel" id="artex-panel-overview" data-artex-panel="overview" hidden>
+            <div class="artex-ws-grid" id="artex-overview-body">
+              <div class="artex-chat-empty">Load or stream a task to inspect outcome metrics, active LLM role assignments, and task goals.</div>
             </div>
-            <textarea class="input artex-chat-input" id="artex-chat-input" rows="3" placeholder="Steer the ARTEX planner or ask about a specific endpoint/conflict… (Ctrl+Enter to send)"></textarea>
-            <div class="artex-actions">
-              <button class="btn primary sm" id="btn-artex-chat-send" type="button">Send prompt</button>
-              <span class="hint artex-chat-status" id="artex-chat-status">Ready. Credentials stay on the Nexus server.</span>
+          </div>
+
+          <!-- TAB 3: FINDINGS -->
+          <div class="artex-ws-panel" id="artex-panel-findings" data-artex-panel="findings" hidden>
+            <div class="artex-ws-list" id="artex-findings-body">
+              <div class="artex-chat-empty">No ARTEX findings loaded yet.</div>
             </div>
+          </div>
+
+          <!-- TAB 4: COVERAGE -->
+          <div class="artex-ws-panel" id="artex-panel-coverage" data-artex-panel="coverage" hidden>
+            <div class="artex-ws-list" id="artex-coverage-body">
+              <div class="artex-chat-empty">No ARTEX asset coverage loaded yet.</div>
+            </div>
+          </div>
+
+          <!-- TAB 5: APPROVALS -->
+          <div class="artex-ws-panel" id="artex-panel-approvals" data-artex-panel="approvals" hidden>
+            <div class="artex-chat-approvals" id="artex-chat-approvals" aria-live="polite"></div>
+            <div class="artex-chat-empty" id="artex-approvals-empty">No pending interception approvals for this task.</div>
+          </div>
+
+          <!-- TAB 6: REPORT -->
+          <div class="artex-ws-panel" id="artex-panel-report" data-artex-panel="report" hidden>
+            <div class="artex-report-bar">
+              <button class="artex-pill-btn" id="btn-artex-report-refresh" type="button">Refresh report</button>
+              <button class="artex-pill-btn" id="btn-artex-report-copy" type="button">Copy Markdown</button>
+              <span class="hint" id="artex-report-status">Generated by ARTEX from verified findings &amp; evidence.</span>
+            </div>
+            <pre class="artex-report-pre" id="artex-report-body">Load a task and click Refresh report to view the full ARTEX report.</pre>
           </div>
         </div>
       </section>

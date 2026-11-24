@@ -272,6 +272,58 @@ function waitHealth(port) {
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ usage: usageByTask[42] }));
       }
+      if (req.method === 'GET' && url.pathname === '/api/tasks/42/outcome') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ task_id: 42, status: 'running', tool_calls: 19, wall_seconds: 312, findings: { total: 1, confirmed: 0, open: 1 } }));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/tasks/42/coverage') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ enabled: true, denominator: 10, tested: 9, pct: 0.9, entries: [{ surface: '/api/orders', risk_area: 'sqli', outcome: 'finding', evidence: 'verified' }] }));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/exploration/intents') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify([{ id: '69', state: 'running', payload: JSON.stringify({ summary: 'Test order endpoint edge bypass' }) }]));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/exploration/tokens') {
+        const tid = url.searchParams.get('task');
+        if (tid === '42') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({
+            total: usageByTask[42],
+            sessions: [{ session: 'plan', input_tokens: 900, output_tokens: 200, cache_read_tokens: 200 }, { session: 'intent:69', input_tokens: 600, output_tokens: 220, cache_read_tokens: 100 }],
+          }));
+        }
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'not found' }));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/exploration/activity/history') {
+        if (url.searchParams.get('task') === '42') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({
+            items: [
+              { seq: 10, worker: 'planner', kind: 'tool_use', tool: 'ExecuteExtraTool', summary: 'ExecuteExtraTool {"tool_name":"mcp__nexus__nexus_scan_coverage"}', ts: '2026-11-24T11:02:00Z' },
+            ],
+          }));
+        }
+        res.writeHead(404, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'not found' }));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/exploration/main-sessions') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ current: 0, sessions: [{ seq: 0 }] }));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/report') {
+        res.writeHead(200, { 'content-type': 'text/markdown' });
+        return res.end(`# Report for Task 42\nToken leak check: ${ARTEX_TOKEN}\n`);
+      }
+      if (req.method === 'GET' && url.pathname === '/api/llm/profiles') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify([{ id: '1', name: 'Opus 5.5', model: 'Opus 5.5', format: 'openai', api_key: 'sk-never-leak' }]));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/agents') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ agents: [{ key: 'planner', name: 'Planner', llm_profile_id: 1 }] }));
+      }
       if (req.method === 'GET' && url.pathname === '/api/tasks/42/activity') {
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ activity: [{ id: 'act-init', type: 'tool_call', tool: 'nexus_target_profile', summary: 'Loaded scope rules' }] }));
@@ -497,6 +549,25 @@ function waitHealth(port) {
     const unsupported = await reqJson(nexusPort, 'GET', '/api/artex/tasks/99/chat');
     check('unsupported chat route degrades gracefully without breaking task load',
       unsupported.status === 200 && unsupported.json.ok && unsupported.json.chatUnsupported === true && unsupported.json.task.id === '99');
+
+    const wsRes = await reqJson(nexusPort, 'GET', '/api/artex/tasks/42/workspace?session=plan');
+    check('GET /api/artex/tasks/42/workspace returns sessions, findings, coverage, agents without leaking keys',
+      wsRes.status === 200
+        && wsRes.json.ok
+        && wsRes.json.sessions.some((s) => s.id === 'intent:69')
+        && wsRes.json.findings.length === 1
+        && wsRes.json.coverage && wsRes.json.coverage.tested === 9
+        && wsRes.json.agents.length === 1
+        && !wsRes.text.includes('sk-never-leak')
+        && !wsRes.text.includes(ARTEX_TOKEN));
+
+    const sessAct = await reqJson(nexusPort, 'GET', '/api/artex/tasks/42/sessions/plan/activity');
+    check('GET /api/artex/tasks/42/sessions/plan/activity loads session tool trace',
+      sessAct.status === 200 && sessAct.json.ok && sessAct.json.activity.length === 1 && sessAct.json.activity[0].tool === 'ExecuteExtraTool');
+
+    const repRes = await reqJson(nexusPort, 'GET', '/api/artex/tasks/42/report');
+    check('GET /api/artex/tasks/42/report returns scrubbed Markdown report',
+      repRes.status === 200 && repRes.json.ok && repRes.json.markdown.includes('# Report for Task 42') && !repRes.text.includes(ARTEX_TOKEN));
   } finally {
     try { child.kill(); } catch (_) {}
     await new Promise((r) => fakeArtex.close(() => r()));

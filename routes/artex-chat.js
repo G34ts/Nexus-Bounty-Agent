@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * NEXUS-BOUNTY :: ARTEX chat terminal, live SSE relay & approval proxy routes
+ * NEXUS-BOUNTY :: ARTEX live workspace, SSE relay & approval proxy routes
  * ---------------------------------------------------------------------------
  * Kept in its own route module rather than appending to server.js.
  *
@@ -9,8 +9,8 @@
  *   - Mounted behind server.js's rate limiter and X-Nexus-Token auth middleware.
  *   - ARTEX_TOKEN and login credentials remain in server memory only.
  *   - Every upstream ARTEX route is treated as unstable: a 404/405/501 disables
- *     only that sub-panel (chat, activity, usage, SSE or approvals) with its
- *     exact HTTP status, never crashing the page.
+ *     only that sub-panel (sessions, activity, findings, coverage, report, usage,
+ *     SSE or approvals) with its exact HTTP status, never crashing the page.
  *   - Every relayed SSE payload is scrubbed of secrets before writing to res.
  *   - Chat and approval actions never alter Nexus finding verdicts or bypass
  *     proofGate.isReportable().
@@ -29,12 +29,51 @@ function registerArtexChatRoutes(app, {
   asyncRoute,
   buildBundleForScan,
 }) {
-  async function fetchTaskSnapshot(taskId) {
-    const [taskRes, msgRes, appRes, actRes] = await Promise.all([
+  function sanitizeProfileList(data) {
+    const arr = Array.isArray(data) ? data : (data && data.profiles) || [];
+    return arr.map((p) => ({
+      id: p.id !== undefined ? String(p.id) : null,
+      name: String(p.name || p.model || 'LLM').slice(0, 80),
+      model: String(p.model || '').slice(0, 120),
+      format: String(p.format || '').slice(0, 40),
+    }));
+  }
+
+  function sanitizeAgentList(data) {
+    const arr = (data && Array.isArray(data.agents)) ? data.agents : (Array.isArray(data) ? data : []);
+    return arr.map((a) => ({
+      key: String(a.key || '').slice(0, 40),
+      name: String(a.name || a.key || '').slice(0, 80),
+      role: String(a.role || a.key || '').slice(0, 40),
+      enabled: a.enabled !== false,
+      llmProfileId: a.llm_profile_id !== undefined && a.llm_profile_id !== null ? String(a.llm_profile_id) : null,
+    }));
+  }
+
+  function sanitizeFindingList(data) {
+    const arr = Array.isArray(data) ? data : (data && data.findings) || [];
+    return arr.map((f) => ({
+      id: String(f.id || f.finding_id || ''),
+      findingId: f.finding_id ? String(f.finding_id) : null,
+      name: typeof artexUpstream.scrub === 'function' ? artexUpstream.scrub(String(f.name || f.title || 'Untitled finding'), 300) : String(f.name || f.title || 'Untitled finding').slice(0, 300),
+      vulnclass: String(f.vulnclass || f.category || f.type || '').slice(0, 80),
+      severity: String(f.severity || 'info').toLowerCase().slice(0, 20),
+      status: String(f.status || 'open').toLowerCase().slice(0, 40),
+      verificationStatus: String(f.verification_status || '').slice(0, 40),
+      poeLevel: Number(f.poe_level) || 0,
+      endpoint: f.endpoint || f.url ? (typeof artexUpstream.scrub === 'function' ? artexUpstream.scrub(String(f.endpoint || f.url), 300) : String(f.endpoint || f.url).slice(0, 300)) : null,
+      summary: typeof artexUpstream.scrub === 'function' ? artexUpstream.scrub(String(f.summary || f.description || ''), 1200) : String(f.summary || f.description || '').slice(0, 1200),
+    }));
+  }
+
+  async function fetchTaskSnapshot(taskId, { session = '', limit = 200 } = {}) {
+    const [taskRes, msgRes, appRes, actRes, sessRes, outRes] = await Promise.all([
       artexUpstream.taskDetail(taskId),
       artexUpstream.taskMessages(taskId),
       artexUpstream.taskApprovals(taskId),
-      artexUpstream.taskActivity(taskId),
+      artexUpstream.taskActivity(taskId, { session, limit }),
+      artexUpstream.taskSessions(taskId),
+      artexUpstream.taskOutcome(taskId),
     ]);
 
     const taskObj = taskRes.ok
@@ -42,6 +81,9 @@ function registerArtexChatRoutes(app, {
       : null;
 
     const usageRes = await artexUpstream.taskUsage(taskId, taskObj);
+    const outcomeObj = outRes.ok && outRes.data ? outRes.data : null;
+    const outcomeUsage = outcomeObj && outcomeObj.tokens ? artexClient.normalizeUsage(outcomeObj.tokens) : null;
+    const effectiveUsage = usageRes.usage || (sessRes && sessRes.total) || outcomeUsage || null;
 
     const errors = {};
     if (!taskRes.ok) errors.task = { status: taskRes.status, error: taskRes.error, detail: taskRes.detail };
@@ -59,9 +101,12 @@ function registerArtexChatRoutes(app, {
       usageRes,
       actRes,
       taskObj,
+      outcome: outcomeObj,
+      sessions: (sessRes && sessRes.sessions) || [],
       messages: msgRes.messages || [],
       activity: actRes.activity || [],
-      usage: usageRes.usage || null,
+      usage: effectiveUsage,
+      sessionTokens: usageRes.sessionTokens || [],
       approvals: (appRes.approvals || []).filter((a) => a.status === 'pending' || a.status === 'waiting'),
       openUrl: artexUpstream.openTaskUrl(taskId),
       errors: Object.keys(errors).length ? errors : null,
@@ -71,7 +116,7 @@ function registerArtexChatRoutes(app, {
 
   function scrubPayload(obj) {
     const raw = JSON.stringify(obj);
-    return typeof artexUpstream.scrub === 'function' ? artexUpstream.scrub(raw, 64_000) : raw;
+    return typeof artexUpstream.scrub === 'function' ? artexUpstream.scrub(raw, 128_000) : raw;
   }
 
   function classifySseFrame(eventName, dataStr, seq) {
@@ -86,6 +131,7 @@ function registerArtexChatRoutes(app, {
         event: 'activity',
         data: {
           id: `sse-${seq}`,
+          session: 'plan',
           kind: ev || 'event',
           role: 'agent',
           tool: null,
@@ -97,6 +143,20 @@ function registerArtexChatRoutes(app, {
 
     const out = [];
     const kind = String(parsed.type || parsed.event || parsed.kind || ev || '').toLowerCase();
+
+    /* ARTEX v0.7.0 native exploration activity frames always carry worker + kind/seq */
+    if (parsed.worker && (parsed.seq !== undefined || parsed.kind)) {
+      const acts = artexClient.normalizeActivity(parsed);
+      for (const a of acts) {
+        if (a.kind === 'usage') {
+          const u = artexClient.normalizeUsage(parsed);
+          if (u) out.push({ event: 'usage_delta', data: { session: a.session, ...u } });
+        } else {
+          out.push({ event: 'activity', data: a });
+        }
+      }
+      return out;
+    }
 
     /* Token usage can arrive as its own event OR piggybacked on a message/step frame */
     const usage = artexClient.normalizeUsage(parsed);
@@ -203,20 +263,20 @@ function registerArtexChatRoutes(app, {
     });
   }));
 
-  /* Read task status, chat transcript, activity, token usage, and pending approvals in one call.
-     Per-card degradation: missing approvals/usage/activity route never hides chat history. */
+  /* Read task status, chat transcript, activity, sessions, token usage, and pending approvals. */
   app.get('/api/artex/tasks/:id/chat', asyncRoute(async (req, res) => {
     const taskId = String(req.params.id || '').trim();
+    const session = String(req.query.session || '').trim();
     if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
     if (!artexUpstream.configured()) {
       return res.status(409).json({
         ok: false,
         error: 'ARTEX_URL_UNSET',
-        detail: 'Set ARTEX_URL and ARTEX_TOKEN (or ARTEX_USER/ARTEX_PASSWORD) to connect the ARTEX chat terminal.',
+        detail: 'Set ARTEX_URL and ARTEX_TOKEN (or ARTEX_USER/ARTEX_PASSWORD) to connect the ARTEX terminal.',
       });
     }
 
-    const snap = await fetchTaskSnapshot(taskId);
+    const snap = await fetchTaskSnapshot(taskId, { session });
 
     if (snap.hardAuthError && !snap.msgRes.ok && !snap.taskRes.ok) {
       return res.status(snap.hardAuthError.status).json({
@@ -231,9 +291,12 @@ function registerArtexChatRoutes(app, {
       ok: true,
       taskId,
       task: snap.taskObj,
+      outcome: snap.outcome,
+      sessions: snap.sessions,
       messages: snap.messages,
       activity: snap.activity,
       usage: snap.usage,
+      sessionTokens: snap.sessionTokens,
       chatRoute: snap.msgRes.route || null,
       chatUnsupported: Boolean(snap.msgRes.unsupported),
       usageRoute: snap.usageRes.route || null,
@@ -247,11 +310,107 @@ function registerArtexChatRoutes(app, {
     });
   }));
 
+  /* Full ARTEX task results workspace: overview/outcome, sessions, findings, coverage,
+     approvals, LLM profiles & role assignments (sanitized — zero keys). */
+  app.get('/api/artex/tasks/:id/workspace', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    const session = String(req.query.session || 'plan').trim();
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({
+        ok: false,
+        error: 'ARTEX_URL_UNSET',
+        detail: 'Set ARTEX_URL and ARTEX_TOKEN (or ARTEX_USER/ARTEX_PASSWORD) to open the ARTEX workspace.',
+      });
+    }
+
+    const [snap, findingsRes, covRes, profRes, agentsRes] = await Promise.all([
+      fetchTaskSnapshot(taskId, { session, limit: 200 }),
+      artexUpstream.taskFindings(taskId),
+      artexUpstream.taskCoverage(taskId),
+      artexUpstream.listLlmProfiles(),
+      artexUpstream.listAgents(),
+    ]);
+
+    if (snap.hardAuthError && !snap.taskRes.ok) {
+      return res.status(snap.hardAuthError.status).json({
+        ok: false,
+        error: snap.hardAuthError.error,
+        detail: snap.hardAuthError.detail,
+        openUrl: snap.openUrl,
+      });
+    }
+
+    return res.json({
+      ok: true,
+      taskId,
+      session,
+      task: snap.taskObj,
+      outcome: snap.outcome,
+      sessions: snap.sessions,
+      usage: snap.usage,
+      activity: snap.activity,
+      messages: snap.messages,
+      findings: findingsRes.ok ? sanitizeFindingList(findingsRes.data) : [],
+      coverage: covRes.ok ? covRes.data : null,
+      approvals: snap.approvals,
+      profiles: profRes.ok ? sanitizeProfileList(profRes.data) : [],
+      agents: agentsRes.ok ? sanitizeAgentList(agentsRes.data) : [],
+      openUrl: snap.openUrl,
+      errors: snap.errors,
+    });
+  }));
+
+  /* Load full activity trace for one ARTEX session (main:0, plan, system, intent:<id>). */
+  app.get('/api/artex/tasks/:id/sessions/:session/activity', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    const session = String(req.params.session || '').trim();
+    const limit = Math.max(20, Math.min(500, Number(req.query.limit) || 250));
+    if (!taskId || !session) return res.status(400).json({ ok: false, error: 'INVALID_PARAMS' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const actRes = await artexUpstream.taskActivity(taskId, { session, limit });
+    if (!actRes.ok && !actRes.unsupported) {
+      return res.status(actRes.status >= 400 ? actRes.status : 502).json({
+        ok: false,
+        error: actRes.error,
+        detail: actRes.detail,
+      });
+    }
+    return res.json({
+      ok: true,
+      taskId,
+      session,
+      route: actRes.route || null,
+      activity: actRes.activity || [],
+    });
+  }));
+
+  /* Read redacted Markdown report for an ARTEX task. */
+  app.get('/api/artex/tasks/:id/report', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const rep = await artexUpstream.taskReport(taskId);
+    if (!rep.ok) {
+      return res.status(rep.status >= 400 ? rep.status : 502).json({
+        ok: false,
+        error: rep.error,
+        detail: rep.detail,
+      });
+    }
+    return res.json({ ok: true, taskId, markdown: rep.markdown || '' });
+  }));
+
   /* Live SSE stream for an ARTEX task: proxies upstream ARTEX SSE frames in real time
-     (messages, streaming deltas, tool activity, approvals, live token usage) and falls
-     back seamlessly to bounded server-side polling when the ARTEX build has no SSE route. */
+     (/api/exploration/activity/stream?task=:id) plus sessions, findings, approvals, and
+     live token usage, falling back cleanly to live polling if upstream SSE is 404. */
   app.get('/api/artex/tasks/:id/stream', asyncRoute(async (req, res) => {
     const taskId = String(req.params.id || '').trim();
+    const session = String(req.query.session || '').trim();
     if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
     if (!artexUpstream.configured()) {
       return res.status(409).json({
@@ -300,7 +459,7 @@ function registerArtexChatRoutes(app, {
     }, 15_000);
     if (heartbeatTimer.unref) heartbeatTimer.unref();
 
-    const snap = await fetchTaskSnapshot(taskId);
+    const snap = await fetchTaskSnapshot(taskId, { session: session || 'plan', limit: 200 });
     if (closed) return;
 
     if (snap.hardAuthError && !snap.msgRes.ok && !snap.taskRes.ok) {
@@ -317,6 +476,7 @@ function registerArtexChatRoutes(app, {
     const seenMsgIds = new Set(snap.messages.map((m) => m.id));
     const seenActIds = new Set(snap.activity.map((a) => a.id));
     let lastUsageJson = JSON.stringify(snap.usage || null);
+    let lastSessionsJson = JSON.stringify(snap.sessions || []);
     let lastApprovalsJson = JSON.stringify(snap.approvals || []);
     let lastTaskStatus = snap.taskObj ? String(snap.taskObj.status || '') : '';
     let lastUsageEventAt = 0;
@@ -330,9 +490,12 @@ function registerArtexChatRoutes(app, {
     const mode = upstreamStream.ok ? 'sse' : 'poll';
     sendEvent('snapshot', {
       taskId,
+      session: session || 'plan',
       mode,
       sseRoute: upstreamStream.ok ? upstreamStream.route : null,
       task: snap.taskObj,
+      outcome: snap.outcome,
+      sessions: snap.sessions,
       messages: snap.messages,
       activity: snap.activity,
       usage: snap.usage,
@@ -353,7 +516,7 @@ function registerArtexChatRoutes(app, {
         if (closed || inFlight) return;
         inFlight = true;
         try {
-          const next = await fetchTaskSnapshot(taskId);
+          const next = await fetchTaskSnapshot(taskId, { session: session || 'plan', limit: 200 });
           if (closed) return;
           for (const m of next.messages) {
             if (!seenMsgIds.has(m.id)) {
@@ -371,6 +534,11 @@ function registerArtexChatRoutes(app, {
           if (usageJson !== lastUsageJson) {
             lastUsageJson = usageJson;
             if (next.usage) sendEvent('usage', next.usage);
+          }
+          const sessJson = JSON.stringify(next.sessions || []);
+          if (sessJson !== lastSessionsJson) {
+            lastSessionsJson = sessJson;
+            sendEvent('sessions', { sessions: next.sessions, total: next.usage });
           }
           const appJson = JSON.stringify(next.approvals || []);
           if (appJson !== lastApprovalsJson) {
@@ -400,25 +568,32 @@ function registerArtexChatRoutes(app, {
 
     streamCleanup = upstreamStream.cleanup || null;
 
-    /* Periodic telemetry sync while SSE is active so live token usage and pending
-       approvals stay fresh even if ARTEX's SSE channel only emits chat/activity frames. */
+    /* Periodic telemetry & session roster sync while SSE is active */
     let usageInFlight = false;
     usageTimer = setInterval(async () => {
       if (closed || usageInFlight) return;
-      if (Date.now() - lastUsageEventAt < usageIntervalMs * 0.8) return;
+      if (Date.now() - lastUsageEventAt < usageIntervalMs * 0.6) return;
       usageInFlight = true;
       try {
-        const [taskRes, appRes] = await Promise.all([
+        const [taskRes, appRes, sessRes, outRes] = await Promise.all([
           artexUpstream.taskDetail(taskId),
           artexUpstream.taskApprovals(taskId),
+          artexUpstream.taskSessions(taskId),
+          artexUpstream.taskOutcome(taskId),
         ]);
         const tObj = taskRes.ok ? ((taskRes.data && (taskRes.data.task || taskRes.data)) || null) : null;
         const uRes = await artexUpstream.taskUsage(taskId, tObj);
         if (closed) return;
-        const uJson = JSON.stringify(uRes.usage || null);
-        if (uRes.usage && uJson !== lastUsageJson) {
+        const effUsage = uRes.usage || (sessRes && sessRes.total) || null;
+        const uJson = JSON.stringify(effUsage);
+        if (effUsage && uJson !== lastUsageJson) {
           lastUsageJson = uJson;
-          sendEvent('usage', uRes.usage);
+          sendEvent('usage', effUsage);
+        }
+        const sJson = JSON.stringify((sessRes && sessRes.sessions) || []);
+        if (sJson !== lastSessionsJson) {
+          lastSessionsJson = sJson;
+          sendEvent('sessions', { sessions: (sessRes && sessRes.sessions) || [], total: effUsage, outcome: outRes.ok ? outRes.data : null });
         }
         if (appRes.ok) {
           const pending = (appRes.approvals || []).filter((a) => a.status === 'pending' || a.status === 'waiting');
