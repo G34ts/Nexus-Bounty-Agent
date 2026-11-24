@@ -1064,6 +1064,51 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
         </section>
       </div>
 
+      <section class="card artex-chat-card" id="artex-chat-card" aria-labelledby="artex-chat-title">
+        <div class="card-head">
+          <h2 id="artex-chat-title">ARTEX chat terminal</h2>
+          <span class="badge neutral" id="artex-chat-badge">standby</span>
+          <span class="spacer"></span>
+          <span class="status status--faint" id="artex-chat-route">server-proxied · token stays in memory</span>
+        </div>
+        <div class="card-body">
+          <div class="artex-chat-bar">
+            <div class="field field--tight artex-chat-taskfield">
+              <label for="artex-chat-task">Task id</label>
+              <input class="input" id="artex-chat-task" type="text" placeholder="e.g. 42 (or click Send to ARTEX above)" />
+            </div>
+            <div class="artex-actions artex-chat-bar-actions">
+              <button class="btn sm" id="btn-artex-chat-load" type="button">Load chat</button>
+              <button class="btn ghost sm" id="btn-artex-chat-clear" type="button">Clear</button>
+              <a class="btn ghost sm" id="artex-chat-open" href="/artex.html" target="_blank" rel="noopener noreferrer">Open in ARTEX</a>
+            </div>
+          </div>
+
+          <div class="artex-chat-approvals" id="artex-chat-approvals" aria-live="polite"></div>
+
+          <div class="artex-chat-log" id="artex-chat-log" role="log" aria-live="polite">
+            <div class="artex-chat-empty">
+              Enter an ARTEX task id and click <b>Load chat</b> to read or steer a live ARTEX session,
+              or use the quick-context buttons below to compose an evidence-backed prompt from the selected scan.
+            </div>
+          </div>
+
+          <div class="artex-chat-composer">
+            <div class="artex-actions artex-chat-chips">
+              <button class="btn ghost sm" id="btn-artex-ctx-gaps" type="button">+ Scan gaps</button>
+              <button class="btn ghost sm" id="btn-artex-ctx-surface" type="button">+ Surface</button>
+              <button class="btn ghost sm" id="btn-artex-ctx-conflicts" type="button">+ Conflicts</button>
+              <button class="btn ghost sm" id="btn-artex-chat-copy" type="button">Copy prompt</button>
+            </div>
+            <textarea class="input artex-chat-input" id="artex-chat-input" rows="3" placeholder="Steer the ARTEX planner or ask about a specific endpoint/conflict… (Ctrl+Enter to send)"></textarea>
+            <div class="artex-actions">
+              <button class="btn primary sm" id="btn-artex-chat-send" type="button">Send prompt</button>
+              <span class="hint artex-chat-status" id="artex-chat-status">Ready. Credentials stay on the Nexus server.</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <div class="callout">
         <b>Boundary.</b> Nexus exposes nine read-only MCP tools (scans, coverage, surface,
         target profile, findings, candidates, reconstruct, repro and payload packs) and an
@@ -1832,6 +1877,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
 
 <script src="/office/office-renderer.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/artex-chat.js" defer></script>
 
 
   <div class="modal burp-settings-modal" id="burp-settings-modal" hidden>

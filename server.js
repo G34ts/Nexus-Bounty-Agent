@@ -6166,6 +6166,31 @@ app.get('/api/artex/tasks/:id/reconcile', asyncRoute(async (req, res) => {
   });
 }));
 
+require('./routes/artex-chat').registerArtexChatRoutes(app, {
+  artexUpstream,
+  artexClient,
+  store,
+  asyncRoute,
+  buildBundleForScan: async (scanId, focus = 'gaps') => {
+    const scan = store.getScan(scanId);
+    if (!scan) return null;
+    const target = store.getTarget(scan.target_id);
+    const coverage = await scanCoverageLedger(scanId);
+    const surface = buildScanSurfacePayload(scanId, { limit: 80 });
+    const candidates = candidatesPayload(scanId, 50);
+    const profile = buildTargetProfilePayload({ scanId });
+    return artexClient.buildHandoffBundle({
+      scan,
+      target,
+      coverage,
+      surface,
+      candidates,
+      scope: profile ? profile.scope : null,
+      focus,
+    });
+  },
+});
+
 app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
