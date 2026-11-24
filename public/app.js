@@ -1616,11 +1616,133 @@ const PAGES = {
     }
     const list = h('div', { class: 'artex-tools' });
     for (const tool of tools) {
-      list.append(h('div', { class: 'artex-tool' },
+      const row = h('div', { class: 'artex-tool' },
         h('b', { text: tool.name }),
-        h('span', { text: tool.description || '' })));
+        h('span', { text: tool.description || '' }));
+      if (tool.inputSchema) {
+        row.append(h('code', { class: 'artex-schema', text: JSON.stringify(tool.inputSchema) }));
+      }
+      list.append(row);
     }
     host.append(list);
+  }
+
+  function renderArtexPreview(doc) {
+    const host = $('artex-preview');
+    if (!host) return;
+    const gaps = doc.gaps || {};
+    const gapRows = [
+      ['untested', Array.isArray(gaps.untested) ? gaps.untested.length : 0],
+      ['filtered', Array.isArray(gaps.filtered) ? gaps.filtered.length : 0],
+      ['throttled', Array.isArray(gaps.throttled) ? gaps.throttled.length : 0],
+      ['proven', Array.isArray(gaps.proven) ? gaps.proven.length : 0],
+    ];
+    const rows = h('dl', { class: 'kv' },
+      h('dt', { text: 'Target' }), h('dd', { text: doc.scan && doc.scan.target ? doc.scan.target : '—' }),
+      h('dt', { text: 'Headline' }), h('dd', { text: doc.headline || '—' }),
+      h('dt', { text: 'Reportable' }), h('dd', { text: `${doc.findings ? doc.findings.reportable : 0} of ${doc.findings ? doc.findings.total : 0}` }),
+      ...gapRows.flatMap(([name, count]) => [h('dt', { text: name }), h('dd', { text: String(count) })]));
+    const gapsHost = h('div', { class: 'artex-gaps' });
+    const untested = Array.isArray(gaps.untested) ? gaps.untested.slice(0, 8) : [];
+    if (untested.length) {
+      gapsHost.append(h('p', { class: 'hint', text: 'Untested detectors ARTEX can spend a turn on:' }));
+      const ul = h('ul', {});
+      for (const row of untested) ul.append(h('li', { text: `${row.id}${row.name ? ` · ${row.name}` : ''}` }));
+      gapsHost.append(ul);
+    }
+    host.replaceChildren(rows, gapsHost);
+  }
+
+  function renderArtexReconstruct(doc) {
+    const host = $('artex-reconstruct');
+    if (!host) return;
+    const summary = doc.evidence_summary || {};
+    const obs = summary.observation || {};
+    const review = summary.review || {};
+    const badge = summary.conflict
+      ? h('span', { class: 'badge bad', text: 'conflict: attempt vs review' })
+      : h('span', { class: 'badge neutral', text: summary.reportable ? 'reportable' : 'withheld' });
+    const rows = h('dl', { class: 'kv' },
+      h('dt', { text: 'Finding' }), h('dd', { text: `${doc.finding.id} · ${doc.finding.title}` }),
+      h('dt', { text: 'Observation' }), h('dd', { text: obs.outcome || 'no attempt' }),
+      h('dt', { text: 'Review' }), h('dd', { text: `${review.assessment || 'unreviewed'} / ${review.disposition || 'not_assessed'}` }),
+      h('dt', { text: 'Missing' }), h('dd', { text: (doc.missing || []).join(', ') || 'none' }),
+      h('dt', { text: 'Reconstructable' }), h('dd', { text: doc.reconstructable ? 'yes' : 'no' }));
+    host.replaceChildren(badge, rows);
+  }
+
+  async function loadArtexScans() {
+    const select = $('artex-scan-select');
+    if (!select) return;
+    try {
+      const res = await fetch('/api/scans?limit=50');
+      const body = await res.json();
+      if (!body.ok) throw new Error(body.detail || body.error || 'scan list failed');
+      const scans = Array.isArray(body.scans) ? body.scans : [];
+      const current = select.value;
+      select.replaceChildren(h('option', { value: '', text: scans.length ? 'Pick a scan' : 'No scans recorded' }));
+      for (const scan of scans) {
+        select.append(h('option', {
+          value: scan.id,
+          text: `${scan.id} · ${scan.target || scan.target_id || 'target'} · ${scan.status || 'unknown'}`,
+        }));
+      }
+      if (current && scans.some((scan) => scan.id === current)) select.value = current;
+    } catch (err) {
+      select.replaceChildren(h('option', { value: '', text: `Scan list failed: ${err.message}` }));
+    }
+  }
+
+  async function loadArtexCoverage() {
+    const select = $('artex-scan-select');
+    const host = $('artex-preview');
+    const scanId = select ? select.value : '';
+    if (!scanId) return toast('Pick a scan first.', true);
+    if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Loading coverage…' })));
+    try {
+      const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}/coverage`);
+      const body = await res.json();
+      if (!body.ok) throw new Error(body.detail || body.error || 'coverage failed');
+      renderArtexPreview(body);
+    } catch (err) {
+      if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Coverage failed: ${err.message}` })));
+    }
+  }
+
+  async function loadArtexReconstruct() {
+    const input = $('artex-finding-id');
+    const host = $('artex-reconstruct');
+    const id = input ? Number(input.value) : 0;
+    if (!Number.isInteger(id) || id <= 0) return toast('Enter a finding id first.', true);
+    if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Loading finding…' })));
+    try {
+      const res = await fetch(`/api/findings/${id}/reconstruct`);
+      const body = await res.json();
+      if (!body.ok) throw new Error(body.detail || body.error || 'reconstruct failed');
+      renderArtexReconstruct(body);
+    } catch (err) {
+      if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Reconstruct failed: ${err.message}` })));
+    }
+  }
+
+  async function testArtexBridge() {
+    const out = $('artex-test-result');
+    const btn = $('btn-artex-test');
+    if (btn) btn.disabled = true;
+    if (out) out.textContent = 'Testing initialize + tools/list…';
+    try {
+      const res = await fetch('/api/artex/test');
+      const body = await res.json();
+      if (!body.ok) throw new Error(body.detail || body.error || 'self-test failed');
+      if (out) out.textContent = `PASS · protocol ${body.protocol} · ${body.tools.length} tools · ${body.ms} ms. ${body.note}`;
+      toast('Bridge self-test passed.');
+      loadArtex().catch(() => {});
+    } catch (err) {
+      if (out) out.textContent = `FAIL · ${err.message}`;
+      toast(`Bridge self-test failed: ${err.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function renderArtexCalls(calls) {
@@ -1678,8 +1800,11 @@ const PAGES = {
         : 'not wired (read-only MVP)';
     }
     if ($('artex-tool-count')) $('artex-tool-count').textContent = String((body.tools || []).length);
+    if ($('artex-chip-tools')) $('artex-chip-tools').textContent = String((body.tools || []).length);
+    if ($('artex-chip-calls')) $('artex-chip-calls').textContent = String((body.calls || []).length);
     renderArtexTools(Array.isArray(body.tools) ? body.tools : []);
     renderArtexCalls(body.calls);
+    loadArtexScans().catch(() => {});
     if ($('artex-note')) {
       $('artex-note').textContent = enabled
         ? 'Point ARTEX → System → MCP at this URL with the same Bearer token. Three read-only tools are registered.'
@@ -6433,6 +6558,10 @@ function renderDrawerBody() {
   /* burp */
   $('btn-burp-connect').addEventListener('click', () => loadBurp().catch(() => {}));
   $('btn-artex-refresh')?.addEventListener('click', () => loadArtex().catch(() => {}));
+  $('btn-artex-test')?.addEventListener('click', () => testArtexBridge());
+  $('btn-artex-load-scans')?.addEventListener('click', () => loadArtexScans().catch(() => {}));
+  $('btn-artex-preview')?.addEventListener('click', () => loadArtexCoverage());
+  $('btn-artex-reconstruct')?.addEventListener('click', () => loadArtexReconstruct());
   $('btn-artex-copy')?.addEventListener('click', async () => {
     const url = `${location.origin}/mcp`;
     try {

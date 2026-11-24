@@ -4095,3 +4095,23 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 }
 .artex-tool b { font-family: var(--mono); font-size: 11.5px; color: var(--ink); }
 .artex-tool span { font-size: 11.5px; line-height: 1.35; color: var(--ink-3); }
+
+
+.artex-steps { display: grid; gap: 12px; margin: 0; padding-left: 20px; }
+.artex-steps li { color: var(--ink); font-size: 12.5px; line-height: 1.45; }
+.artex-steps li > span { display: block; color: var(--ink-3); font-size: 11.5px; margin-top: 3px; }
+.artex-steps b { display: block; margin-bottom: 4px; }
+.artex-code {
+  margin: 4px 0 0; padding: 8px 10px; overflow-x: auto;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2);
+  font-family: var(--mono); font-size: 10.5px; line-height: 1.55; color: var(--ink-2);
+}
+.artex-tool code.artex-schema {
+  display: block; margin-top: 2px; padding: 6px 8px; overflow-x: auto;
+  border-radius: 6px; background: var(--panel-2); color: var(--ink-3);
+  font-family: var(--mono); font-size: 10px; line-height: 1.45;
+}
+.artex-preview { margin-top: 12px; display: grid; gap: 10px; }
+.artex-preview .kv { grid-template-columns: 96px minmax(0, 1fr); }
+.artex-gaps ul { margin: 6px 0 0; padding-left: 18px; color: var(--ink-2); font-size: 11.5px; }
+.artex-gaps li { margin: 2px 0; }

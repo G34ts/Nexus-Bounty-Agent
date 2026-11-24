@@ -5197,9 +5197,21 @@ const ALLOWED_HOSTS = new Set([
   `localhost:${PORT}`,
   `127.0.0.1:${PORT}`,
   `[::1]:${PORT}`,
+  /* Docker Desktop / Podman host aliases. They are only reachable when the
+     process binds an interface the container can route to; the token gate and
+     the MCP Bearer still apply. */
+  `host.docker.internal:${PORT}`,
+  `gateway.docker.internal:${PORT}`,
+  `host.containers.internal:${PORT}`,
 ]);
 if (BIND !== '0.0.0.0' && BIND !== '::' && BIND !== 'localhost') {
   ALLOWED_HOSTS.add(`${String(BIND).toLowerCase()}:${PORT}`);
+}
+/* Escape hatch for a reverse proxy or a Docker bridge IP with a custom name.
+   Comma-separated host:port values; never a wildcard. */
+for (const extra of String(process.env.NEXUS_ALLOWED_HOSTS || '').split(',')) {
+  const value = extra.trim().toLowerCase();
+  if (value) ALLOWED_HOSTS.add(value);
 }
 
 app.use((req, res, next) => {
@@ -5476,6 +5488,43 @@ app.use('/mcp', (err, req, res, next) => {
     });
   }
   return next(err);
+});
+
+/* A real protocol self-test: initialize then tools/list through the same handler
+   the MCP client uses. It never returns the token and never starts a scan. */
+app.get('/api/artex/test', async (req, res) => {
+  if (!ARTEX_BRIDGE_TOKEN) {
+    return res.status(409).json({ ok: false, error: 'BRIDGE_DISABLED', detail: 'set ARTEX_BRIDGE_TOKEN first' });
+  }
+  const started = Date.now();
+  const authorization = `Bearer ${ARTEX_BRIDGE_TOKEN}`;
+  try {
+    const init = await artexBridge.handle({
+      authorization,
+      body: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
+    });
+    if (init.status !== 200 || !init.sessionId) {
+      return res.status(502).json({ ok: false, error: 'INIT_FAILED', detail: init.body });
+    }
+    const list = await artexBridge.handle({
+      authorization,
+      sessionId: init.sessionId,
+      body: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    });
+    if (list.status !== 200) {
+      return res.status(502).json({ ok: false, error: 'LIST_FAILED', detail: list.body });
+    }
+    return res.json({
+      ok: true,
+      protocol: init.body.result.protocolVersion,
+      server: init.body.result.serverInfo,
+      tools: (list.body.result.tools || []).map((tool) => tool.name),
+      ms: Date.now() - started,
+      note: 'this is Nexus testing its own bridge, not ARTEX calling it',
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: 'SELF_TEST_FAILED', detail: String(err.message || err).slice(0, 300) });
+  }
 });
 
 app.get('/api/artex/status', (req, res) => {

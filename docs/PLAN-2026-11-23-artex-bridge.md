@@ -13,11 +13,12 @@ Shipped the read-only MVP described in §8 Phase 2:
   timing-safe auth and audit rows.
 - Three tools only: `nexus_scan_coverage`, `nexus_scan_candidates`,
   `nexus_reconstruct`.
-- `GET /api/artex/status` and the **ARTEX** sidebar page (state, tool list,
-  recent calls, copy-MCP-URL).
+- `GET /api/artex/status`, `GET /api/artex/test` and the **ARTEX** sidebar page
+  (setup steps, bridge state, tool schemas, coverage/finding previews, recent
+  calls, copy-MCP-URL) plus `public/artex.html` / `docs/ARTEX.md`.
 - `tests/mcp-bridge-test.js` covers protocol, route auth, all three tools, the
   attempt-vs-review conflict, unknown ids and the body cap. Full suite:
-  126 chained suites / 2,636 assertions.
+  126 chained suites / 2,639 assertions.
 
 Deferred exactly as §7 says: `nexus_start_scan`, `nexus_review`, ARTEX REST
 task creation and finding import. No ARTEX container was required for this

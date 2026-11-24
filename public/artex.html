@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark" />
+<meta name="theme-color" content="#21232E" />
+<title>NEXUS-BOUNTY — ARTEX bridge documentation</title>
+<meta name="description" content="How the ARTEX MCP bridge works: setup, tools, cases, troubleshooting and the read-only boundary." />
+<link rel="preload" href="/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/app.css" />
+<link rel="stylesheet" href="/docs.css" />
+</head>
+<body>
+<a class="skip" href="#main">Skip to documentation</a>
+
+<div class="app">
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="NEXUS-BOUNTY home">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l7 3v5.5c0 4.2-2.9 7.6-7 9.5-4.1-1.9-7-5.3-7-9.5V6l7-3z" />
+          <path d="M9.2 12.2l1.9 1.9 3.8-3.9" />
+        </svg>
+      </span>
+      <span class="wordmark">NEXUS<span class="slash">/</span><span class="thin">BOUNTY</span></span>
+    </a>
+
+    <p class="side-label">ARTEX</p>
+    <nav class="sidenav" aria-label="ARTEX documentation sections">
+      <a href="/" aria-current="page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>
+        Console
+      </a>
+      <a href="#overview">Overview</a>
+      <a href="#setup">Setup</a>
+      <a href="#connect">Connect ARTEX</a>
+      <a href="#tools">Tool reference</a>
+      <a href="#cases">Cases</a>
+      <a href="#security">Security</a>
+      <a href="#limits">Limits</a>
+      <a href="#runbook">Runbook</a>
+      <a href="#troubleshoot">Troubleshooting</a>
+    </nav>
+
+    <div class="side-spacer"></div>
+    <div class="side-card">
+      <p class="side-card-title">Boundary</p>
+      <div class="status-row"><i class="dot ok"></i><span>Read-only MCP · 3 tools</span></div>
+      <div class="status-row"><i class="dot"></i><span>No start_scan · no review writes</span></div>
+      <div class="status-row"><i class="dot"></i><span>No ARTEX findings imported</span></div>
+      <p class="side-note">Nexus remains the reportability authority.</p>
+    </div>
+  </aside>
+
+  <div class="main" id="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <p class="crumb">Workspace <span aria-hidden="true">/</span> <b>ARTEX bridge</b></p>
+        <h1 class="page-title">ARTEX documentation</h1>
+      </div>
+      <div class="topbar-actions">
+        <a class="btn" href="/docs.html">Pipeline docs</a>
+        <a class="btn primary" href="/#artex">Open ARTEX page</a>
+      </div>
+    </header>
+
+    <div class="docs-shell docs">
+      <section class="docs-hero">
+        <p class="eyebrow">Integration</p>
+        <h1>Nexus answers.<br /><em>ARTEX decides.</em></h1>
+        <p class="lede">
+          A read-only MCP bridge between a deterministic evidence ledger and an
+          LLM-driven planner. Three tools, one direction, no scan traffic from the
+          bridge.
+        </p>
+        <p class="docs-note">
+          <b>Truth first.</b> The page and the tools separate what the scanner observed
+          from what a human decided. A positive attempt that was refuted stays a
+          conflict, not a confirmation.
+        </p>
+      </section>
+
+      <nav class="toc" aria-label="Contents">
+        <a href="#overview">Overview</a>
+        <a href="#setup">Nexus setup</a>
+        <a href="#connect">ARTEX setup</a>
+        <a href="#tools">Tools</a>
+        <a href="#cases">Every case</a>
+        <a href="#security">Security</a>
+        <a href="#limits">Limits</a>
+        <a href="#runbook">Runbook</a>
+        <a href="#troubleshoot">Troubleshooting</a>
+        <a href="#next">Next</a>
+      </nav>
+
+      <section id="overview" aria-labelledby="overview-title">
+        <h2 id="overview-title">Overview</h2>
+        <p>
+          Nexus and ARTEX do different jobs. Nexus runs a deterministic pipeline and
+          stores what it attempted, what it found and what a reviewer decided. ARTEX
+          plans an investigation, runs its own tools and keeps intercepted traffic.
+        </p>
+        <div class="wrap-table">
+          <table class="layers">
+            <thead><tr><th>System</th><th>Owns</th><th>Does not own</th></tr></thead>
+            <tbody>
+              <tr><td>Nexus</td><td>attempts, coverage, findings, human reviews, reportability</td><td>LLM planning, traffic capture, task graph</td></tr>
+              <tr><td>ARTEX</td><td>planner, workers, exploration graph, proxy evidence</td><td>Nexus verdicts, Nexus report gate</td></tr>
+              <tr><td>MCP bridge</td><td>read-only questions over Nexus's ledger</td><td>starting scans, writing reviews, importing findings</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout">
+          MCP is a phone line, not a sync daemon. ARTEX receives nothing until one of
+          its workers calls a Nexus tool. If no worker calls, the bridge is idle.
+        </div>
+      </section>
+
+      <section id="setup" aria-labelledby="setup-title">
+        <h2 id="setup-title">Nexus setup</h2>
+        <p>Start Nexus with a dedicated token. Do not reuse the general API token.</p>
+        <pre class="cmd">› export ARTEX_BRIDGE_TOKEN="$(openssl rand -hex 24)"
+› ARTEX_BRIDGE_TOKEN="$ARTEX_BRIDGE_TOKEN" npm start</pre>
+        <p>
+          Loopback is correct when ARTEX can reach the host loopback. For Docker
+          Desktop or a container on another network, bind an address the container can
+          route to:
+        </p>
+        <pre class="cmd">› NEXUS_BIND=0.0.0.0 \
+  NEXUS_API_TOKEN="&lt;separate-api-token&gt;" \
+  ARTEX_BRIDGE_TOKEN="$ARTEX_BRIDGE_TOKEN" \
+  npm start</pre>
+        <div class="callout warn">
+          <b>Exposure.</b> <code>0.0.0.0</code> exposes the console and read-only API on every
+          interface. Restrict port 3000 with the host firewall. The MCP route still needs
+          its Bearer token; mutating API routes need <code>NEXUS_API_TOKEN</code>.
+        </div>
+        <p>
+          The Host guard accepts <code>127.0.0.1</code>, <code>localhost</code>,
+          <code>host.docker.internal</code>, <code>gateway.docker.internal</code> and
+          <code>host.containers.internal</code>. For a reverse proxy or a custom bridge
+          IP, add the exact <code>host:port</code>:
+        </p>
+        <pre class="cmd">› NEXUS_ALLOWED_HOSTS="nexus.internal:3000,172.17.0.1:3000"</pre>
+        <p>Verify before connecting ARTEX:</p>
+        <pre class="cmd">› curl -s http://127.0.0.1:3000/api/artex/status
+› curl -s http://127.0.0.1:3000/api/artex/test</pre>
+        <p>
+          <code>enabled</code> must be true, the tool list must have three entries, and
+          no response may contain the token. The self-test only proves Nexus can talk to
+          its own handler; it does not prove ARTEX can reach the URL.
+        </p>
+      </section>
+
+      <section id="connect" aria-labelledby="connect-title">
+        <h2 id="connect-title">ARTEX setup</h2>
+        <pre class="cmd">› git clone https://github.com/BaaRai/ARTEX.git
+› cd ARTEX
+› cp .env.example .env
+&gt; set POSTGRES_PASSWORD (and an LLM provider)
+› docker compose up -d --build
+› docker compose logs artex | grep "Setup token"</pre>
+        <p>Open <code>http://localhost:8787</code>, finish <code>/setup</code>, then:</p>
+        <div class="wrap-table">
+          <table class="layers">
+            <thead><tr><th>Field</th><th>Value</th></tr></thead>
+            <tbody>
+              <tr><td>System → MCP</td><td>Add remote server</td></tr>
+              <tr><td>URL</td><td><code>http://host.docker.internal:3000/mcp</code> (Docker Desktop) or the Docker bridge gateway on Linux</td></tr>
+              <tr><td>Header</td><td><code>Authorization: Bearer &lt;ARTEX_BRIDGE_TOKEN&gt;</code></td></tr>
+              <tr><td>Transport</td><td>Streamable HTTP. This bridge does not serve a GET SSE stream.</td></tr>
+              <tr><td>Expected tools</td><td><code>nexus_scan_coverage</code>, <code>nexus_scan_candidates</code>, <code>nexus_reconstruct</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout">
+          A passing Nexus self-test is not an ARTEX integration test. The proof is
+          ARTEX listing the three tools, then a worker calling one and the Nexus
+          <b>Recent calls</b> table showing the invocation.
+        </div>
+      </section>
+
+      <section id="tools" aria-labelledby="tools-title">
+        <h2 id="tools-title">Tool reference</h2>
+        <p>All tools are read-only. None of them contacts a target.</p>
+
+        <article class="tool">
+          <div class="tool-head"><h3>nexus_scan_coverage</h3><span class="tag">read-only</span></div>
+          <dl>
+            <dt>Input</dt><dd><code>{"scanId":"scan_..."}</code></dd>
+            <dt>Returns</dt><dd>headline, funnel, attempts, outcomes, findings, evidence, tooling, discovery, gaps, applicability</dd>
+            <dt>Use</dt><dd>Find the real gaps: <code>untested</code>, <code>filtered</code>, <code>throttled</code>. Do not re-run a class marked <code>no-signal</code> without new input.</dd>
+            <dt>Example</dt><dd><code>{"headline":"104 detector(s) · 119 attempt(s) · 2 proven · 93 no-signal · 13 untested"}</code></dd>
+          </dl>
+        </article>
+
+        <article class="tool">
+          <div class="tool-head"><h3>nexus_scan_candidates</h3><span class="tag">read-only</span></div>
+          <dl>
+            <dt>Input</dt><dd><code>{"scanId":"scan_...","limit":50}</code> · limit 1–200</dd>
+            <dt>Returns</dt><dd>counts (total/reportable/withheld), reportable rows, withheld rows with attempt, review, conflict and note</dd>
+            <dt>Rule</dt><dd>A withheld row is not a finding. Never submit one without a human verdict.</dd>
+          </dl>
+        </article>
+
+        <article class="tool">
+          <div class="tool-head"><h3>nexus_reconstruct</h3><span class="tag">read-only</span></div>
+          <dl>
+            <dt>Input</dt><dd><code>{"findingId":190}</code></dd>
+            <dt>Returns</dt><dd>finding, evidence_summary (observation, review, conflict, reportable), reconstructable, missing[], compact experiments with references</dd>
+            <dt>Conflict</dt><dd><code>observation.outcome=proven</code> + <code>review.assessment=refuted</code> → <code>conflict=true</code>, <code>reportable=false</code>. ARTEX must not quote the attempt as a confirmation.</dd>
+            <dt>Excluded</dt><dd>Raw response bodies, proxy credentials and full evidence blobs are not returned.</dd>
+          </dl>
+        </article>
+
+        <p>Wire contract: <code>POST /mcp</code>, JSON-RPC 2.0, Bearer auth, a session
+        from <code>initialize</code>, and a 256 KB body cap. Tool failures stay HTTP 200
+        with <code>isError:true</code>; auth/protocol failures use 401/400/404/413.</p>
+      </section>
+
+      <section id="cases" aria-labelledby="cases-title">
+        <h2 id="cases-title">Every case</h2>
+
+        <h3>Case A — coverage-first planning</h3>
+        <p>Worker calls <code>nexus_scan_coverage</code>, reads <code>gaps.untested</code>
+        and chooses those classes. Nexus receives no traffic from the call.</p>
+
+        <h3>Case B — a refuted finding that looks proven</h3>
+        <p>Worker calls <code>nexus_reconstruct</code>. Nexus shows a proven attempt and a
+        refuted review. The worker treats it as a reviewed false positive and may retest
+        in ARTEX with its own evidence; it does not rewrite the Nexus verdict.</p>
+
+        <h3>Case C — candidate vs reportable</h3>
+        <p><code>nexus_scan_candidates</code> separates the two. Reportable means verified,
+        eligible and not triage-closed in Nexus. An ARTEX finding count is not a
+        reportable count.</p>
+
+        <h3>Case D — the container cannot reach Nexus</h3>
+        <p>Nexus on <code>127.0.0.1</code> is not reachable from a container. Bind
+        <code>0.0.0.0</code> with a firewall rule, or bind the Docker bridge IP. If the
+        response is 421, the Host header is not allowlisted; use
+        <code>host.docker.internal</code> or <code>NEXUS_ALLOWED_HOSTS</code>.</p>
+
+        <h3>Case E — ARTEX is not running</h3>
+        <p>The page shows ready, three tools, zero sessions, zero calls. Correct. Nothing
+        is integrated until a worker calls a tool.</p>
+
+        <h3>Case F — wrong or missing token</h3>
+        <p>Token unset → <code>/mcp</code> returns 404 and the page is disabled. Wrong
+        token → 401 <code>-32001</code>. Quotes or whitespace in the token → trim it.
+        Rotating the token requires a Nexus restart and an ARTEX header update.</p>
+
+        <h3>Case G — missing session</h3>
+        <p>Call <code>initialize</code> first and keep <code>Mcp-Session-Id</code>.
+        <code>tools/list</code> without it returns 400 <code>initialize first</code>.</p>
+
+        <h3>Case H — oversized request</h3>
+        <p>Bodies over 256 KB return 413. Tool arguments are ids and small limits; do not
+        raise the cap.</p>
+
+        <h3>Case I — findings are not imported</h3>
+        <p>ARTEX has no public create-finding REST route. Nexus does not push findings to
+        ARTEX and does not import ARTEX findings. Each store stays authoritative for its
+        own records.</p>
+
+        <h3>Case J — no task automation</h3>
+        <p>Nexus does not create tasks, push assets or start scans. That is a later phase,
+        gated on fixing discovery and telemetry first.</p>
+
+        <h3>Case K — version drift</h3>
+        <p>ARTEX routes and MCP behavior can change. Pin the image and re-run the three
+        calls after an upgrade. A missing route disables one capability, not the page.</p>
+      </section>
+
+      <section id="security" aria-labelledby="security-title">
+        <h2 id="security-title">Security model</h2>
+        <div class="wrap-table">
+          <table class="layers">
+            <thead><tr><th>Control</th><th>Behavior</th></tr></thead>
+            <tbody>
+              <tr><td>Token</td><td>Dedicated Bearer, timing-safe compare, never returned by any route</td></tr>
+              <tr><td>Disabled by default</td><td>No token → <code>/mcp</code> 404, page disabled</td></tr>
+              <tr><td>Sessions</td><td>In-memory, 30-minute TTL, bounded to 100, never persisted</td></tr>
+              <tr><td>Body cap</td><td>256 KB, JSON-RPC 413 on overflow</td></tr>
+              <tr><td>Tools</td><td>Allowlist of three read-only handlers; no shell, no arbitrary URL fetch</td></tr>
+              <tr><td>Audit</td><td>Tool name, scan id, success, duration; not full arguments</td></tr>
+              <tr><td>Host guard</td><td>DNS-rebinding protection stays in front of <code>/mcp</code></td></tr>
+              <tr><td>AGPL</td><td>ARTEX stays a separate process; no source copied into Nexus</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="limits" aria-labelledby="limits-title">
+        <h2 id="limits-title">Limits and non-goals</h2>
+        <ul>
+          <li>No <code>nexus_start_scan</code>; the bridge cannot generate target traffic.</li>
+          <li>No <code>nexus_review</code>; no finding or review writes.</li>
+          <li>No ARTEX REST client, task creation, asset push, finding import or retest sync.</li>
+          <li>No SSE endpoint; Streamable HTTP JSON only.</li>
+          <li>No background sync or webhook; calls happen only when a worker makes them.</li>
+          <li>No automatic conflict resolution; the conflict flag is data, not a merge.</li>
+          <li>No live ARTEX test yet. Route, protocol and UI are verified; the platform client is not.</li>
+        </ul>
+      </section>
+
+      <section id="runbook" aria-labelledby="runbook-title">
+        <h2 id="runbook-title">Runbook</h2>
+        <pre class="cmd">› # terminal 1
+› ARTEX_BRIDGE_TOKEN="&lt;token&gt;" npm start
+›
+› # terminal 2
+› cd ARTEX && docker compose up -d
+›
+› # verify Nexus
+› curl -s http://127.0.0.1:3000/api/artex/status
+› curl -s http://127.0.0.1:3000/api/artex/test
+›
+› # verify ARTEX
+&gt; System → MCP → refresh tools → expect three names
+&gt; run a worker that calls nexus_scan_coverage
+&gt; Nexus ARTEX page → Recent calls shows the invocation</pre>
+        <p><b>Rotate:</b> stop Nexus, set a new token, start, update ARTEX's Bearer,
+        re-initialize. <b>Rollback:</b> unset the token and restart; no schema or data
+        change remains.</p>
+      </section>
+
+      <section id="troubleshoot" aria-labelledby="troubleshoot-title">
+        <h2 id="troubleshoot-title">Troubleshooting</h2>
+        <div class="wrap-table">
+          <table class="layers">
+            <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+            <tbody>
+              <tr><td>status.enabled false</td><td>token unset</td><td>set <code>ARTEX_BRIDGE_TOKEN</code>, restart</td></tr>
+              <tr><td>401 -32001</td><td>wrong token</td><td>paste exact token with <code>Bearer</code></td></tr>
+              <tr><td>404 /mcp</td><td>bridge disabled</td><td>set token; do not call while disabled</td></tr>
+              <tr><td>400 initialize first</td><td>no session header</td><td>initialize, keep <code>Mcp-Session-Id</code></td></tr>
+              <tr><td>413</td><td>body over 256 KB</td><td>send ids, not payloads</td></tr>
+              <tr><td>421 MISDIRECTED_REQUEST</td><td>Host not allowlisted</td><td>use <code>host.docker.internal</code>, bind a known IP, or set <code>NEXUS_ALLOWED_HOSTS</code></td></tr>
+              <tr><td>connection refused</td><td>Nexus bound loopback</td><td><code>NEXUS_BIND=0.0.0.0</code> + firewall, or host network</td></tr>
+              <tr><td>zero calls</td><td>worker never called</td><td>add the worker instruction; refresh Recent calls</td></tr>
+              <tr><td>scan not found</td><td>wrong/deleted id</td><td>list scans; use the exact <code>scan_...</code> id</td></tr>
+              <tr><td>finding not found</td><td>wrong/deleted id</td><td>reconstruct an existing id</td></tr>
+              <tr><td>ARTEX contradicts Nexus</td><td>two sources of truth</td><td>show the conflict; do not auto-merge</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="next" aria-labelledby="next-title">
+        <h2 id="next-title">What comes next</h2>
+        <ol>
+          <li>Fix QA Phase 1: evaluator truth, WAF 200 classification, timing, timeout, headers, response class.</li>
+          <li>Fix discovery before exposing <code>start_scan</code>.</li>
+          <li>Add an ARTEX-side skill that calls <code>nexus_scan_coverage</code> first.</li>
+          <li>Task creation and asset push behind ARTEX approvals.</li>
+          <li>A finding-import contract only after the evidence models are reconciled.</li>
+        </ol>
+        <div class="callout">
+          Until then the bridge is complete for its scope: <b>ARTEX can ask Nexus what it
+          knows; it cannot make Nexus act.</b>
+        </div>
+      </section>
+
+      <div class="docfoot">
+        <span>NEXUS-BOUNTY · ARTEX bridge</span>
+        <span><a href="/docs.html">Pipeline documentation</a> · <a href="/#artex">ARTEX console page</a></span>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -210,6 +210,7 @@ Optional environment:
 | `NEXUS_API_TOKEN` | unset | if set, mutating routes require `X-Nexus-Token` |
 | `ARTEX_BRIDGE_TOKEN` | unset | if set, enables the read-only `POST /mcp` bridge for ARTEX; Bearer token |
 | `ARTEX_URL` | unset | optional ARTEX base URL shown on the bridge page; REST sync is not wired |
+| `NEXUS_ALLOWED_HOSTS` | unset | extra comma-separated `host:port` values accepted by the Host guard (reverse proxy, Docker bridge) |
 | `NEXUS_OUT_OF_SCOPE` | from `config/scope.json` | comma-separated override |
 | `NEXUS_MAX_SCANS` | `2` | concurrent pipelines |
 | `NEXUS_SCAN_TIMEOUT_MS` | `900000` | per-stage watchdog |
@@ -648,6 +649,18 @@ three frames: legs swing horizontally so the stride never stretches a leg, the
 body bobs one pixel on the passing frame, and the arms swing opposite the legs.
 `tests/office-assets-test.js` asserts the grid, that no frame has ink on a cell
 border, and that the walk columns actually differ.
+
+### ARTEX bridge — read-only MCP
+
+ARTEX is a separate LLM-driven planner. Nexus exposes three read-only tools over
+`POST /mcp` — `nexus_scan_coverage`, `nexus_scan_candidates` and
+`nexus_reconstruct` — so an ARTEX worker can read the coverage ledger, the
+reportable/withheld split and one finding's attempt/review evidence before it
+spends a turn on its own scanner. Set `ARTEX_BRIDGE_TOKEN` to enable it; the
+**ARTEX** sidebar page shows setup, state, tool schemas, live previews and recent
+calls. Full setup, every case and troubleshooting: **[docs/ARTEX.md](docs/ARTEX.md)**
+or `/artex.html`. The bridge never starts a scan, writes a review or imports
+ARTEX findings.
 
 ### Burp bridge — Proxy, Repeater, Intruder
 

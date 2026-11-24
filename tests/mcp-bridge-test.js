@@ -171,6 +171,9 @@ function waitHealth() {
   check('the sidebar exposes the ARTEX page', /data-view="artex"/.test(indexHtml)
     && /id="view-artex"/.test(indexHtml));
   check('the console registers the ARTEX page', /artex: \{ crumb: 'ARTEX'/.test(appJs));
+  const artexDocs = fs.readFileSync(path.join(ROOT, 'public', 'artex.html'), 'utf8');
+  check('the operator documentation covers setup and cases', /Nexus setup/.test(artexDocs)
+    && /Every case/.test(artexDocs) && /Troubleshooting/.test(artexDocs));
 
   /* ------------------------------------------------------- seeded store */
   const target = store.createTarget({ apexDomain: 'artex.example', wildcardScope: false, blacklistCidrs: [] });
@@ -260,6 +263,11 @@ function waitHealth() {
     check('status names exactly three read-only tools', status.json.tools.length === 3
       && status.json.tools.every((tool) => tool.readOnly === true));
     check('status never returns the token', !JSON.stringify(status.json).includes(TOKEN));
+
+    const selfTest = await get('/api/artex/test');
+    check('the self-test initializes and lists three tools', selfTest.status === 200
+      && selfTest.json.ok === true && selfTest.json.tools.length === 3);
+    check('the self-test never returns the token', !JSON.stringify(selfTest.json).includes(TOKEN));
 
     const init = await post('/mcp', {
       jsonrpc: '2.0', id: 10, method: 'initialize',
