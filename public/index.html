@@ -885,7 +885,7 @@ username=§admin§&password=password</textarea>
         </div>
       </section>
 
-      <div class="agent-grid">
+      <div class="artex-grid">
         <section class="card" aria-labelledby="artex-setup-title">
           <div class="card-head">
             <h2 id="artex-setup-title">Setup in three steps</h2>
@@ -913,7 +913,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
                 <code>nexus_scan_coverage</code> when ARTEX calls it.</span>
               </li>
             </ol>
-            <div class="multi-row">
+            <div class="artex-actions">
               <button class="btn primary sm" id="btn-artex-test" type="button">Test endpoint</button>
               <button class="btn ghost sm" id="btn-artex-copy" type="button">Copy MCP URL</button>
               <a class="btn ghost sm" href="/artex.html">Open full documentation</a>
@@ -940,14 +940,14 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               Set <code>ARTEX_BRIDGE_TOKEN</code> to enable the endpoint. The token is never
               returned to this page.
             </p>
-            <div class="multi-row">
+            <div class="artex-actions">
               <button class="btn ghost sm" id="btn-artex-refresh" type="button">Refresh state</button>
             </div>
           </div>
         </section>
       </div>
 
-      <div class="agent-grid">
+      <div class="artex-grid">
         <section class="card" aria-labelledby="artex-tools-title">
           <div class="card-head">
             <h2 id="artex-tools-title">Tools ARTEX can call</h2>
@@ -968,7 +968,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <label for="artex-scan-select">Scan</label>
               <select class="input" id="artex-scan-select"><option value="">Loading scans…</option></select>
             </div>
-            <div class="multi-row">
+            <div class="artex-actions">
               <button class="btn sm" id="btn-artex-preview" type="button">Load coverage</button>
               <button class="btn ghost sm" id="btn-artex-load-scans" type="button">Refresh scans</button>
             </div>
@@ -979,7 +979,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
         </section>
       </div>
 
-      <div class="agent-grid">
+      <div class="artex-grid">
         <section class="card" aria-labelledby="artex-reconstruct-title">
           <div class="card-head">
             <h2 id="artex-reconstruct-title">Reconstruct one finding</h2>
@@ -990,7 +990,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <label for="artex-finding-id">Finding id</label>
               <input class="input" id="artex-finding-id" type="number" min="1" placeholder="e.g. 190" />
             </div>
-            <div class="multi-row">
+            <div class="artex-actions">
               <button class="btn sm" id="btn-artex-reconstruct" type="button">Reconstruct</button>
             </div>
             <div class="artex-preview" id="artex-reconstruct">

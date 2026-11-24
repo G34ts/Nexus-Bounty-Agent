@@ -18,7 +18,7 @@ Shipped the read-only MVP described in §8 Phase 2:
   calls, copy-MCP-URL) plus `public/artex.html` / `docs/ARTEX.md`.
 - `tests/mcp-bridge-test.js` covers protocol, route auth, all three tools, the
   attempt-vs-review conflict, unknown ids and the body cap. Full suite:
-  126 chained suites / 2,639 assertions.
+  127 chained suites / 2,648 assertions.
 
 Deferred exactly as §7 says: `nexus_start_scan`, `nexus_review`, ARTEX REST
 task creation and finding import. No ARTEX container was required for this

@@ -13,8 +13,9 @@ existing contract.
 
 ### Fixed
 
+- **The ARTEX page inherited the agent rail and its action grid.** `agent-grid` gave setup a 360px column next to a 739px bridge card, and `multi-row` stretched a lone button across the card. The page now uses `.artex-grid` (two equal peer columns, one below 980px) and `.artex-actions` (content-sized buttons); the undefined `--panel-2` surface on tool rows and code blocks is replaced with `--card-2`, and the select arrow is no longer dark navy on a dark control. `tests/artex-ui-test.js` (9 assertions) pins the two-column layout, equal card widths, content-sized buttons, no overflow and the narrow single-column fallback.
 - **RAG ranked any-token matches over the sentence being searched for.** A multi-word query now requires every token first and falls back to any-token only when the strict pass is empty, so a generic file repeating one word no longer crowds out `README.md` / `server.js`. Pinned by `tests/rag-test.js`.
-- **The suite count in this file was stale.** `npm test` is now **126 chained suites / 2,639 assertions**, 0 failures.
+- **The suite count in this file was stale.** `npm test` is now **127 chained suites / 2,648 assertions**, 0 failures.
 
 - **Discovery had no memory and no host pacing.** `lib/js-cache.js` caches routes per URL + access scope + parser version, sends `If-None-Match` / `If-Modified-Since`, reuses cached routes on 304 (re-applying the current scope) and falls back on any cache failure; entries expire and the directory is pruned. `lib/host-pacer.js` shares a bounded cooldown per host/context across JS mining and the library verifier, honouring `Retry-After` up to a cap while keeping a 403 as an authorisation answer rather than a pause. External CLI tools are not claimed to be paced by either.
 

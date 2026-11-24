@@ -5,8 +5,8 @@
 **Related:** `docs/PLAN-2026-11-23-artex-bridge.md` (design), `docs/QA-REVIEW-2026-11-23.md`
 (the defects that keep `start_scan` disabled).
 
-**Verified:** `tests/mcp-bridge-test.js` 26/26; full suite 126 chained commands /
-2,639 assertions, 0 failures. The ARTEX container itself is not part of that run.
+**Verified:** `tests/mcp-bridge-test.js` 26/26, `tests/artex-ui-test.js` 9/9; full suite 127
+chained commands / 2,648 assertions, 0 failures. The ARTEX container itself is not part of that run.
 
 ---
 
@@ -555,4 +555,5 @@ knows; it cannot make Nexus act.**
 | `public/app.js` | status, tools, previews, recent calls |
 | `public/artex.html` | operator-facing documentation page |
 | `tests/mcp-bridge-test.js` | protocol + route + UI registration |
+| `tests/artex-ui-test.js` | desktop/narrow layout, button sizing, overflow |
 | `docs/PLAN-2026-11-23-artex-bridge.md` | architecture plan and phases |
