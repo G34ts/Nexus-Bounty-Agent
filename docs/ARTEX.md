@@ -383,6 +383,51 @@ ARTEX routes and MCP behavior can change between releases. Pin the ARTEX image
 tag and re-run the three tool calls after an upgrade. A missing/changed route
 disables one capability, not the Nexus page.
 
+### Case L — Windows + WSL
+
+WSL is useful only as the runtime for ARTEX's Linux/Docker stack. It does not
+change Nexus or the bridge code. Check what is actually installed before
+planning around it:
+
+```bash
+wsl --status
+wsl -l -v
+docker --version
+```
+
+On the machine this was written for (2026-11-24): `wsl --version` reports
+3.0.5, firmware virtualization is on (`VirtualizationFirmwareEnabled=True`,
+`HypervisorPresent=True`), but `wsl -l -v` says **no installed distributions**
+and `wsl --status` says WSL2 cannot start because virtualization is not enabled
+for WSL. Docker is not installed. In that state WSL adds nothing to ARTEX.
+
+Enable it from an **administrator** PowerShell, then reboot:
+
+```powershell
+wsl --install --no-distribution
+wsl --install -d Ubuntu
+```
+
+If the optional features are missing:
+
+```powershell
+dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
+dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart
+```
+
+Then install Docker Desktop with the WSL2 backend, or Docker Engine inside the
+Ubuntu distro. Network paths:
+
+| Nexus runs on | ARTEX runs in | URL from ARTEX |
+|---|---|---|
+| Windows | Docker Desktop (WSL2) | `http://host.docker.internal:3000/mcp` |
+| Windows | Docker Engine inside WSL | `http://<windows-host-ip>:3000/mcp` (default gateway from `ip route`) |
+| Inside the same WSL distro | Docker inside that distro | `http://127.0.0.1:3000/mcp` |
+
+For the first two, start Nexus with `NEXUS_BIND=0.0.0.0` and a firewall rule.
+For a Windows host IP, add `NEXUS_ALLOWED_HOSTS=<windows-host-ip>:3000`. The
+Bearer token and the 256 KB cap are unchanged.
+
 ---
 
 ## 8. Data mapping
