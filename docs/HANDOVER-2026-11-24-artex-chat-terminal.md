@@ -1,8 +1,9 @@
 # Handover — ARTEX Chat Terminal, JWT Refresh & Modular Route Extraction
 
 **Date:** 2026-11-24 (UTC+07:00)  
-**Base commit:** `491bf40` (`main`)  
-**Verification:** `npm test` — **130 chained suites · 2,700 PASS/ok · 0 FAIL (exit 0)**  
+**Base commit:** `491bf40`, with `db2e556` (three QA/ARTEX defects) landing between it and
+this work. **Published as:** `57d19ce` (`main`, pushed; remote matches local).
+**Verification:** `npm test` — **130 chained commands · 2,663 `PASS` lines · 0 `FAIL` · exit 0**  
 **Scope:** Implemented the operator-requested ARTEX Chat Terminal inside `#view-artex`, added JWT `401` auto-refresh in `lib/artex-client.js`, extracted the new backend routes into a dedicated `routes/artex-chat.js` module, and isolated the frontend chat controller into `public/artex-chat.js`.
 
 ---
@@ -40,7 +41,8 @@
   - `Ctrl+Enter` / `Cmd+Enter` send shortcut and explicit HTTP status/error reporting.
 
 ### D. New Offline Verification Suite (`tests/artex-chat-test.js`)
-- Wired into `package.json` `npm test` (**130 chained suites** total).
+- Wired into `package.json` `npm test` (**130 chained test commands** total; the count is
+  commands, not files or assertions).
 - Verifies: JWT `401` single-retry refresh, no infinite loop on persistent `401`, secret redaction in normalized chat messages, `GET /api/artex/context` (`gaps` + live `conflicts`), `X-Nexus-Token` enforcement on chat/approval POSTs, blank-message/bad-decision `400` validation, approval state update, and graceful degradation on `404` chat routes.
 - Also verified `tests/artex-ui-test.js` (9/9 PASS), `tests/artex-integration-test.js` (23/23 PASS), and `tests/mcp-bridge-test.js` (38/38 PASS).
 
@@ -79,3 +81,62 @@
    - Retire or hide the idle `Agent` sidebar tab (`agent_runs`, currently `0` rows) if ARTEX replaces it completely.
 3. **Console Multi-Role Scan UI:** Expose scan-level `roles` (already supported by backend probes/library templates) in the Console scan form.
 4. **Live SSE Streaming for Chat (v2):** Once your live ARTEX build's SSE/WebSocket chat event schema is confirmed, add a streaming relay option alongside the current request/response `Load chat` / `Send prompt` flow.
+
+---
+
+## 5. Verification (measured, not asserted)
+
+Every claim above was re-run against `57d19ce` on the machine that published it. Numbers are
+from that run; none are carried over from the commit message.
+
+### Full suite
+
+```
+npm test  →  exit 0 · 2,663 PASS lines · 0 FAIL · 130 chained commands
+```
+
+**How that number is counted, because the previous revision of this file said 2,700 and it
+does not reproduce.** `npm test` is 130 commands chained with `&&`. Counting lines that
+*start* with `  PASS` gives **2,663**; counting every line *containing* `PASS` also gives
+2,663, so there is no near-miss bucket to explain the difference. Only **125 of the 130**
+commands print a `N passed, 0 failed` summary, and those summaries sum to **2,554**, so the
+per-suite totals are not a complete source either. The 2,700 in the earlier draft of this
+document could not be reconstructed from any of the three counting methods and has been
+replaced with the anchored figure. `npm test` is a chain of *commands*, never a count of
+suites, files or assertions — an earlier CHANGELOG entry ("119 suites / 2,434 assertions")
+mixed those meanings the same way.
+
+The chain grew from 2,564 to 2,663 anchored `PASS` lines across `db2e556` and `57d19ce`.
+
+### Focused ARTEX / MCP suites
+
+| Suite | Result |
+|---|---|
+| `tests/artex-chat-test.js` | **13 passed**, 0 failed |
+| `tests/artex-ui-test.js` | **9 passed**, 0 failed |
+| `tests/artex-integration-test.js` | **23 passed**, 0 failed |
+| `tests/mcp-bridge-test.js` | **38 passed**, 0 failed |
+
+The 9 / 23 / 38 figures in §2 D are confirmed exactly. §2 D did not state a count for
+`artex-chat-test.js`; it is 13.
+
+### Claims checked individually
+
+| Claim in this document | Evidence |
+|---|---|
+| Route module is separate from `server.js` and mounted behind auth + limiter | `server.js:6169` → `require('./routes/artex-chat').registerArtexChatRoutes(app, …)`; `routes/artex-chat.js` is 201 lines |
+| Chat falls back on `404`/`405`/`501` and honours `ARTEX_CHAT_PATH` | `lib/artex-client.js:165-258` — `isUnsupportedStatus()`, ordered list starts with the override, then `/api/tasks/:id/messages`, then `/api/chat` |
+| Prompt length bounded to 8,000 | `routes/artex-chat.js:129` |
+| Audit records task ID, length, status only — never the prompt body | `routes/artex-chat.js:142-149` writes `{taskId, length, ok, status, route}`; no message text |
+| Tokens scrubbed from error text | `lib/artex-client.js:49-51` applies `lib/redact.js` and replaces any configured secret |
+| "Zero raw `innerHTML`" in the chat controller | 1 occurrence in `public/artex-chat.js`, and it is the comment at line 8 stating the rule; 18 `textContent` uses |
+| No new top-level sidebar item | The card lives inside `#view-artex`; `public/index.html` changed by 46 lines with no `data-view` addition |
+
+### Not verified here
+
+- **No live ARTEX instance was contacted.** Route paths, the message schema and the approval
+  endpoints are asserted against fixtures only. The fallback exists precisely because a
+  specific ARTEX build may mount chat elsewhere; §4 step 3 is the test that settles it.
+- **Browser layout at 1440 px / 760 px** was asserted by `artex-ui-test.js`, not measured in a
+  real browser at those widths.
+- **SSE streaming** is not implemented; the current flow is request/response only.
