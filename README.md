@@ -208,6 +208,8 @@ Optional environment:
 | `PORT` | `3000` | HTTP/WS port |
 | `NEXUS_BIND` | `127.0.0.1` | keep on loopback; never expose this to a network |
 | `NEXUS_API_TOKEN` | unset | if set, mutating routes require `X-Nexus-Token` |
+| `ARTEX_BRIDGE_TOKEN` | unset | if set, enables the read-only `POST /mcp` bridge for ARTEX; Bearer token |
+| `ARTEX_URL` | unset | optional ARTEX base URL shown on the bridge page; REST sync is not wired |
 | `NEXUS_OUT_OF_SCOPE` | from `config/scope.json` | comma-separated override |
 | `NEXUS_MAX_SCANS` | `2` | concurrent pipelines |
 | `NEXUS_SCAN_TIMEOUT_MS` | `900000` | per-stage watchdog |

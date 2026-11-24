@@ -1,8 +1,27 @@
 # ARTEX bridge — integration plan
 
-**Status:** proposed · **Date:** 2026-11-23 · **Code changes:** none
+**Status:** Phase 2 read-only MVP shipped · **Date:** 2026-11-23
+**Code changes:** `lib/mcp-bridge.js`, `server.js`, `public/index.html`, `public/app.js`, `public/app.css`, `tests/mcp-bridge-test.js`
 **ARTEX reference:** `https://github.com/BaaRai/ARTEX` (AGPL-3.0), routes inspected from
 `server/server.go` on `main` at plan time. Pin a commit/tag before implementation.
+
+## Status — 2026-11-23
+
+Shipped the read-only MVP described in §8 Phase 2:
+
+- `POST /mcp`, JSON-RPC 2.0, Bearer `ARTEX_BRIDGE_TOKEN`, sessions, 256 KB cap,
+  timing-safe auth and audit rows.
+- Three tools only: `nexus_scan_coverage`, `nexus_scan_candidates`,
+  `nexus_reconstruct`.
+- `GET /api/artex/status` and the **ARTEX** sidebar page (state, tool list,
+  recent calls, copy-MCP-URL).
+- `tests/mcp-bridge-test.js` covers protocol, route auth, all three tools, the
+  attempt-vs-review conflict, unknown ids and the body cap. Full suite:
+  126 chained suites / 2,636 assertions.
+
+Deferred exactly as §7 says: `nexus_start_scan`, `nexus_review`, ARTEX REST
+task creation and finding import. No ARTEX container was required for this
+slice; the route was exercised against a seeded Nexus DB.
 
 ---
 

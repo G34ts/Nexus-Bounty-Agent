@@ -823,6 +823,7 @@ const PAGES = {
     payloads: { crumb: 'Payloads', title: 'Payload forge' },
     scripts: { crumb: 'Scripts', title: 'Script library' },
     agent: { crumb: 'Agent', title: 'Agent pipeline' },
+    artex: { crumb: 'ARTEX', title: 'ARTEX bridge' },
     burp: { crumb: 'Burp', title: 'Burp bridge' },
     report: { crumb: 'Report', title: 'Report builder' },
     scope: { crumb: 'Scope', title: 'Imported scope' },
@@ -1599,6 +1600,90 @@ const PAGES = {
         : `${body.error}: ${body.detail || ''}`;
     } catch (err) {
       out.textContent = String(err.message);
+    }
+  }
+
+  /* ---------------------------------------------------------- artex bridge */
+  const artexState = { loaded: false, status: null };
+
+  function renderArtexTools(tools) {
+    const host = $('artex-tool-list');
+    if (!host) return;
+    host.replaceChildren();
+    if (!tools.length) {
+      host.append(h('div', { class: 'empty' }, h('span', { text: 'No tools registered.' })));
+      return;
+    }
+    const list = h('div', { class: 'artex-tools' });
+    for (const tool of tools) {
+      list.append(h('div', { class: 'artex-tool' },
+        h('b', { text: tool.name }),
+        h('span', { text: tool.description || '' })));
+    }
+    host.append(list);
+  }
+
+  function renderArtexCalls(calls) {
+    const body = $('artex-calls');
+    if (!body) return;
+    const rows = Array.isArray(calls) ? calls : [];
+    if ($('artex-call-count')) $('artex-call-count').textContent = String(rows.length);
+    body.replaceChildren();
+    if (!rows.length) {
+      body.append(h('tr', {}, h('td', { colspan: '5', text: 'No MCP calls this process.' })));
+      return;
+    }
+    for (const call of rows) {
+      const when = call.at ? new Date(call.at).toLocaleTimeString() : '—';
+      body.append(h('tr', {},
+        h('td', { text: when }),
+        h('td', {}, h('code', { text: call.tool || '—' })),
+        h('td', {}, h('code', { text: call.scanId || '—' })),
+        h('td', {}, h('span', { class: `badge ${call.ok ? '' : 'bad'}`, text: call.ok ? 'ok' : 'error' })),
+        h('td', { class: 'num', text: call.ms != null ? String(call.ms) : '—' })));
+    }
+  }
+
+  async function loadArtex({ quiet = false } = {}) {
+    let body;
+    try {
+      const res = await fetch('/api/artex/status');
+      body = await res.json();
+      if (!body.ok) throw new Error(body.detail || body.error || 'status failed');
+    } catch (err) {
+      if ($('artex-badge')) { $('artex-badge').textContent = 'unavailable'; $('artex-badge').className = 'badge bad'; }
+      if ($('artex-chip-state')) $('artex-chip-state').textContent = 'unavailable';
+      if ($('artex-chip-dot')) $('artex-chip-dot').className = 'dot bad';
+      if (!quiet) toast(`ARTEX bridge unavailable: ${err.message}`, true);
+      return;
+    }
+    artexState.loaded = true;
+    artexState.status = body;
+    const enabled = Boolean(body.enabled);
+    if ($('artex-badge')) {
+      $('artex-badge').textContent = enabled ? 'ready' : 'disabled';
+      $('artex-badge').className = `badge ${enabled ? '' : 'neutral'}`;
+    }
+    if ($('artex-chip-state')) $('artex-chip-state').textContent = enabled ? 'ready' : 'disabled';
+    if ($('artex-chip-dot')) $('artex-chip-dot').className = `dot ${enabled ? 'ok' : 'bad'}`;
+    if ($('artex-dot')) $('artex-dot').hidden = !enabled;
+    if ($('artex-endpoint')) $('artex-endpoint').textContent = `${location.origin}${body.endpoint || '/mcp'}`;
+    if ($('artex-protocol')) $('artex-protocol').textContent = body.protocol || '—';
+    if ($('artex-token')) $('artex-token').textContent = enabled ? 'configured' : 'not set';
+    if ($('artex-sessions')) $('artex-sessions').textContent = String(body.sessions || 0);
+    if ($('artex-body-cap')) $('artex-body-cap').textContent = body.maxBodyBytes ? `${Math.round(body.maxBodyBytes / 1024)} KB` : '—';
+    if ($('artex-upstream')) {
+      $('artex-upstream').textContent = body.upstream && body.upstream.configured
+        ? String(body.upstream.url)
+        : 'not wired (read-only MVP)';
+    }
+    if ($('artex-tool-count')) $('artex-tool-count').textContent = String((body.tools || []).length);
+    renderArtexTools(Array.isArray(body.tools) ? body.tools : []);
+    renderArtexCalls(body.calls);
+    if ($('artex-note')) {
+      $('artex-note').textContent = enabled
+        ? 'Point ARTEX → System → MCP at this URL with the same Bearer token. Three read-only tools are registered.'
+        : 'Set ARTEX_BRIDGE_TOKEN to enable the endpoint. The token is never returned to this page.';
     }
   }
 
@@ -2489,6 +2574,7 @@ const PAGES = {
     document.title = `NEXUS-BOUNTY — ${PAGES[page].title}`;
     if (push) history.replaceState(null, '', `#${page}`);
     if (page === 'agent') { renderStages(); loadAgentPage(); loadRag().catch(() => {}); }
+    if (page === 'artex') loadArtex().catch(() => {});
     if (page === 'burp') loadBurp().catch(() => {});
     if (page === 'report') { renderReport(); loadReportPage().catch(() => {}); }
     if (page === 'scans') renderScans(state.scans);
@@ -6346,6 +6432,16 @@ function renderDrawerBody() {
 
   /* burp */
   $('btn-burp-connect').addEventListener('click', () => loadBurp().catch(() => {}));
+  $('btn-artex-refresh')?.addEventListener('click', () => loadArtex().catch(() => {}));
+  $('btn-artex-copy')?.addEventListener('click', async () => {
+    const url = `${location.origin}/mcp`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('MCP URL copied.');
+    } catch (_) {
+      toast(`MCP URL: ${url}`);
+    }
+  });
   $('btn-burp-refresh').addEventListener('click', () => loadBurpTools().catch(() => {}));
   $('btn-burp-history').addEventListener('click', () => burpHistory().catch(() => {}));
   $('btn-burp-intercept').addEventListener('click', () => burpIntercept().catch(() => {}));

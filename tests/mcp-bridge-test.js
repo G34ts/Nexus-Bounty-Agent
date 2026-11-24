@@ -1,0 +1,339 @@
+'use strict';
+
+/**
+ * NEXUS-BOUNTY :: ARTEX MCP bridge
+ * ---------------------------------------------------------------------------
+ * Two layers are tested:
+ *   1. the protocol module in isolation (auth, initialize, sessions, tools)
+ *   2. the real /mcp route on a booted server with a seeded DB
+ *
+ * The route test is the one that matters: it proves the bridge reads the same
+ * ledger the console does, including the attempt-vs-review conflict that the
+ * whole evidence model exists to surface.
+ *
+ * Run: node tests/mcp-bridge-test.js
+ */
+
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+
+const ROOT = path.join(__dirname, '..');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-mcp-'));
+const DB = path.join(TMP, 'mcp.db');
+const LOGS = path.join(TMP, 'logs');
+fs.mkdirSync(LOGS, { recursive: true });
+const PORT = 4700 + Math.floor(Math.random() * 120);
+const TOKEN = 'mcp-test-token';
+
+process.env.NEXUS_DB_PATH = DB;
+process.env.NEXUS_LOG_DIR = LOGS;
+
+const store = require('../database/db');
+const bridge = require('../lib/mcp-bridge');
+
+let passed = 0;
+const failures = [];
+function check(name, condition, detail = '') {
+  if (condition) {
+    passed += 1;
+    console.log(`  PASS  ${name}${detail ? `  (${detail})` : ''}`);
+  } else {
+    failures.push(name);
+    console.log(`  FAIL  ${name}${detail ? `  (${detail})` : ''}`);
+  }
+}
+
+function post(pathname, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body);
+    const req = http.request({
+      host: '127.0.0.1',
+      port: PORT,
+      path: pathname,
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(payload),
+        accept: 'application/json, text/event-stream',
+        ...headers,
+      },
+    }, (res) => {
+      let text = '';
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(text); } catch (_) { json = null; }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+}
+
+function get(pathname) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port: PORT, path: pathname, method: 'GET',
+    }, (res) => {
+      let text = '';
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(text); } catch (_) { json = null; }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function waitHealth() {
+  return new Promise((resolve, reject) => {
+    let attempts = 0;
+    const tick = () => {
+      attempts += 1;
+      get('/api/health').then((res) => {
+        if (res.status === 200) return resolve();
+        if (attempts > 40) return reject(new Error('server did not become healthy'));
+        setTimeout(tick, 150);
+      }).catch(() => {
+        if (attempts > 40) return reject(new Error('server did not become healthy'));
+        setTimeout(tick, 150);
+      });
+    };
+    tick();
+  });
+}
+
+(async () => {
+  /* ---------------------------------------------------------- unit layer */
+  const unit = bridge.create({
+    token: 'unit-token',
+    version: 'test',
+    tools: [{
+      name: 'echo',
+      description: 'echo one value',
+      inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
+      handler: async ({ value }) => ({ value }),
+    }],
+  });
+
+  const initUnit = await unit.handle({
+    authorization: 'Bearer unit-token',
+    body: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
+  });
+  check('initialize returns the requested protocol', initUnit.status === 200
+    && initUnit.body.result.protocolVersion === '2024-11-05');
+  check('initialize returns a session', Boolean(initUnit.sessionId));
+
+  const listUnit = await unit.handle({
+    authorization: 'Bearer unit-token',
+    sessionId: initUnit.sessionId,
+    body: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+  });
+  check('tools/list exposes registered tools only', listUnit.body.result.tools.length === 1
+    && listUnit.body.result.tools[0].name === 'echo');
+
+  const callUnit = await unit.handle({
+    authorization: 'Bearer unit-token',
+    sessionId: initUnit.sessionId,
+    body: { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'echo', arguments: { value: 'ok' } } },
+  });
+  check('tools/call returns text content', callUnit.body.result.content[0].text === '{"value":"ok"}');
+
+  const noSession = await unit.handle({
+    authorization: 'Bearer unit-token',
+    body: { jsonrpc: '2.0', id: 4, method: 'tools/list' },
+  });
+  check('a tool call without a session is refused', noSession.status === 400);
+
+  const badToken = await unit.handle({
+    authorization: 'Bearer wrong',
+    body: { jsonrpc: '2.0', id: 5, method: 'initialize' },
+  });
+  check('a wrong bearer is 401', badToken.status === 401);
+
+  const disabled = bridge.create({ token: null });
+  const disabledRes = await disabled.handle({
+    authorization: 'Bearer anything',
+    body: { jsonrpc: '2.0', id: 6, method: 'initialize' },
+  });
+  check('no token means 404, not a silent open bridge', disabledRes.status === 404);
+
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'public', 'app.js'), 'utf8');
+  check('the sidebar exposes the ARTEX page', /data-view="artex"/.test(indexHtml)
+    && /id="view-artex"/.test(indexHtml));
+  check('the console registers the ARTEX page', /artex: \{ crumb: 'ARTEX'/.test(appJs));
+
+  /* ------------------------------------------------------- seeded store */
+  const target = store.createTarget({ apexDomain: 'artex.example', wildcardScope: false, blacklistCidrs: [] });
+  const scanId = 'scan_artex_mcp';
+  store.createScan(scanId, target.id, { scriptStage: true });
+  const endpoint = 'https://artex.example/api/orders?id=1';
+
+  const refuted = store.addFinding({
+    targetId: target.id,
+    scanId,
+    severity: 'High',
+    title: 'proven attempt later refuted',
+    endpoint,
+    templateId: 'family-sqli',
+    rawProof: '{"marker":"artex"}',
+  });
+  store.addExperiment({
+    scanId,
+    targetId: target.id,
+    findingId: refuted.id,
+    stage: 'library',
+    detector: 'family-sqli',
+    detectorVersion: 'family-sqli:proof1',
+    endpoint,
+    method: 'GET',
+    param: 'id',
+    outcome: 'proven',
+    baselineRef: `baseline:${endpoint}`,
+    testRef: `finding:${refuted.id}`,
+    controlRef: 'control:artex-pair',
+    contentType: 'application/json',
+    timingMs: 14,
+  });
+  store.setReview(refuted.id, {
+    technical_assessment: 'refuted',
+    reporting_disposition: 'excluded',
+    reason: 'control did not reproduce',
+    reason_code: 'status-only',
+  });
+
+  const confirmed = store.addFinding({
+    targetId: target.id,
+    scanId,
+    severity: 'Med',
+    title: 'confirmed and eligible',
+    endpoint: 'https://artex.example/api/profile?id=2',
+    templateId: 'family-xss',
+    rawProof: '{"marker":"artex-2"}',
+  });
+  store.setReview(confirmed.id, {
+    technical_assessment: 'confirmed',
+    reporting_disposition: 'eligible',
+    reason: 'marker fired in the response',
+  });
+
+  const unreviewed = store.addFinding({
+    targetId: target.id,
+    scanId,
+    severity: 'Low',
+    title: 'unreviewed candidate',
+    endpoint: 'https://artex.example/api/search?q=1',
+    templateId: 'family-xss',
+    rawProof: '{"marker":"artex-3"}',
+  });
+
+  /* --------------------------------------------------------- route layer */
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      NEXUS_DB_PATH: DB,
+      NEXUS_LOG_DIR: LOGS,
+      ARTEX_BRIDGE_TOKEN: TOKEN,
+      NEXUS_ALLOW_MOCK_TOOLS: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let serverErr = '';
+  child.stderr.on('data', (chunk) => { serverErr += chunk.toString(); });
+
+  try {
+    await waitHealth();
+
+    const status = await get('/api/artex/status');
+    check('status route answers', status.status === 200 && status.json.ok === true);
+    check('status names exactly three read-only tools', status.json.tools.length === 3
+      && status.json.tools.every((tool) => tool.readOnly === true));
+    check('status never returns the token', !JSON.stringify(status.json).includes(TOKEN));
+
+    const init = await post('/mcp', {
+      jsonrpc: '2.0', id: 10, method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+    }, { authorization: `Bearer ${TOKEN}` });
+    check('route initialize succeeds', init.status === 200 && Boolean(init.json.result));
+    const session = init.headers['mcp-session-id'];
+    check('route returns an MCP session header', Boolean(session));
+
+    const list = await post('/mcp', { jsonrpc: '2.0', id: 11, method: 'tools/list' }, {
+      authorization: `Bearer ${TOKEN}`,
+      'mcp-session-id': session,
+    });
+    const names = (list.json.result.tools || []).map((tool) => tool.name).sort();
+    check('tools/list exposes coverage, candidates, reconstruct', names.join(',') === [
+      'nexus_reconstruct', 'nexus_scan_candidates', 'nexus_scan_coverage',
+    ].join(','));
+
+    const coverage = await post('/mcp', {
+      jsonrpc: '2.0', id: 12, method: 'tools/call',
+      params: { name: 'nexus_scan_coverage', arguments: { scanId } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const coverageDoc = JSON.parse(coverage.json.result.content[0].text);
+    check('coverage tool returns the real scan', coverageDoc.scan.id === scanId
+      && coverageDoc.scan.target === 'artex.example');
+
+    const candidates = await post('/mcp', {
+      jsonrpc: '2.0', id: 13, method: 'tools/call',
+      params: { name: 'nexus_scan_candidates', arguments: { scanId } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const candidatesDoc = JSON.parse(candidates.json.result.content[0].text);
+    check('candidates counts reportable and withheld separately', candidatesDoc.counts.reportable === 1
+      && candidatesDoc.counts.withheld >= 2, JSON.stringify(candidatesDoc.counts));
+    const refutedRow = candidatesDoc.withheld.find((row) => row.id === refuted.id);
+    check('a refuted finding with a proven attempt is flagged as a conflict', Boolean(refutedRow && refutedRow.conflict));
+
+    const reconstruct = await post('/mcp', {
+      jsonrpc: '2.0', id: 14, method: 'tools/call',
+      params: { name: 'nexus_reconstruct', arguments: { findingId: refuted.id } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const reconstructDoc = JSON.parse(reconstruct.json.result.content[0].text);
+    check('reconstruct keeps observation and review apart',
+      reconstructDoc.evidence_summary.conflict === true
+      && reconstructDoc.evidence_summary.observation.outcome === 'proven'
+      && reconstructDoc.evidence_summary.review.assessment === 'refuted');
+
+    const missing = await post('/mcp', {
+      jsonrpc: '2.0', id: 15, method: 'tools/call',
+      params: { name: 'nexus_reconstruct', arguments: { findingId: 999999 } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    check('an unknown finding is a tool error, not a crash', missing.status === 200
+      && missing.json.result.isError === true);
+
+    const wrong = await post('/mcp', {
+      jsonrpc: '2.0', id: 16, method: 'initialize',
+    }, { authorization: 'Bearer wrong' });
+    check('a wrong bearer on the route is 401', wrong.status === 401);
+
+    const oversized = await post('/mcp', {
+      jsonrpc: '2.0', id: 17, method: 'tools/list', pad: 'x'.repeat(300 * 1024),
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    check('the route enforces the 256 KB body cap', oversized.status === 413);
+
+    check('nothing in the seeded scan was started by the bridge', (() => {
+      const row = store.getScan(scanId);
+      return row && row.status !== 'running';
+    })());
+  } catch (err) {
+    check('route test completed', false, String(err.message || err));
+    if (serverErr) console.log(serverErr.slice(-2000));
+  } finally {
+    child.kill();
+  }
+
+  console.log(`\n  ${passed} passed, ${failures.length} failed`);
+  if (failures.length) process.exitCode = 1;
+})();

@@ -134,6 +134,10 @@ const DEFAULT_USER_AGENT = process.env.NEXUS_USER_AGENT
 const TICK_MS = Number(process.env.NEXUS_TICK_MS || 8000);
 const RATE_LIMIT_PER_MIN = Number(process.env.NEXUS_RATE_LIMIT || 120);
 const API_TOKEN = process.env.NEXUS_API_TOKEN || null;
+/* ARTEX bridge: disabled unless the operator sets a dedicated token. The
+   MCP surface is read-only and never starts a scan. */
+const ARTEX_BRIDGE_TOKEN = process.env.ARTEX_BRIDGE_TOKEN || null;
+const ARTEX_URL = process.env.ARTEX_URL || null;
 
 /**
  * Out-of-scope guardrails.
@@ -5323,6 +5327,171 @@ app.delete('/api/scope/presets/:slug', (req, res) => {
   res.json({ ok: true, slug: result.slug });
 });
 
+/* ========================================================================== *
+ * ARTEX MCP bridge
+ * --------------------------------------------------------------------------
+ * Read-only tools over JSON-RPC 2.0 (Streamable HTTP). The bridge is mounted
+ * before the global 128 KB parser so it can enforce its own 256 KB cap, and
+ * before the optional NEXUS_API_TOKEN gate because it authenticates with its
+ * own Bearer token. It never starts a scan and never writes a review.
+ * ------------------------------------------------------------------------ */
+const mcpBridge = require('./lib/mcp-bridge');
+
+const toolError = (code, detail) => {
+  const err = new Error(detail || code);
+  err.code = code;
+  return err;
+};
+
+const artexBridge = mcpBridge.create({
+  token: ARTEX_BRIDGE_TOKEN,
+  version: require('./package.json').version,
+  audit: (event, detail) => store.audit(event, detail),
+  tools: [
+    {
+      name: 'nexus_scan_coverage',
+      description: 'Read one scan coverage ledger: funnel, outcomes, findings, evidence, tooling, discovery and gaps. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: { scanId: { type: 'string', description: 'Nexus scan id' } },
+        required: ['scanId'],
+        additionalProperties: false,
+      },
+      handler: async ({ scanId }) => {
+        if (!scanId || typeof scanId !== 'string') throw toolError('INVALID_SCAN_ID');
+        const ledger = await scanCoverageLedger(scanId);
+        if (!ledger) throw toolError('SCAN_NOT_FOUND');
+        const scan = ledger.scan || {};
+        return {
+          scan: {
+            id: scan.id || null,
+            status: scan.status || null,
+            stage: scan.stage || null,
+            started_at: scan.started_at || null,
+            finished_at: scan.finished_at || null,
+            target: scan.target || null,
+          },
+          headline: ledger.headline,
+          funnel: ledger.funnel,
+          crawl: ledger.crawl,
+          attempts: ledger.attempts,
+          outcomes: ledger.outcomes,
+          states: ledger.states,
+          findings: ledger.findings,
+          learning: ledger.learning,
+          evidence: ledger.evidence,
+          tooling: ledger.tooling,
+          discovery: ledger.discovery,
+          gaps: ledger.gaps,
+          applicability: ledger.applicability,
+          generated_at: ledger.generated_at,
+        };
+      },
+    },
+    {
+      name: 'nexus_scan_candidates',
+      description: 'Read the reportable rows and the withheld candidates of a scan, with attempt/review split and conflict flag. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scanId: { type: 'string', description: 'Nexus scan id' },
+          limit: { type: 'integer', minimum: 1, maximum: 200, description: 'withheld rows to return (default 50)' },
+        },
+        required: ['scanId'],
+        additionalProperties: false,
+      },
+      handler: async ({ scanId, limit }) => {
+        if (!scanId || typeof scanId !== 'string') throw toolError('INVALID_SCAN_ID');
+        const payload = candidatesPayload(scanId, Math.max(1, Math.min(200, Number(limit) || 50)));
+        if (!payload) throw toolError('SCAN_NOT_FOUND');
+        return payload;
+      },
+    },
+    {
+      name: 'nexus_reconstruct',
+      description: 'Read one finding and its recorded attempt/review evidence summary. Reports conflicts and missing references. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: { findingId: { type: 'integer', minimum: 1, description: 'Nexus finding id' } },
+        required: ['findingId'],
+        additionalProperties: false,
+      },
+      handler: async ({ findingId }) => {
+        const id = Number(findingId);
+        if (!Number.isInteger(id) || id <= 0) throw toolError('INVALID_FINDING_ID');
+        const doc = store.reconstructFinding(id);
+        if (!doc) throw toolError('FINDING_NOT_FOUND');
+        return {
+          finding: doc.finding,
+          evidence_summary: doc.evidence_summary,
+          reconstructable: doc.reconstructable,
+          missing: doc.missing,
+          experiment_count: Array.isArray(doc.experiments) ? doc.experiments.length : 0,
+          experiments: (doc.experiments || []).slice(0, 20).map((row) => ({
+            id: row.id,
+            stage: row.stage,
+            detector: row.detector,
+            detector_version: row.detector_version,
+            outcome: row.outcome,
+            response_class: row.response_class,
+            content_type: row.content_type,
+            timing_ms: row.timing_ms,
+            baseline_ref: row.baseline_ref,
+            test_ref: row.test_ref,
+            control_ref: row.control_ref,
+            created_at: row.created_at,
+          })),
+        };
+      },
+    },
+  ],
+});
+
+const mcpJson = express.json({ limit: '256kb' });
+
+app.post('/mcp', mcpJson, async (req, res) => {
+  const result = await artexBridge.handle({
+    authorization: req.get('authorization') || '',
+    body: req.body,
+    sessionId: req.get('mcp-session-id') || '',
+  });
+  if (result.headers) {
+    for (const [name, value] of Object.entries(result.headers)) res.setHeader(name, value);
+  }
+  if (result.status === 202) return res.status(202).end();
+  return res.status(result.status).json(result.body);
+});
+
+/* Express's body parser errors otherwise reach the generic handler and become
+   a 500. A 413 with the cap named is the honest answer. */
+app.use('/mcp', (err, req, res, next) => {
+  if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+    return res.status(413).json({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: `request body exceeds ${mcpBridge.MAX_BODY_BYTES} bytes` },
+    });
+  }
+  return next(err);
+});
+
+app.get('/api/artex/status', (req, res) => {
+  const status = artexBridge.status();
+  res.json({
+    ok: true,
+    ...status,
+    endpoint: '/mcp',
+    upstream: {
+      configured: Boolean(ARTEX_URL),
+      url: ARTEX_URL || null,
+      mode: 'rest-read-not-wired',
+    },
+  });
+});
+
 app.use(express.json({ limit: '128kb' }));
 
 /* ---- load shedder (fixed window, per remote address) ---- */
@@ -6986,6 +7155,66 @@ function applicabilityFor(detectorIds) {
   } catch (_) {
     return null;
   }
+}
+
+/* One JSON shape for both the candidates export and the MCP tool. The markdown
+   appendix has its own table renderer, but the data must not diverge: this
+   keeps the attempt/review split and the conflict flag in one place. */
+function candidatesPayload(scanId, limit = 50) {
+  const scan = store.getScan(String(scanId));
+  if (!scan) return null;
+  const target = store.getTarget(scan.target_id);
+  const all = store.allFindingsForScan(scan.id);
+  const reportable = proofGate.reportable(all);
+  const withheld = all.filter((f) => !proofGate.isReportable(f));
+  const experiments = store.experimentsForScan(scan.id, 5000);
+  const byFinding = new Map();
+  for (const exp of experiments) {
+    if (!exp.finding_id) continue;
+    const key = Number(exp.finding_id);
+    if (!byFinding.has(key)) byFinding.set(key, []);
+    byFinding.get(key).push(exp);
+  }
+  const rowOf = (f) => {
+    const summary = evidenceSummary.summarise(f, byFinding.get(Number(f.id)) || []);
+    return {
+      id: f.id,
+      severity: f.severity,
+      title: f.title,
+      endpoint: f.endpoint,
+      state: proofGate.stateOf(f),
+      attempt: summary.observation,
+      review: summary.review,
+      conflict: summary.conflict,
+      note: summary.note,
+    };
+  };
+  const rows = withheld.slice(0, limit).map(rowOf);
+  return {
+    scan: {
+      id: scan.id,
+      status: scan.status,
+      stage: scan.stage,
+      target: target ? target.apex_domain : null,
+      started_at: scan.started_at || null,
+      finished_at: scan.finished_at || null,
+    },
+    counts: {
+      total: all.length,
+      reportable: reportable.length,
+      withheld: withheld.length,
+    },
+    reportable: reportable.map((f) => ({
+      id: f.id,
+      severity: f.severity,
+      title: f.title,
+      endpoint: f.endpoint,
+      state: proofGate.stateOf(f),
+    })),
+    withheld: rows,
+    truncated: withheld.length > rows.length,
+    note: 'withheld rows are not findings; none may be submitted without a human verdict',
+  };
 }
 
 async function scanCoverageLedger(scanId) {

@@ -4078,3 +4078,20 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
   font-size: 0.8rem;
 }
 .proof-undo span:first-child { opacity: 0.8; font-variant-numeric: tabular-nums; }
+
+
+/* ------------------------------------------------------------ ARTEX bridge
+   The bridge page uses the same cards as every other view; only the tool rows
+   need a shape, because a tool name and its description must stay together. */
+.artex-tools { display: grid; gap: 6px; }
+.artex-tool {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-2);
+}
+.artex-tool b { font-family: var(--mono); font-size: 11.5px; color: var(--ink); }
+.artex-tool span { font-size: 11.5px; line-height: 1.35; color: var(--ink-3); }

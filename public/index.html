@@ -63,6 +63,11 @@
         <span class="nav-label">Agent</span>
         <span class="navdot" id="agent-live" hidden aria-label="scan running"></span>
       </a>
+      <a href="#artex" data-view="artex" title="ARTEX bridge">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 10.8l7.4-3.6M8.3 13.2l7.4 3.6"/></svg>
+        <span class="nav-label">ARTEX</span>
+        <span class="navdot" id="artex-dot" hidden aria-label="ARTEX bridge enabled"></span>
+      </a>
       <a href="#burp" data-view="burp" title="Burp Suite">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
         <span class="nav-label">Burp</span>
@@ -859,6 +864,87 @@ username=§admin§&password=password</textarea>
           </div>
         </section>
       </div>
+    </section>
+
+    <!-- =========================================================== artex -->
+    <section class="view" id="view-artex" hidden aria-label="ARTEX bridge">
+      <section class="intro">
+        <div>
+          <p class="eyebrow">ARTEX bridge</p>
+          <h2 class="display">Deterministic evidence. <span>For the planner.</span></h2>
+          <p class="lede">
+            A read-only MCP endpoint over the evidence Nexus already stores: coverage,
+            withheld candidates and one finding's attempt/review record. ARTEX workers
+            call it before spending a turn on their own scanner. Nothing here starts a
+            scan, writes a review, or copies intercepted traffic into SQLite.
+          </p>
+        </div>
+        <div class="chips">
+          <span class="chip"><i class="dot" id="artex-chip-dot" aria-hidden="true"></i><b id="artex-chip-state">checking</b></span>
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b>3</b> read-only tools</span>
+          <span class="chip"><i class="dot" aria-hidden="true"></i><b>0</b> scans started</span>
+        </div>
+      </section>
+
+      <div class="agent-grid">
+        <section class="card" aria-labelledby="artex-bridge-title">
+          <div class="card-head">
+            <h2 id="artex-bridge-title">Bridge</h2>
+            <span class="badge neutral" id="artex-badge">checking</span>
+          </div>
+          <div class="card-body">
+            <dl class="kv">
+              <dt>Endpoint</dt><dd><code id="artex-endpoint">/mcp</code></dd>
+              <dt>Protocol</dt><dd id="artex-protocol">—</dd>
+              <dt>Token</dt><dd id="artex-token">—</dd>
+              <dt>Sessions</dt><dd id="artex-sessions">0</dd>
+              <dt>Body cap</dt><dd id="artex-body-cap">—</dd>
+              <dt>ARTEX REST</dt><dd id="artex-upstream">not wired</dd>
+            </dl>
+            <p class="hint" id="artex-note">
+              Set <code>ARTEX_BRIDGE_TOKEN</code> to enable the endpoint. The token is never
+              returned to this page.
+            </p>
+            <div class="multi-row">
+              <button class="btn ghost sm" id="btn-artex-copy" type="button">Copy MCP URL</button>
+              <button class="btn ghost sm" id="btn-artex-refresh" type="button">Refresh</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="artex-tools-title">
+          <div class="card-head">
+            <h2 id="artex-tools-title">Tools</h2>
+            <span class="badge neutral" id="artex-tool-count">3</span>
+          </div>
+          <div class="card-body" id="artex-tool-list">
+            <div class="empty"><span>Loading tool list…</span></div>
+          </div>
+        </section>
+      </div>
+
+      <section class="card" aria-labelledby="artex-calls-title">
+        <div class="card-head">
+          <h2 id="artex-calls-title">Recent calls</h2>
+          <span class="badge neutral" id="artex-call-count">0</span>
+          <span class="spacer"></span>
+          <span class="status status--faint">in-memory · resets on restart</span>
+        </div>
+        <div class="card-body">
+          <table class="waf-table">
+            <thead><tr><th>Time</th><th>Tool</th><th>Scan</th><th>Result</th><th>ms</th></tr></thead>
+            <tbody id="artex-calls">
+              <tr><td colspan="5">No MCP calls this process.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <p class="hint">
+        Boundary: this MVP is read-only. <code>nexus_start_scan</code> and
+        <code>nexus_review</code> are deliberately absent until Nexus discovery is fixed
+        and ARTEX approvals can wrap writes. ARTEX's REST findings are not imported here.
+      </p>
     </section>
 
     <!-- =========================================================== scans -->
