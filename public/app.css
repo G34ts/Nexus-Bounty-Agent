@@ -4137,8 +4137,8 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
   .artex-grid { grid-template-columns: 1fr; }
 }
 
-/* ARTEX chat terminal panel inside #view-artex */
-.artex-chat-card { margin-top: 18px; min-width: 0; }
+/* ARTEX live terminal panel positioned in the middle of #view-artex */
+.artex-chat-card { margin: 18px 0; min-width: 0; }
 .artex-chat-bar {
   display: flex;
   flex-wrap: wrap;
@@ -4148,6 +4148,62 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 }
 .artex-chat-taskfield { flex: 1 1 220px; min-width: 0; }
 .artex-chat-bar-actions { margin-top: 0; }
+.artex-telemetry-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+  min-width: 0;
+}
+.artex-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.025);
+  min-width: 0;
+}
+.artex-metric-label {
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artex-metric-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artex-live-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+.artex-live-dot--live {
+  background: var(--ok, #35d39a);
+  box-shadow: 0 0 0 3px rgba(53, 211, 154, 0.22);
+  animation: navpulse 1.4s ease-in-out infinite;
+}
+.artex-live-dot--poll {
+  background: var(--warn, #f5b942);
+  box-shadow: 0 0 0 3px rgba(245, 185, 66, 0.22);
+  animation: navpulse 1.8s ease-in-out infinite;
+}
 .artex-chat-approvals {
   display: grid;
   gap: 8px;

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * NEXUS-BOUNTY :: ARTEX chat terminal frontend module
+ * NEXUS-BOUNTY :: ARTEX live terminal frontend module
  * ---------------------------------------------------------------------------
  * Kept separate from public/app.js so the ARTEX terminal stays modular and
  * does not grow the main console file. Uses DOM builders + textContent only
@@ -10,6 +10,13 @@
 (() => {
   const byId = (id) => document.getElementById(id);
 
+  let activeSource = null;
+  let streamingTaskId = '';
+  const renderedKeys = new Map(); // entryKey -> { row, body }
+  let currentApprovals = [];
+  let currentTask = null;
+  let currentUsage = null;
+
   function nexusTokenHeader() {
     try {
       const token = localStorage.getItem('nexus_api_token') || '';
@@ -17,6 +24,12 @@
     } catch (_) {
       return {};
     }
+  }
+
+  function formatInt(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v < 0) return '0';
+    return Math.round(v).toLocaleString();
   }
 
   function setBadge(el, text, tone) {
@@ -30,6 +43,78 @@
     if (!el) return;
     el.textContent = text;
     el.style.color = isWarn ? 'var(--warn, #f5b942)' : '';
+  }
+
+  function setStreamIndicator(mode) {
+    const dot = byId('artex-live-dot');
+    const txt = byId('artex-stat-mode-text');
+    const btn = byId('btn-artex-chat-stream');
+    if (dot) {
+      dot.className = mode === 'sse'
+        ? 'artex-live-dot artex-live-dot--live'
+        : mode === 'poll'
+          ? 'artex-live-dot artex-live-dot--poll'
+          : 'artex-live-dot';
+    }
+    if (txt) {
+      txt.textContent = mode === 'sse'
+        ? 'SSE live'
+        : mode === 'poll'
+          ? 'live poll'
+          : mode === 'connecting'
+            ? 'connecting…'
+            : 'standby';
+    }
+    if (btn) {
+      const active = Boolean(activeSource);
+      btn.textContent = active ? 'Stop stream' : 'Live stream';
+      btn.className = active ? 'btn ghost sm' : 'btn primary sm';
+    }
+  }
+
+  function renderTelemetry(task, usage) {
+    if (task !== undefined) currentTask = task;
+    if (usage !== undefined) currentUsage = usage;
+
+    const taskEl = byId('artex-stat-task');
+    const inEl = byId('artex-stat-in');
+    const outEl = byId('artex-stat-out');
+    const totalEl = byId('artex-stat-total');
+    const turnsEl = byId('artex-stat-turns');
+
+    const tState = currentTask && (currentTask.status || currentTask.state);
+    const model = (currentUsage && currentUsage.model) || (currentTask && currentTask.model) || '';
+    if (taskEl) {
+      const parts = [tState, model].filter(Boolean);
+      taskEl.textContent = parts.length ? parts.join(' · ') : '—';
+      taskEl.title = taskEl.textContent;
+    }
+
+    const u = currentUsage;
+    if (inEl) inEl.textContent = u ? formatInt(u.inputTokens) : '0';
+    if (outEl) outEl.textContent = u ? formatInt(u.outputTokens) : '0';
+    if (totalEl) {
+      if (!u) {
+        totalEl.textContent = '0';
+      } else {
+        const parts = [formatInt(u.totalTokens)];
+        if (u.budgetTokens) parts[0] = `${parts[0]} / ${formatInt(u.budgetTokens)}`;
+        const cached = (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0);
+        if (cached > 0) parts.push(`${formatInt(cached)} cache`);
+        totalEl.textContent = parts.join(' · ');
+        totalEl.title = totalEl.textContent;
+      }
+    }
+    if (turnsEl) {
+      if (!u) {
+        turnsEl.textContent = '0';
+      } else {
+        const turnStr = u.budgetTurns ? `${formatInt(u.turns)} / ${formatInt(u.budgetTurns)}` : formatInt(u.turns);
+        const costStr = u.costUsd !== null && u.costUsd !== undefined ? `$${Number(u.costUsd).toFixed(4)}` : '';
+        turnsEl.textContent = costStr ? `${turnStr} · ${costStr}` : turnStr;
+        turnsEl.title = turnsEl.textContent;
+      }
+    }
   }
 
   function activeTaskId() {
@@ -47,74 +132,136 @@
     return sel ? String(sel.value || '').trim() : '';
   }
 
-  function renderMessages(messages = []) {
-    const log = byId('artex-chat-log');
-    if (!log) return;
-    log.textContent = '';
-    if (!messages.length) {
-      const empty = document.createElement('div');
-      empty.className = 'artex-chat-empty';
-      empty.textContent = 'No messages in this ARTEX task yet. Send a prompt below or insert Nexus scan context.';
-      log.appendChild(empty);
-      return;
-    }
-    for (const msg of messages) {
-      const row = document.createElement('div');
-      row.className = `artex-chat-msg artex-chat-msg--${msg.role || 'agent'}`;
-
-      const head = document.createElement('div');
-      head.className = 'artex-chat-msg-head';
-      const roleEl = document.createElement('b');
-      roleEl.textContent = msg.tool ? `${msg.role || 'tool'} · ${msg.tool}` : (msg.role || 'agent');
-      head.appendChild(roleEl);
-      if (msg.at) {
-        const ts = document.createElement('span');
-        ts.textContent = String(msg.at).replace('T', ' ').slice(0, 19);
-        head.appendChild(ts);
-      }
-
-      const body = document.createElement('pre');
-      body.className = 'artex-chat-msg-body';
-      body.textContent = msg.content || '';
-
-      row.appendChild(head);
-      row.appendChild(body);
-      log.appendChild(row);
-    }
-    log.scrollTop = log.scrollHeight;
+  function isNearBottom(el) {
+    if (!el) return true;
+    return (el.scrollHeight - el.scrollTop - el.clientHeight) < 48;
   }
 
-  function appendLocalMessage(msg) {
-    const log = byId('artex-chat-log');
-    if (!log) return;
-    const empty = log.querySelector('.artex-chat-empty');
-    if (empty) empty.remove();
+  function createLogRow(msg, entryKey) {
     const row = document.createElement('div');
-    row.className = `artex-chat-msg artex-chat-msg--${msg.role || 'system'}`;
+    row.className = `artex-chat-msg artex-chat-msg--${msg.role || 'agent'}`;
+    if (entryKey) row.dataset.entryKey = entryKey;
+
     const head = document.createElement('div');
     head.className = 'artex-chat-msg-head';
     const roleEl = document.createElement('b');
-    roleEl.textContent = msg.tool ? `${msg.role || 'tool'} · ${msg.tool}` : (msg.role || 'system');
+    const tag = msg.tool
+      ? `${msg.role || 'tool'} · ${msg.tool}`
+      : (msg.kind && msg.kind !== 'activity' ? `${msg.role || 'agent'} · ${msg.kind}` : (msg.role || 'agent'));
+    roleEl.textContent = tag;
     head.appendChild(roleEl);
+
+    if (msg.status) {
+      const st = document.createElement('span');
+      st.textContent = String(msg.status);
+      head.appendChild(st);
+    }
     if (msg.at) {
       const ts = document.createElement('span');
       ts.textContent = String(msg.at).replace('T', ' ').slice(0, 19);
       head.appendChild(ts);
     }
+
     const body = document.createElement('pre');
     body.className = 'artex-chat-msg-body';
     body.textContent = msg.content || '';
+
     row.appendChild(head);
     row.appendChild(body);
-    log.appendChild(row);
-    log.scrollTop = log.scrollHeight;
+    return { row, body };
+  }
+
+  function upsertEntry(entryKey, msg, { forceScroll = false } = {}) {
+    const log = byId('artex-chat-log');
+    if (!log) return;
+    const sticky = forceScroll || isNearBottom(log);
+    const empty = log.querySelector('.artex-chat-empty');
+    if (empty) empty.remove();
+
+    if (entryKey && renderedKeys.has(entryKey)) {
+      const existing = renderedKeys.get(entryKey);
+      if (msg.content && existing.body.textContent !== msg.content) {
+        existing.body.textContent = msg.content;
+      }
+      if (sticky) log.scrollTop = log.scrollHeight;
+      return;
+    }
+
+    const built = createLogRow(msg, entryKey);
+    if (entryKey) renderedKeys.set(entryKey, built);
+    log.appendChild(built.row);
+    if (sticky) log.scrollTop = log.scrollHeight;
+  }
+
+  function appendDelta(deltaObj) {
+    const log = byId('artex-chat-log');
+    if (!log || !deltaObj || !deltaObj.delta) return;
+    const sticky = isNearBottom(log);
+    const empty = log.querySelector('.artex-chat-empty');
+    if (empty) empty.remove();
+
+    const key = `msg:${deltaObj.id || 'live'}`;
+    if (renderedKeys.has(key)) {
+      const existing = renderedKeys.get(key);
+      existing.body.textContent += deltaObj.delta;
+    } else {
+      const built = createLogRow({
+        role: deltaObj.role || 'agent',
+        tool: deltaObj.tool || null,
+        content: deltaObj.delta,
+        at: deltaObj.at || new Date().toISOString(),
+      }, key);
+      renderedKeys.set(key, built);
+      log.appendChild(built.row);
+    }
+    if (sticky) log.scrollTop = log.scrollHeight;
+  }
+
+  function renderEntries(messages = [], activity = []) {
+    const log = byId('artex-chat-log');
+    if (!log) return;
+    log.textContent = '';
+    renderedKeys.clear();
+
+    const combined = [
+      ...(Array.isArray(messages) ? messages.map((m, i) => ({ key: `msg:${m.id || i}`, item: m })) : []),
+      ...(Array.isArray(activity) ? activity.map((a, i) => ({ key: `act:${a.id || i}`, item: a })) : []),
+    ];
+
+    if (!combined.length) {
+      const empty = document.createElement('div');
+      empty.className = 'artex-chat-empty';
+      empty.textContent = 'No messages or activity in this ARTEX task yet. Send a prompt below or wait for live events.';
+      log.appendChild(empty);
+      return;
+    }
+
+    /* Preserve server order when timestamps are missing; sort chronologically when both have timestamps. */
+    const indexed = combined.map((entry, idx) => ({ ...entry, idx }));
+    indexed.sort((a, b) => {
+      if (a.item.at && b.item.at) {
+        const ta = Date.parse(a.item.at);
+        const tb = Date.parse(b.item.at);
+        if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+      }
+      return a.idx - b.idx;
+    });
+
+    for (const entry of indexed) {
+      upsertEntry(entry.key, entry.item, { forceScroll: true });
+    }
+  }
+
+  function appendLocalMessage(msg) {
+    upsertEntry(null, msg, { forceScroll: true });
   }
 
   function renderApprovals(approvals = []) {
+    currentApprovals = Array.isArray(approvals) ? approvals : [];
     const host = byId('artex-chat-approvals');
     if (!host) return;
     host.textContent = '';
-    for (const item of approvals) {
+    for (const item of currentApprovals) {
       const row = document.createElement('div');
       row.className = 'artex-approval-row';
 
@@ -154,6 +301,146 @@
     }
   }
 
+  function stopStream({ quiet = false } = {}) {
+    if (activeSource) {
+      try { activeSource.close(); } catch (_) {}
+      activeSource = null;
+    }
+    streamingTaskId = '';
+    setStreamIndicator('standby');
+    if (!quiet) {
+      setBadge(byId('artex-chat-badge'), 'paused', 'neutral');
+      setStatus('Live stream stopped.');
+    }
+  }
+
+  function startStream() {
+    const taskId = activeTaskId();
+    const badge = byId('artex-chat-badge');
+    const routeEl = byId('artex-chat-route');
+    const openLink = byId('artex-chat-open');
+
+    if (!taskId) {
+      setStatus('Enter a task id first (or create one via Send to ARTEX below).', true);
+      return;
+    }
+    if (typeof EventSource !== 'function') {
+      setStatus('EventSource unavailable in this browser; loading snapshot instead.', true);
+      loadChat();
+      return;
+    }
+
+    stopStream({ quiet: true });
+    streamingTaskId = taskId;
+    setBadge(badge, 'connecting', 'neutral');
+    setStatus(`Opening live stream for ARTEX task #${taskId}…`);
+
+    const url = `/api/artex/tasks/${encodeURIComponent(taskId)}/stream`;
+    const es = new EventSource(url);
+    activeSource = es;
+    setStreamIndicator('connecting');
+
+    const safeParse = (raw) => {
+      try { return JSON.parse(raw); } catch (_) { return null; }
+    };
+
+    es.addEventListener('snapshot', (ev) => {
+      const body = safeParse(ev.data);
+      if (!body) return;
+      if (openLink && body.openUrl) openLink.href = body.openUrl;
+      renderTelemetry(body.task || null, body.usage || null);
+      renderApprovals(body.approvals || []);
+      renderEntries(body.messages || [], body.activity || []);
+      setStreamIndicator(body.mode === 'sse' ? 'sse' : 'poll');
+
+      if (routeEl) {
+        const taskState = body.task && body.task.status ? `task ${body.task.status}` : `task #${taskId}`;
+        const via = body.mode === 'sse'
+          ? `SSE ${body.sseRoute || ''}`.trim()
+          : `live poll (${body.chatRoute || 'ARTEX REST'})`;
+        routeEl.textContent = `${taskState} · ${via}`;
+      }
+
+      const count = (body.messages || []).length + (body.activity || []).length;
+      setBadge(badge, body.mode === 'sse' ? 'live SSE' : 'live poll', 'ok');
+      setStatus(`Streaming ARTEX task #${taskId} (${count} entry/entries, ${(body.approvals || []).length} pending approval(s)).`);
+    });
+
+    es.addEventListener('message', (ev) => {
+      const msg = safeParse(ev.data);
+      if (!msg) return;
+      upsertEntry(`msg:${msg.id || Date.now()}`, msg);
+    });
+
+    es.addEventListener('delta', (ev) => {
+      const delta = safeParse(ev.data);
+      if (delta) appendDelta(delta);
+    });
+
+    es.addEventListener('activity', (ev) => {
+      const act = safeParse(ev.data);
+      if (!act) return;
+      upsertEntry(`act:${act.id || Date.now()}`, act);
+    });
+
+    es.addEventListener('usage', (ev) => {
+      const usage = safeParse(ev.data);
+      if (usage) renderTelemetry(undefined, usage);
+    });
+
+    es.addEventListener('task', (ev) => {
+      const task = safeParse(ev.data);
+      if (task) renderTelemetry(task, undefined);
+    });
+
+    es.addEventListener('approvals', (ev) => {
+      const payload = safeParse(ev.data);
+      if (payload && Array.isArray(payload.approvals)) renderApprovals(payload.approvals);
+    });
+
+    es.addEventListener('approval', (ev) => {
+      const item = safeParse(ev.data);
+      if (!item || !item.id) return;
+      const filtered = currentApprovals.filter((a) => String(a.id) !== String(item.id));
+      if (item.status === 'pending' || item.status === 'waiting') filtered.push(item);
+      renderApprovals(filtered);
+    });
+
+    es.addEventListener('status', (ev) => {
+      const st = safeParse(ev.data);
+      if (!st) return;
+      if (st.mode === 'sse' || st.mode === 'poll') {
+        setStreamIndicator(st.mode);
+        setBadge(badge, st.mode === 'sse' ? 'live SSE' : 'live poll', 'ok');
+      }
+      if (st.detail) setStatus(st.detail, Boolean(st.warn));
+    });
+
+    es.addEventListener('error', (ev) => {
+      const payload = ev && ev.data ? safeParse(ev.data) : null;
+      if (payload && (payload.error || payload.detail)) {
+        setBadge(badge, payload.status ? `HTTP ${payload.status}` : 'error', 'warn');
+        setStatus(`${payload.error || 'STREAM_ERROR'}: ${payload.detail || 'ARTEX stream rejected'}`, true);
+        if (openLink && payload.openUrl) openLink.href = payload.openUrl;
+        stopStream({ quiet: true });
+        return;
+      }
+      if (es.readyState === EventSource.CLOSED) {
+        setBadge(badge, 'closed', 'warn');
+        setStatus('Live stream disconnected.', true);
+        stopStream({ quiet: true });
+      } else {
+        setBadge(badge, 'reconnecting', 'warn');
+        setStatus(`Reconnecting live stream for task #${taskId}…`, true);
+      }
+    });
+  }
+
+  function toggleStream() {
+    if (activeSource) stopStream();
+    else startStream();
+  }
+
   async function decideApproval(approvalId, decision, approveBtn, denyBtn) {
     if (approveBtn) approveBtn.disabled = true;
     if (denyBtn) denyBtn.disabled = true;
@@ -177,7 +464,8 @@
         at: new Date().toISOString(),
       });
       setStatus(`Approval #${approvalId}: ${decision} recorded.`);
-      await loadChat({ quiet: true });
+      renderApprovals(currentApprovals.filter((a) => String(a.id) !== String(approvalId)));
+      if (!activeSource) await loadChat({ quiet: true });
     } catch (err) {
       setStatus(`Approval request failed: ${err.message}`, true);
       if (approveBtn) approveBtn.disabled = false;
@@ -191,7 +479,7 @@
     const routeEl = byId('artex-chat-route');
     const openLink = byId('artex-chat-open');
     if (!taskId) {
-      if (!quiet) setStatus('Enter a task id first (or create one via Send to ARTEX above).', true);
+      if (!quiet) setStatus('Enter a task id first (or create one via Send to ARTEX below).', true);
       return;
     }
     setBadge(badge, 'loading', 'neutral');
@@ -214,17 +502,18 @@
           ? `${taskState} · chat route unavailable on this ARTEX build`
           : `${taskState} · via ${body.chatRoute || 'ARTEX REST'}`;
       }
+      renderTelemetry(body.task || null, body.usage || null);
       renderApprovals(body.approvals || []);
-      renderMessages(body.messages || []);
+      renderEntries(body.messages || [], body.activity || []);
 
-      if (body.chatUnsupported) {
+      if (body.chatUnsupported && !(body.activity || []).length) {
         setBadge(badge, 'route unsupported', 'warn');
         const detail = body.errors && body.errors.chat ? body.errors.chat.detail : 'HTTP 404';
         setStatus(`ARTEX task loaded, but chat route returned unsupported (${detail}). Use Copy prompt or Open in ARTEX.`, true);
       } else {
-        const count = (body.messages || []).length;
-        setBadge(badge, `${count} msg`, 'ok');
-        setStatus(`Connected to ARTEX task #${taskId} (${count} message(s), ${(body.approvals || []).length} pending approval(s)).`);
+        const count = (body.messages || []).length + (body.activity || []).length;
+        setBadge(badge, `${count} entry`, 'ok');
+        setStatus(`Loaded ARTEX task #${taskId} (${count} entry/entries, ${(body.approvals || []).length} pending approval(s)).`);
       }
     } catch (err) {
       setBadge(badge, 'error', 'warn');
@@ -262,11 +551,11 @@
       }
       if (input) input.value = '';
       if (Array.isArray(body.messages) && body.messages.length) {
-        for (const m of body.messages) appendLocalMessage(m);
-      } else {
-        appendLocalMessage({ role: 'system', content: `Prompt accepted by ARTEX (${body.ms || 0} ms). Click Load chat to refresh transcript.`, at: new Date().toISOString() });
+        for (const m of body.messages) upsertEntry(`msg:${m.id || Date.now()}`, m, { forceScroll: true });
+      } else if (!activeSource) {
+        appendLocalMessage({ role: 'system', content: `Prompt accepted by ARTEX (${body.ms || 0} ms). Click Live stream to watch live output.`, at: new Date().toISOString() });
       }
-      setBadge(badge, 'sent', 'ok');
+      setBadge(badge, activeSource ? 'live' : 'sent', 'ok');
       setStatus(`Sent to ARTEX task #${taskId} (${body.ms || 0} ms).`);
     } catch (err) {
       setBadge(badge, 'error', 'warn');
@@ -281,7 +570,7 @@
     const scanId = activeScanId();
     const taskId = activeTaskId();
     if (!scanId && kind !== 'conflicts') {
-      return setStatus('Pick a scan in Coverage preview above to attach its context.', true);
+      return setStatus('Pick a scan in Coverage preview below to attach its context.', true);
     }
     setStatus(`Building ${kind} context from Nexus ledger…`);
     try {
@@ -320,16 +609,19 @@
   }
 
   function clearChat() {
+    stopStream({ quiet: true });
     const input = byId('artex-chat-input');
     if (input) input.value = '';
+    renderTelemetry(null, null);
     renderApprovals([]);
-    renderMessages([]);
+    renderEntries([], []);
     setBadge(byId('artex-chat-badge'), 'standby', 'neutral');
     setStatus('Cleared local transcript view.');
   }
 
   function init() {
     if (!byId('artex-chat-card')) return;
+    const streamBtn = byId('btn-artex-chat-stream');
     const loadBtn = byId('btn-artex-chat-load');
     const sendBtn = byId('btn-artex-chat-send');
     const clearBtn = byId('btn-artex-chat-clear');
@@ -341,6 +633,7 @@
     const recTask = byId('artex-task-id');
     const chatTask = byId('artex-chat-task');
 
+    if (streamBtn) streamBtn.addEventListener('click', () => toggleStream());
     if (loadBtn) loadBtn.addEventListener('click', () => loadChat());
     if (sendBtn) sendBtn.addEventListener('click', () => sendPrompt());
     if (clearBtn) clearBtn.addEventListener('click', () => clearChat());
@@ -348,6 +641,21 @@
     if (gapsBtn) gapsBtn.addEventListener('click', () => insertContext('gaps'));
     if (surfaceBtn) surfaceBtn.addEventListener('click', () => insertContext('surface'));
     if (conflictsBtn) conflictsBtn.addEventListener('click', () => insertContext('conflicts'));
+
+    if (chatTask) {
+      chatTask.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          startStream();
+        }
+      });
+      chatTask.addEventListener('change', () => {
+        if (activeSource && streamingTaskId && chatTask.value.trim() !== streamingTaskId) {
+          stopStream({ quiet: true });
+        }
+      });
+    }
+
     if (input) {
       input.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -361,6 +669,7 @@
         if (!chatTask.value.trim() && recTask.value.trim()) chatTask.value = recTask.value.trim();
       });
     }
+    window.addEventListener('beforeunload', () => stopStream({ quiet: true }));
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

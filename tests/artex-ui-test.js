@@ -120,6 +120,10 @@ function measure() {
     check('desktop cards in a row have equal width', desktop.cards.length >= 2
       && Math.abs(desktop.cards[0].w - desktop.cards[1].w) <= 2,
     `${desktop.cards[0]?.w}px vs ${desktop.cards[1]?.w}px`);
+    const chatIdx = desktop.cards.findIndex((c) => /ARTEX live terminal/i.test(c.title));
+    check('live terminal card is placed in the middle (not bottom)',
+      chatIdx >= 2 && chatIdx < desktop.cards.length - 1,
+      `index ${chatIdx} of ${desktop.cards.length}`);
     check('desktop buttons are not stretched', desktop.buttons.every((w) => w > 0 && w < 220),
       desktop.buttons.join(','));
     check('desktop has no horizontal overflow', desktop.overflow === false);
