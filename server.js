@@ -2248,6 +2248,7 @@ function normaliseScanOptions(raw) {
   if (proxyMode === 'manual' && !options.proxy) errors.push('proxyMode=manual needs proxy');
   options.proxyWant = bounded(body.proxyWant, DEFAULT_SCAN_OPTIONS.proxyWant, 1, 25) ?? DEFAULT_SCAN_OPTIONS.proxyWant;
   options.proxyRefresh = body.proxyRefresh === true;
+  options.syncArtex = body.syncArtex !== false;
 
   const allowedStages = ['subfinder', 'dnsx', 'katana', 'nuclei'];
   for (const value of Array.isArray(body.skipStages) ? body.skipStages : []) {
@@ -3121,6 +3122,20 @@ async function runPipeline(scan, target) {
       + `${egressPool.note ? ` · ${egressPool.note}` : ''}`;
     broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'nexus', raw: false, data: line, ts: new Date().toISOString() });
     try { store.addEvents(scan.id, 'nexus', [{ stream: 'operator', line }]); } catch (_) {}
+    if (artexUpstream.configured() && typeof app.locals.syncArtexProxy === 'function' && options.syncArtex !== false) {
+      app.locals.syncArtexProxy({
+        mode: 'manual',
+        proxy: chosen.proxy,
+        ip: chosen.ip || '',
+        ms: chosen.ms ?? null,
+        skipCheck: true,
+      }).then((syncRes) => {
+        if (syncRes && syncRes.ok) {
+          const sLine = `[nexus] synced ARTEX global_proxy -> ${proxyLabel(chosen.proxy)}${chosen.ip ? ` (egress ${chosen.ip})` : ''}`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'nexus', raw: false, data: sLine, ts: new Date().toISOString() });
+        }
+      }).catch(() => {});
+    }
   }
 
   if (options.proxy) {
@@ -6087,6 +6102,7 @@ app.get('/api/artex/tasks/:id/reconcile', asyncRoute(async (req, res) => {
 require('./routes/artex-chat').registerArtexChatRoutes(app, {
   artexUpstream,
   artexClient,
+  proxyPool,
   store,
   asyncRoute,
   buildBundleForScan: async (scanId, focus = 'gaps') => {

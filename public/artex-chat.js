@@ -1240,6 +1240,83 @@
     setStatus('Cleared local workspace view.');
   }
 
+  async function refreshProxyState() {
+    const el = byId('artex-proxy-state');
+    if (!el) return;
+    try {
+      const res = await fetch('/api/artex/proxy', { headers: nexusTokenHeader() });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        el.textContent = 'unavailable';
+        return;
+      }
+      if (!body.configured) {
+        el.textContent = `ARTEX unwired (${body.pool?.live || 0} Nexus exit(s) cached)`;
+        return;
+      }
+      const st = body.state || {};
+      const masked = body.artex ? body.artex.globalProxySet : Boolean(st.lastProxy);
+      if (masked) {
+        const parts = [
+          st.lastIp ? `masked · ${st.lastIp}` : 'masked (ARTEX global_proxy active)',
+          st.lastMs ? `${st.lastMs}ms` : '',
+          st.autoRotate ? `auto-rotate ${st.intervalMin}m` : '',
+        ].filter(Boolean);
+        el.textContent = parts.join(' · ');
+        el.style.color = 'var(--ok, #35d39a)';
+      } else {
+        el.textContent = `direct (unmasked · ${body.pool?.live || 0} proven exit(s) ready)`;
+        el.style.color = 'var(--warn, #f5b942)';
+      }
+    } catch (_) {
+      el.textContent = 'status error';
+    }
+  }
+
+  async function syncArtexProxyAction({ mode = 'auto', rotate = false, autoRotate = undefined, btn = null }) {
+    const el = byId('artex-proxy-state');
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = mode === 'off' ? 'Clearing…' : (rotate ? 'Rotating…' : 'Proving…');
+    }
+    if (el) {
+      el.textContent = mode === 'off'
+        ? 'Clearing ARTEX proxy…'
+        : 'Scraping & verifying live exits for ARTEX (5–15s)…';
+      el.style.color = '';
+    }
+    try {
+      const res = await fetch('/api/artex/proxy/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+        body: JSON.stringify({ mode, rotate, autoRotate, refresh: mode === 'auto' && !rotate }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        if (el) {
+          el.textContent = `failed: ${body.detail || body.error || `HTTP ${res.status}`}`;
+          el.style.color = 'var(--warn, #f5b942)';
+        }
+        setStatus(`ARTEX proxy sync failed: ${body.detail || body.error || `HTTP ${res.status}`}`, true);
+        return;
+      }
+      if (mode === 'off') {
+        setStatus('ARTEX global proxy cleared (direct egress).');
+      } else {
+        setStatus(`ARTEX masked via ${body.proxy}${body.ip ? ` (egress ${body.ip}` : ''}${body.ms ? `, ${body.ms} ms)` : (body.ip ? ')' : '')}${body.state?.autoRotate ? ` · auto-rotating every ${body.state.intervalMin}m` : ''}.`);
+      }
+      await refreshProxyState();
+    } catch (err) {
+      setStatus(`ARTEX proxy sync error: ${err.message}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
   function init() {
     if (!byId('artex-chat-card')) return;
     const streamBtn = byId('btn-artex-chat-stream');
@@ -1252,6 +1329,10 @@
     const conflictsBtn = byId('btn-artex-ctx-conflicts');
     const repRefresh = byId('btn-artex-report-refresh');
     const repCopy = byId('btn-artex-report-copy');
+    const proxyAutoBtn = byId('btn-artex-proxy-auto');
+    const proxyRotateBtn = byId('btn-artex-proxy-rotate');
+    const proxyOffBtn = byId('btn-artex-proxy-off');
+    const bridgeRefreshBtn = byId('btn-artex-refresh');
     const input = byId('artex-chat-input');
     const recTask = byId('artex-task-id');
     const chatTask = byId('artex-chat-task');
@@ -1270,6 +1351,11 @@
     if (conflictsBtn) conflictsBtn.addEventListener('click', () => insertContext('conflicts'));
     if (repRefresh) repRefresh.addEventListener('click', () => loadReport());
     if (repCopy) repCopy.addEventListener('click', () => copyText(currentReportMd, 'report markdown'));
+    if (proxyAutoBtn) proxyAutoBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'auto', autoRotate: true, btn: proxyAutoBtn }));
+    if (proxyRotateBtn) proxyRotateBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'auto', rotate: true, btn: proxyRotateBtn }));
+    if (proxyOffBtn) proxyOffBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'off', btn: proxyOffBtn }));
+    if (bridgeRefreshBtn) bridgeRefreshBtn.addEventListener('click', () => refreshProxyState());
+    refreshProxyState();
 
     if (chatTask) {
       chatTask.addEventListener('keydown', (e) => {

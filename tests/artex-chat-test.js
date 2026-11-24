@@ -216,6 +216,7 @@ function waitHealth(port) {
     77: { input_tokens: 800, output_tokens: 200, total_tokens: 1000, turns: 1, model: 'Opus 5.5' },
   };
   let pollTicks = 0;
+  let fakeSettings = { global_proxy: '', global_proxy_set: false, noise_profile: 'off' };
   let approvals = [
     { id: 'apr-1', task_id: '42', status: 'pending', tool: 'http_replay', summary: 'Replay POST /api/checkout with benign test payload' },
   ];
@@ -323,6 +324,21 @@ function waitHealth(port) {
       if (req.method === 'GET' && url.pathname === '/api/agents') {
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ agents: [{ key: 'planner', name: 'Planner', llm_profile_id: 1 }] }));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/settings') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ global_proxy_set: fakeSettings.global_proxy_set, noise_profile: fakeSettings.noise_profile }));
+      }
+      if (req.method === 'PUT' && url.pathname === '/api/settings') {
+        if (body && body.global_proxy !== undefined) {
+          fakeSettings.global_proxy = String(body.global_proxy || '');
+          fakeSettings.global_proxy_set = Boolean(fakeSettings.global_proxy);
+        }
+        if (body && body.noise_profile !== undefined) {
+          fakeSettings.noise_profile = String(body.noise_profile);
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, global_proxy_set: fakeSettings.global_proxy_set }));
       }
       if (req.method === 'GET' && url.pathname === '/api/tasks/42/activity') {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -568,6 +584,23 @@ function waitHealth(port) {
     const repRes = await reqJson(nexusPort, 'GET', '/api/artex/tasks/42/report');
     check('GET /api/artex/tasks/42/report returns scrubbed Markdown report',
       repRes.status === 200 && repRes.json.ok && repRes.json.markdown.includes('# Report for Task 42') && !repRes.text.includes(ARTEX_TOKEN));
+
+    const proxyUnauth = await reqJson(nexusPort, 'POST', '/api/artex/proxy/sync', { mode: 'manual', proxy: 'http://203.0.113.5:8080', skipCheck: true });
+    check('POST /api/artex/proxy/sync enforces X-Nexus-Token (401)', proxyUnauth.status === 401);
+
+    const proxySet = await reqJson(nexusPort, 'POST', '/api/artex/proxy/sync',
+      { mode: 'manual', proxy: 'http://203.0.113.5:8080', ip: '203.0.113.5', ms: 120, skipCheck: true, noiseProfile: 'balanced' },
+      { 'x-nexus-token': API_TOKEN });
+    check('POST /api/artex/proxy/sync sets ARTEX global_proxy and noise_profile',
+      proxySet.status === 200 && proxySet.json.ok && fakeSettings.global_proxy === 'http://203.0.113.5:8080' && fakeSettings.noise_profile === 'balanced');
+
+    const proxyGet = await reqJson(nexusPort, 'GET', '/api/artex/proxy');
+    check('GET /api/artex/proxy reports active ARTEX masked status',
+      proxyGet.status === 200 && proxyGet.json.ok && proxyGet.json.artex && proxyGet.json.artex.globalProxySet === true && proxyGet.json.state.lastIp === '203.0.113.5');
+
+    const proxyOff = await reqJson(nexusPort, 'POST', '/api/artex/proxy/sync', { mode: 'off' }, { 'x-nexus-token': API_TOKEN });
+    check('POST /api/artex/proxy/sync mode=off clears ARTEX global_proxy cleanly',
+      proxyOff.status === 200 && proxyOff.json.ok && fakeSettings.global_proxy === '' && fakeSettings.global_proxy_set === false);
   } finally {
     try { child.kill(); } catch (_) {}
     await new Promise((r) => fakeArtex.close(() => r()));

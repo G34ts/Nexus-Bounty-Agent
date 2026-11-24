@@ -249,6 +249,10 @@
                     <input class="input" id="proxy" type="text" autocomplete="off" spellcheck="false"
                            placeholder="http://127.0.0.1:8080 or socks5://127.0.0.1:9050" />
                     <div class="egress-live" id="proxy-status">Direct: the target sees this host's address.</div>
+                    <label class="checkline checkline--compact" for="proxy-sync-artex">
+                      <input type="checkbox" id="proxy-sync-artex" checked />
+                      <span>Auto-sync proven proxy to ARTEX</span>
+                    </label>
                     <details class="egress-adv">
                       <summary>Advanced</summary>
                       <div class="grid-2">
@@ -935,6 +939,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <dt>Sessions</dt><dd id="artex-sessions">0</dd>
               <dt>Body cap</dt><dd id="artex-body-cap">—</dd>
               <dt>ARTEX REST</dt><dd id="artex-upstream">not wired</dd>
+              <dt>ARTEX Egress</dt><dd id="artex-proxy-state">checking…</dd>
             </dl>
             <p class="hint" id="artex-note">
               Set <code>ARTEX_BRIDGE_TOKEN</code> to enable the endpoint. The token is never
@@ -942,6 +947,9 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
             </p>
             <div class="artex-actions">
               <button class="btn ghost sm" id="btn-artex-refresh" type="button">Refresh state</button>
+              <button class="btn primary sm" id="btn-artex-proxy-auto" type="button">Auto-mask ARTEX</button>
+              <button class="btn sm" id="btn-artex-proxy-rotate" type="button">Rotate IP</button>
+              <button class="btn ghost sm" id="btn-artex-proxy-off" type="button">Direct (off)</button>
             </div>
           </div>
         </section>

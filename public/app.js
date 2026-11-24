@@ -4985,6 +4985,7 @@ function renderDrawerBody() {
       proxy: $('proxy')?.value.trim() || undefined,
       proxyWant: num('proxy-want'),
       proxyRefresh: Boolean($('proxy-refresh')?.checked),
+      syncArtex: $('proxy-sync-artex') ? Boolean($('proxy-sync-artex').checked) : true,
       timeoutMinutes: num('timeout'),
       skipStages,
       activeProbe: Boolean($('active-probe')?.checked),
@@ -6027,9 +6028,10 @@ function renderDrawerBody() {
       button.textContent = 'Testing…';
       renderProxyStatus('', 'scraping public lists and proving candidates — this takes 5-15 s…');
       try {
+        const syncArtex = Boolean($('proxy-sync-artex')?.checked);
         const result = await api('/api/proxy/pool', {
           method: 'POST',
-          body: JSON.stringify({ refresh: true, want: Number($('proxy-want')?.value) || 6 }),
+          body: JSON.stringify({ refresh: true, want: Number($('proxy-want')?.value) || 6, syncArtex }),
         });
         if (!result.ok) {
           renderProxyStatus('err', `no usable exit: ${result.error || 'pool empty'} · ${result.fetched?.candidates || 0} candidate(s) scraped, none passed`);
@@ -6037,9 +6039,12 @@ function renderDrawerBody() {
           return;
         }
         const fastest = result.live?.[0];
-        renderProxyStatus('ok', `${result.verified.proven} proven exit(s) from ${result.fetched.candidates} candidate(s) · fastest ${fastest?.proxy} (${fastest?.ms} ms, egress ${fastest?.ip})`);
+        const artexNote = result.artexSync
+          ? (result.artexSync.ok ? ' · synced to ARTEX' : ` · ARTEX sync skipped (${result.artexSync.error || 'unwired'})`)
+          : '';
+        renderProxyStatus('ok', `${result.verified.proven} proven exit(s) from ${result.fetched.candidates} candidate(s) · fastest ${fastest?.proxy} (${fastest?.ms} ms, egress ${fastest?.ip})${artexNote}`);
         if ($('proxy-mode')?.value === 'manual' && fastest) $('proxy').value = fastest.proxy;
-        toast(`${result.verified.proven} proxy exit(s) proven.`);
+        toast(`${result.verified.proven} proxy exit(s) proven${result.artexSync?.ok ? ' & synced to ARTEX' : ''}.`);
         loadProxyPool();
       } catch (err) {
         renderProxyStatus('err', `${err.body?.error || 'error'}: ${err.message}`);
