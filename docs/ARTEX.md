@@ -148,6 +148,70 @@ Then:
 A passing Nexus self-test does not prove ARTEX can reach the URL. The proof is
 ARTEX listing the tools and then calling one.
 
+### 4.1 Native Windows fallback (no Docker, no WSL)
+
+This was tested on 2026-11-24 with **ARTEX 0.7.0 windows/amd64** and **PostgreSQL
+17.0 portable**. It works when Docker and WSL are absent. Use a stable directory
+for a permanent install; the commands below use `C:/artex-local` as the example.
+
+```bash
+# 1. ARTEX release + PostgreSQL binaries
+curl -L -o artex.zip https://github.com/BaaRai/ARTEX/releases/download/v0.7.0/artex-0.7.0-windows-amd64.zip
+unzip artex.zip -d C:/artex-local/artex
+curl -L -o pgsql.zip https://get.enterprisedb.com/postgresql/postgresql-17.0-1-windows-x64-binaries.zip
+unzip pgsql.zip -d C:/artex-local/pgsql
+
+# 2. Throwaway PostgreSQL cluster on 5433
+C:/artex-local/pgsql/pgsql/bin/initdb.exe -D C:/artex-local/pgdata -U artex -A trust --encoding=UTF8
+C:/artex-local/pgsql/pgsql/bin/pg_ctl.exe -D C:/artex-local/pgdata   -o "-p 5433 -h 127.0.0.1" -l C:/artex-local/pg.log start
+C:/artex-local/pgsql/pgsql/bin/createdb.exe -h 127.0.0.1 -p 5433 -U artex artex
+```
+
+`config.json` next to `artex.exe`:
+
+```json
+{
+  "database": {
+    "host": "127.0.0.1",
+    "port": 5433,
+    "user": "artex",
+    "password": "",
+    "dbname": "artex",
+    "sslmode": "disable"
+  },
+  "skill_dir": "C:/artex-local/artex/skills"
+}
+```
+
+Start it (the Windows binary has no Unix privilege drop, so pass `-1`):
+
+```bash
+ARTEX_CONFIG=C:/artex-local/artex/config.json C:/artex-local/artex/artex.exe   -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788   -exec-uid -1 -exec-gid -1   -data C:/artex-local/artex/data
+```
+
+The setup token is printed once on stderr, for example:
+
+```text
+[auth] no admin password is set. Setup token for the /setup page: <token>
+```
+
+Open `http://127.0.0.1:8787`, finish `/setup`, then add Nexus under
+**System → MCP**. Health checks:
+
+```bash
+curl -s http://127.0.0.1:8787/api/health   # {"ok":true}
+curl -s http://127.0.0.1:8787/api/ready    # {"ready":true}
+```
+
+**Tested result:** the MCP page showed `nexus · HTTP · ok`, three tools
+(`nexus_scan_coverage`, `nexus_scan_candidates`, `nexus_reconstruct`), and a
+real `nexus_scan_coverage` call through ARTEX's own `mcphttp` client returned the
+live Nexus ledger (241 ms). That is a platform-client call, not just a route
+fixture.
+
+Use `start.bat` instead of `artex.exe` when you want the restart supervisor. It
+does not add `-exec-uid -1`; keep that flag in the command you use on Windows.
+
 ---
 
 ## 5. MCP contract

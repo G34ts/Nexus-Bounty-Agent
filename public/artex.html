@@ -174,6 +174,33 @@
             </tbody>
           </table>
         </div>
+        <h3>Native Windows fallback (no Docker, no WSL)</h3>
+        <p>Tested with ARTEX 0.7.0 windows/amd64 and PostgreSQL 17.0 portable. This is the
+        path to use when Docker Desktop and a WSL distro are absent. Use a stable directory,
+        for example <code>C:/artex-local</code>.</p>
+        <pre class="cmd">› curl -L -o artex.zip https://github.com/BaaRai/ARTEX/releases/download/v0.7.0/artex-0.7.0-windows-amd64.zip
+› unzip artex.zip -d C:/artex-local/artex
+› curl -L -o pgsql.zip https://get.enterprisedb.com/postgresql/postgresql-17.0-1-windows-x64-binaries.zip
+› unzip pgsql.zip -d C:/artex-local/pgsql
+› C:/artex-local/pgsql/pgsql/bin/initdb.exe -D C:/artex-local/pgdata -U artex -A trust --encoding=UTF8
+› C:/artex-local/pgsql/pgsql/bin/pg_ctl.exe -D C:/artex-local/pgdata -o "-p 5433 -h 127.0.0.1" -l C:/artex-local/pg.log start
+› C:/artex-local/pgsql/pgsql/bin/createdb.exe -h 127.0.0.1 -p 5433 -U artex artex</pre>
+        <p>Create <code>config.json</code> next to <code>artex.exe</code> with host
+        <code>127.0.0.1</code>, port <code>5433</code>, user/db <code>artex</code>,
+        <code>sslmode: disable</code>, and <code>skill_dir</code> pointing at the extracted
+        <code>skills</code> directory. Start it with the Windows no-privilege-drop flags:</p>
+        <pre class="cmd">› ARTEX_CONFIG=C:/artex-local/artex/config.json   C:/artex-local/artex/artex.exe -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788   -exec-uid -1 -exec-gid -1 -data C:/artex-local/artex/data</pre>
+        <p>The one-time setup token is printed on stderr. Open
+        <code>http://127.0.0.1:8787</code>, finish <code>/setup</code>, then add Nexus under
+        <b>System → MCP</b>. Verify with <code>/api/health</code> and <code>/api/ready</code>.</p>
+        <div class="callout">
+          <b>Tested result.</b> The MCP page showed <code>nexus · HTTP · ok</code> with three
+          tools, and a real <code>nexus_scan_coverage</code> call through ARTEX's own
+          <code>mcphttp</code> client returned the live Nexus ledger in 241 ms. Use
+          <code>start.bat</code> if you want the restart supervisor; it does not add
+          <code>-exec-uid -1</code> on Windows.
+        </div>
+
         <div class="callout">
           A passing Nexus self-test is not an ARTEX integration test. The proof is
           ARTEX listing the three tools, then a worker calling one and the Nexus
