@@ -1687,10 +1687,128 @@ const PAGES = {
           text: `${scan.id} · ${scan.target || scan.target_id || 'target'} · ${scan.status || 'unknown'}`,
         }));
       }
-      if (current && scans.some((scan) => scan.id === current)) select.value = current;
+      if (current && scans.some((scan) => scan.id === current)) {
+        select.value = current;
+      } else {
+        const latestDone = scans.find((s) => s.status === 'completed') || scans[0];
+        if (latestDone) select.value = latestDone.id;
+      }
+      loadArtexPrograms().catch(() => {});
     } catch (err) {
       select.replaceChildren(h('option', { value: '', text: `Scan list failed: ${err.message}` }));
     }
+  }
+
+  let artexProgramCache = { profiles: [], activeProfile: null, scopeDoc: null };
+
+  async function loadArtexPrograms() {
+    const sel = $('artex-program-select');
+    if (!sel) return;
+    try {
+      const [pBody, sBody] = await Promise.all([
+        api('/api/program/profiles'),
+        api('/api/scope').catch(() => ({ ok: false, entries: [] })),
+      ]);
+      const profiles = Array.isArray(pBody.profiles) ? pBody.profiles : [];
+      artexProgramCache.profiles = profiles;
+      artexProgramCache.scopeDoc = sBody && sBody.ok ? sBody : null;
+
+      const prev = sel.value;
+      sel.replaceChildren(h('option', { value: '', text: 'Auto-detect from scan / scope' }));
+      for (const p of profiles) {
+        sel.append(h('option', {
+          value: p.slug,
+          text: `${p.name}${p.primaryAsset ? ` · ${p.primaryAsset}` : ''}`,
+        }));
+      }
+
+      /* Pick matching program: explicit selection -> scan target match -> imported scope source -> saved localStorage */
+      let chosen = prev && profiles.some((p) => p.slug === prev) ? prev : '';
+      const scanSel = $('artex-scan-select');
+      const scanText = scanSel && scanSel.selectedOptions && scanSel.selectedOptions[0]
+        ? scanSel.selectedOptions[0].textContent.toLowerCase()
+        : '';
+      if (!chosen && scanText) {
+        const byScan = profiles.find((p) => p.primaryAsset && scanText.includes(String(p.primaryAsset).toLowerCase()));
+        if (byScan) chosen = byScan.slug;
+      }
+      if (!chosen && sBody && sBody.source) {
+        const srcSlug = String(sBody.source).includes(':') ? String(sBody.source).split(':').slice(1).join(':') : String(sBody.source);
+        if (profiles.some((p) => p.slug === srcSlug)) chosen = srcSlug;
+      }
+      if (!chosen) {
+        const savedSlug = localStorage.getItem('nexus.programSlug') || '';
+        if (savedSlug && profiles.some((p) => p.slug === savedSlug)) chosen = savedSlug;
+      }
+      sel.value = chosen;
+      await renderArtexProgramGuard(chosen);
+    } catch (_) {
+      /* best effort */
+    }
+  }
+
+  async function renderArtexProgramGuard(slug) {
+    const box = $('artex-program-guard');
+    if (!box) return;
+    const scopeDoc = artexProgramCache.scopeDoc;
+    let profile = null;
+    if (slug) {
+      try {
+        const loaded = await api(`/api/program/profiles/${encodeURIComponent(slug)}`);
+        if (loaded && loaded.ok && loaded.profile) profile = loaded.profile;
+      } catch (_) { /* none */ }
+    }
+    artexProgramCache.activeProfile = profile;
+
+    if (profile && profile.artexSettings) {
+      if ($('artex-focus-select') && profile.artexSettings.focus) {
+        $('artex-focus-select').value = profile.artexSettings.focus;
+      }
+      if ($('artex-timeout-select') && profile.artexSettings.timeoutSeconds) {
+        const ts = String(profile.artexSettings.timeoutSeconds);
+        const sel = $('artex-timeout-select');
+        if ([...sel.options].some((o) => o.value === ts)) sel.value = ts;
+      }
+      state.program = state.program || {};
+      state.program.artex = profile.artexSettings;
+      localStorage.setItem('nexus.programSlug', profile.slug || slug);
+      localStorage.setItem('nexus.programArtexGoal', profile.artexSettings.goalAddendum || '');
+    }
+
+    const scannable = (scopeDoc && Array.isArray(scopeDoc.entries))
+      ? scopeDoc.entries.filter((e) => e.scannable).map((e) => e.raw || e.host)
+      : [];
+    const oosHosts = profile?.outOfScope?.hosts || [];
+    const excludedClasses = profile?.outOfScope?.classes || (profile?.exclusions || []).map((e) => e.id);
+    const rate = profile?.config?.scanOptions?.rateLimit || null;
+
+    if (!profile && !scannable.length) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+
+    box.hidden = false;
+    box.replaceChildren(
+      h('div', { class: 'artex-program-guard-head' },
+        h('span', { class: 'program-active-dot', 'aria-hidden': 'true' }),
+        h('strong', { text: profile ? `${profile.name}${profile.platform ? ` (${profile.platform})` : ''}` : 'Enforced Scope Guard' }),
+        h('span', { class: 'badge ok', text: 'auto-synced to ARTEX' })),
+      scannable.length
+        ? h('div', { class: 'artex-program-guard-row is-in' }, h('b', { text: 'In-scope allowlist: ' }), scannable.join(', '))
+        : null,
+      oosHosts.length
+        ? h('div', { class: 'artex-program-guard-row is-oos' }, h('b', { text: 'Excluded hosts: ' }), oosHosts.join(', '))
+        : null,
+      h('div', { class: 'artex-program-guard-row' },
+        h('b', { text: 'ARTEX guardrails: ' }),
+        [
+          rate ? `<= ${rate} req/s` : null,
+          excludedClasses.length ? `${excludedClasses.length} excluded vuln classes` : null,
+          profile?.artexSettings?.focus ? `focus=${profile.artexSettings.focus}` : null,
+          'pushes native ARTEX Scope + Allow/Deny Constraints + MCP target profile',
+        ].filter(Boolean).join(' · ')),
+    );
   }
 
   async function loadArtexCoverage() {
@@ -1769,15 +1887,18 @@ const PAGES = {
   async function copyArtexBundle() {
     const select = $('artex-scan-select');
     const focus = ($('artex-focus-select') && $('artex-focus-select').value) || 'gaps';
+    const programSlug = ($('artex-program-select') && $('artex-program-select').value) || localStorage.getItem('nexus.programSlug') || '';
     const scanId = select ? select.value : '';
     if (!scanId) return toast('Pick a scan first.', true);
     try {
-      const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}/artex-bundle?format=markdown&focus=${encodeURIComponent(focus)}`);
+      const qs = new URLSearchParams({ format: 'markdown', focus });
+      if (programSlug) qs.set('program', programSlug);
+      const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}/artex-bundle?${qs.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const md = await res.text();
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(md);
-        toast('Opus 5.5 handoff bundle (.md) copied to clipboard.');
+        toast('Opus 5.5 handoff bundle (.md) with program scope & rules copied.');
       } else {
         toast('Handoff bundle ready (clipboard unavailable).');
       }
@@ -1789,21 +1910,44 @@ const PAGES = {
   async function handoffToArtex() {
     const select = $('artex-scan-select');
     const focus = ($('artex-focus-select') && $('artex-focus-select').value) || 'gaps';
+    const timeoutSeconds = Number(($('artex-timeout-select') && $('artex-timeout-select').value) || 7200);
     const btn = $('btn-artex-handoff');
     const scanId = select ? select.value : '';
     if (!scanId) return toast('Pick a scan first.', true);
     if (btn) btn.disabled = true;
     try {
+      const programSlug = ($('artex-program-select') && $('artex-program-select').value)
+        || localStorage.getItem('nexus.programSlug')
+        || '';
+      const activeProg = artexProgramCache.activeProfile;
+      const programConstraints = (activeProg && activeProg.artexSettings && activeProg.artexSettings.goalAddendum)
+        || (state.program && state.program.artex && state.program.artex.goalAddendum)
+        || localStorage.getItem('nexus.programArtexGoal')
+        || '';
       const res = await fetch('/api/artex/handoff', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scanId, focus, pushAssets: true }),
+        body: JSON.stringify({
+          scanId,
+          focus,
+          pushAssets: true,
+          timeoutSeconds,
+          ...(programSlug ? { programSlug } : {}),
+          ...(programConstraints ? { programConstraints } : {}),
+        }),
       });
       const body = await res.json();
       if (!body.ok) throw new Error(body.detail || body.error || `HTTP ${res.status}`);
       const taskId = body.link && body.link.taskId ? body.link.taskId : 'created';
-      toast(`ARTEX task ${taskId} created (${body.assetsPushed || 0} asset(s) pushed).`);
+      const parts = [
+        `${body.assetsPushed || 0} asset(s)`,
+        body.scopeEntriesPushed ? `${body.scopeEntriesPushed} scope rule(s)` : null,
+        body.constraintsPushed ? `${body.constraintsPushed} allow/deny constraint(s)` : null,
+        body.assetsFilteredOut ? `${body.assetsFilteredOut} out-of-scope dropped` : null,
+      ].filter(Boolean).join(' · ');
+      toast(`ARTEX task #${taskId} created (${parts}).`);
       if ($('artex-task-id') && body.link && body.link.taskId) $('artex-task-id').value = String(body.link.taskId);
+      if ($('artex-chat-task') && body.link && body.link.taskId) $('artex-chat-task').value = String(body.link.taskId);
       loadArtexTasks({ quiet: true }).catch(() => {});
     } catch (err) {
       toast(`ARTEX handoff failed: ${err.message}`, true);
@@ -5167,9 +5311,155 @@ function renderDrawerBody() {
     if (open) {
       if ($('program-status')) $('program-status').textContent = '';
       loadProgramProfiles().catch(() => {});
-      setTimeout(() => $('program-text')?.focus(), 40);
+      if (window.NexusProgramChat && typeof window.NexusProgramChat.onModalOpen === 'function') {
+        window.NexusProgramChat.onModalOpen();
+      }
+      setTimeout(() => ($('program-url') || $('program-text'))?.focus(), 40);
     }
   }
+
+  function updateActiveProgramBanner(info) {
+    const bar = $('program-active-bar');
+    const txt = $('program-active-text');
+    if (!bar || !txt) return;
+    if (!info || !info.programName) {
+      bar.hidden = true;
+      txt.textContent = '';
+      return;
+    }
+    const parts = [info.programName];
+    if (info.inScopeCount) parts.push(`${info.inScopeCount} in-scope enforced`);
+    if (info.outOfScopeCount) parts.push(`${info.outOfScopeCount} out-of-scope excluded`);
+    if (info.rateLimit) parts.push(`${info.rateLimit} req/s`);
+    if (info.artexFocus) parts.push(`ARTEX: ${info.artexFocus}`);
+    txt.textContent = `Active program: ${parts.join(' · ')}`;
+    bar.hidden = false;
+  }
+
+  function applyIntakeRecommendationToUI(appliedPayload) {
+    if (!appliedPayload || !appliedPayload.recommendation) return;
+    const rec = appliedPayload.recommendation;
+    const scan = appliedPayload.scanFormPatch || rec.scanSettings || {};
+    const artex = appliedPayload.artexPatch || rec.artexSettings || {};
+    const setVal = (id, value) => { if ($(id) && value !== undefined && value !== null) $(id).value = String(value); };
+
+    if (scan.target) setVal('target', scan.target);
+    if ($('wildcard')) $('wildcard').checked = Boolean(scan.wildcard);
+    if ($('scope-exact')) $('scope-exact').checked = Boolean(scan.scopeExact);
+    if ($('seed') && Array.isArray(scan.seedUrls) && scan.seedUrls.length) {
+      $('seed').value = scan.seedUrls.join('\n');
+    }
+    setVal('rate', scan.rateLimit);
+    setVal('max-endpoints', scan.maxEndpoints);
+    setVal('timeout', scan.timeoutMinutes);
+    setVal('depth', scan.depth);
+    if (scan.severity) setVal('severity', scan.severity);
+    if (scan.includeTags !== undefined) setVal('include-tags', scan.includeTags);
+    if (scan.excludeTags) setVal('exclude-tags', scan.excludeTags);
+    setVal('script-budget', scan.scriptBudget);
+    setVal('library-budget', scan.libraryBudget);
+    if ($('library-stage')) $('library-stage').checked = scan.libraryStage !== false;
+    if ($('library-intrusive')) $('library-intrusive').checked = scan.libraryIntrusive === true;
+    if ($('script-stage')) $('script-stage').checked = scan.scriptStage === true;
+    if ($('active-probe')) $('active-probe').checked = scan.activeProbe === true;
+    if ($('js-mine')) $('js-mine').checked = scan.jsMine !== false;
+    if ($('library-scripts') && Array.isArray(scan.libraryScripts) && scan.libraryScripts.length) {
+      $('library-scripts').value = scan.libraryScripts.join(',');
+    }
+    if (Array.isArray(scan.libraryClasses)) {
+      state.libraryClasses = scan.libraryClasses.slice();
+      if (typeof renderLibraryClasses === 'function') renderLibraryClasses();
+      if (typeof loadLibraryClasses === 'function') loadLibraryClasses().then(() => renderLibraryClasses()).catch(() => {});
+    }
+    /* Apply CVE year band, family filter, KEV-only & max CVE probes */
+    if ($('cve-years') && scan.cveYears !== undefined) {
+      const y = String(scan.cveYears || '').trim();
+      if (!y) {
+        $('cve-years').value = '';
+        if ($('cve-years-custom')) $('cve-years-custom').value = '';
+        if ($('btn-cve-years-pick')) $('btn-cve-years-pick').textContent = 'All years';
+      } else if (y === 'all') {
+        $('cve-years').value = 'all';
+        if ($('cve-years-custom')) $('cve-years-custom').value = '';
+        if ($('btn-cve-years-pick')) $('btn-cve-years-pick').textContent = 'All years';
+      } else {
+        $('cve-years').value = 'custom';
+        if ($('cve-years-custom')) $('cve-years-custom').value = y;
+        if ($('btn-cve-years-pick')) $('btn-cve-years-pick').textContent = y;
+      }
+    }
+    if ($('cve-family') && scan.cveFamily !== undefined) {
+      const fam = String(scan.cveFamily || '').trim();
+      $('cve-family').value = fam;
+      if ($('btn-cve-family-pick')) {
+        const parts = fam ? fam.split(',').filter(Boolean) : [];
+        $('btn-cve-family-pick').textContent = !parts.length
+          ? 'Any family'
+          : parts.length <= 2
+            ? parts.join(', ')
+            : `${parts.length} families`;
+      }
+    }
+    if ($('cve-kev') && scan.cveKevOnly !== undefined) {
+      $('cve-kev').checked = Boolean(scan.cveKevOnly);
+    }
+    if ($('cve-max-families') && scan.cveMaxFamilies !== undefined) {
+      setVal('cve-max-families', scan.cveMaxFamilies);
+    }
+    if ($('headers') && Array.isArray(scan.customHeaders) && scan.customHeaders.length && !$('headers').value.trim()) {
+      $('headers').value = scan.customHeaders.join('\n');
+    }
+
+    /* Apply ARTEX handoff settings */
+    if ($('artex-focus-select') && artex.focus) $('artex-focus-select').value = artex.focus;
+    if ($('artex-timeout-select') && artex.timeoutSeconds) {
+      const sel = $('artex-timeout-select');
+      const targetStr = String(artex.timeoutSeconds);
+      if ([...sel.options].some((o) => o.value === targetStr)) sel.value = targetStr;
+      else if (Number(artex.timeoutSeconds) >= 14400) sel.value = '14400';
+      else sel.value = '7200';
+    }
+
+    state.program = state.program || {};
+    state.program.artex = artex;
+    const slug = appliedPayload.applied?.programSlug || rec.slug || '';
+    localStorage.setItem('nexus.programSlug', slug);
+    localStorage.setItem('nexus.programName', rec.programName || '');
+    localStorage.setItem('nexus.programArtexGoal', artex.goalAddendum || '');
+    localStorage.setItem('nexus.programArtexFocus', artex.focus || 'gaps');
+
+    updateActiveProgramBanner({
+      programName: rec.programName,
+      inScopeCount: appliedPayload.applied?.inScopeCount || rec.inScope?.assets?.length || 0,
+      outOfScopeCount: (rec.outOfScope?.hosts?.length || 0) + (rec.outOfScope?.paths?.length || 0),
+      rateLimit: scan.rateLimit,
+      artexFocus: artex.focus,
+    });
+
+    loadProgramProfiles().catch(() => {});
+    if (typeof loadScope === 'function') loadScope().catch(() => {});
+    if (typeof loadArtexPrograms === 'function') loadArtexPrograms().catch(() => {});
+  }
+
+  window.NexusProgramBridge = {
+    api,
+    toast,
+    applyRecommendationToUI: applyIntakeRecommendationToUI,
+    renderProfile: (profile, summary) => {
+      programState.profile = profile;
+      renderProgram({ ok: true, profile, summary: summary || programSummary(profile) });
+      if ($('btn-program-apply')) $('btn-program-apply').disabled = false;
+      if ($('btn-program-save')) $('btn-program-save').disabled = false;
+    },
+    setPolicyText: (text, name) => {
+      if ($('program-text') && typeof text === 'string' && text.trim()) {
+        $('program-text').value = text;
+        programState.text = text;
+      }
+      if ($('program-name') && name) $('program-name').value = name;
+    },
+    openModal: () => programModalOpen(true),
+  };
 
   function programSummary(profile) {
     return {
@@ -5991,6 +6281,7 @@ function renderDrawerBody() {
 
   /* program conditions modal */
   if ($('btn-program')) $('btn-program').addEventListener('click', () => programModalOpen(true));
+  if ($('btn-program-active-open')) $('btn-program-active-open').addEventListener('click', () => programModalOpen(true));
 
   /* ---------------------------------------------------- egress / proxy pool */
   function renderProxyStatus(kind, text) {
@@ -6680,6 +6971,8 @@ function renderDrawerBody() {
   $('btn-artex-preview')?.addEventListener('click', () => loadArtexCoverage());
   $('btn-artex-bundle')?.addEventListener('click', () => copyArtexBundle());
   $('btn-artex-handoff')?.addEventListener('click', () => handoffToArtex());
+  $('artex-program-select')?.addEventListener('change', (e) => renderArtexProgramGuard(e.target.value));
+  $('artex-scan-select')?.addEventListener('change', () => loadArtexPrograms().catch(() => {}));
   $('btn-artex-tasks')?.addEventListener('click', () => loadArtexTasks());
   $('btn-artex-reconcile')?.addEventListener('click', () => reconcileArtexTask());
   $('btn-artex-reconstruct')?.addEventListener('click', () => loadArtexReconstruct());

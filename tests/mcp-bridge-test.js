@@ -301,6 +301,7 @@ function waitHealth() {
       PORT: String(PORT),
       NEXUS_DB_PATH: DB,
       NEXUS_LOG_DIR: LOGS,
+      NEXUS_SCRIPT_PROPOSALS_PATH: path.join(TMP, 'proposals.json'),
       ARTEX_BRIDGE_TOKEN: TOKEN,
       NEXUS_ALLOW_MOCK_TOOLS: '1',
     },
@@ -314,13 +315,14 @@ function waitHealth() {
 
     const status = await get('/api/artex/status');
     check('status route answers', status.status === 200 && status.json.ok === true);
-    check('status names exactly nine read-only tools', status.json.tools.length === 9
-      && status.json.tools.every((tool) => tool.readOnly === true));
+    check('status names all twelve tools (eleven read-only + one staged proposal)', status.json.tools.length === 12
+      && status.json.tools.filter((tool) => tool.readOnly === true).length === 11
+      && status.json.tools.some((tool) => tool.name === 'nexus_script_propose' && tool.readOnly === false));
     check('status never returns the token', !JSON.stringify(status.json).includes(TOKEN));
 
     const selfTest = await get('/api/artex/test');
-    check('the self-test initializes and lists nine tools', selfTest.status === 200
-      && selfTest.json.ok === true && selfTest.json.tools.length === 9);
+    check('the self-test initializes and lists twelve tools', selfTest.status === 200
+      && selfTest.json.ok === true && selfTest.json.tools.length === 12);
     check('the self-test never returns the token', !JSON.stringify(selfTest.json).includes(TOKEN));
 
     const init = await post('/mcp', {
@@ -336,9 +338,10 @@ function waitHealth() {
       'mcp-session-id': session,
     });
     const names = (list.json.result.tools || []).map((tool) => tool.name).sort();
-    check('tools/list exposes the nine read-only tools', names.join(',') === [
-      'nexus_finding_repro', 'nexus_findings', 'nexus_payload_pack', 'nexus_reconstruct',
-      'nexus_scan_candidates', 'nexus_scan_coverage', 'nexus_scan_list', 'nexus_scan_surface', 'nexus_target_profile',
+    check('tools/list exposes all twelve tools (including KEV, script catalog, and staged proposals)', names.join(',') === [
+      'nexus_finding_repro', 'nexus_findings', 'nexus_kev_lookup', 'nexus_payload_pack', 'nexus_reconstruct',
+      'nexus_scan_candidates', 'nexus_scan_coverage', 'nexus_scan_list', 'nexus_scan_surface',
+      'nexus_script_catalog', 'nexus_script_propose', 'nexus_target_profile',
     ].join(','));
 
     const scanList = await post('/mcp', {
@@ -415,6 +418,67 @@ function waitHealth() {
     }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
     const packDoc = JSON.parse(pack.json.result.content[0].text);
     check('payload pack returns verified family payloads', packDoc.family.id === 'xss' && packDoc.payloads.length === 5);
+
+    const kev = await post('/mcp', {
+      jsonrpc: '2.0', id: 24, method: 'tools/call',
+      params: { name: 'nexus_kev_lookup', arguments: { kevOnly: true, limit: 5 } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const kevDoc = JSON.parse(kev.json.result.content[0].text);
+    check('kev lookup returns CISA KEV rows', kevDoc.mode === 'search' && Array.isArray(kevDoc.kevRows) && kevDoc.kevRows.length >= 1);
+
+    const cat = await post('/mcp', {
+      jsonrpc: '2.0', id: 25, method: 'tools/call',
+      params: { name: 'nexus_script_catalog', arguments: { q: 'jwt', limit: 10 } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const catDoc = JSON.parse(cat.json.result.content[0].text);
+    check('script catalog searches Nexus templates', catDoc.total >= 1 && Array.isArray(catDoc.scripts) && catDoc.scripts.length >= 1);
+
+    const firstTemplateId = catDoc.scripts[0].id;
+    const catSrc = await post('/mcp', {
+      jsonrpc: '2.0', id: 26, method: 'tools/call',
+      params: { name: 'nexus_script_catalog', arguments: { id: firstTemplateId, includeSource: true } },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const catSrcDoc = JSON.parse(catSrc.json.result.content[0].text);
+    check('script catalog returns safe read-only source for an existing template id',
+      catSrcDoc.script && catSrcDoc.script.id === firstTemplateId && ['template-file', 'generated'].includes(catSrcDoc.sourceKind));
+
+    const propose = await post('/mcp', {
+      jsonrpc: '2.0', id: 27, method: 'tools/call',
+      params: {
+        name: 'nexus_script_propose',
+        arguments: {
+          scriptId: firstTemplateId,
+          kind: 'false_positive_guard',
+          title: 'Ignore echoed JWT in static SSR pages',
+          rationale: 'Observed forged JWT tokens echoed verbatim without server-side signature verification.',
+          suggestedChange: 'Verify protected endpoint returns user-specific state change before marking weak secret.',
+          cves: ['CVE-2024-3094'],
+          scanId,
+          taskId: '11',
+        },
+      },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    const propDoc = JSON.parse(propose.json.result.content[0].text);
+    check('script propose stages non-executable proposal as pending_review',
+      propDoc.ok === true && propDoc.proposal && propDoc.proposal.status === 'pending_review' && propDoc.proposal.scriptId === firstTemplateId);
+
+    const badProp = await post('/mcp', {
+      jsonrpc: '2.0', id: 28, method: 'tools/call',
+      params: {
+        name: 'nexus_script_propose',
+        arguments: {
+          scriptId: '../../server',
+          title: 'Path traversal attempt',
+          rationale: 'Should be rejected by strict scriptId regex.',
+          suggestedChange: 'Must never pass validation.',
+        },
+      },
+    }, { authorization: `Bearer ${TOKEN}`, 'mcp-session-id': session });
+    check('script propose rejects path-traversal scriptId cleanly', badProp.status === 200 && badProp.json.result.isError === true);
+
+    const listedProps = await get('/api/artex/script-proposals');
+    check('GET /api/artex/script-proposals lists staged ARTEX proposals',
+      listedProps.status === 200 && listedProps.json.ok && listedProps.json.count === 1 && listedProps.json.proposals[0].id === propDoc.proposal.id);
 
     const missing = await post('/mcp', {
       jsonrpc: '2.0', id: 15, method: 'tools/call',

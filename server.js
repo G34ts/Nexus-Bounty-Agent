@@ -86,6 +86,7 @@ const triage = require('./lib/triage');
 const { runLibraryStage, DEFAULT_TEMPLATES: LIBRARY_TEMPLATES } = require('./lib/library-stage');
 const reportTemplate = require('./lib/report-template');
 const scriptRegistry = require('./lib/scripts/registry');
+const scriptProposals = require('./lib/script-proposals');
 const scriptEngine = require('./lib/scripts/engine');
 const scriptRoles = require('./lib/scripts/roles');
 
@@ -2653,6 +2654,8 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
   if (!pageCandidates.length) return result;
 
   const seenPaths = new Set();
+  const intelFrameworks = new Set();
+  const intelExternalApis = new Set();
   let lastError = '';
 
   /* Read at most `cap` bytes. `res.text()` has already consumed the body by the
@@ -2818,6 +2821,11 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
     for (const rawUrl of jsMine.extractUrls(text)) {
       if (acceptRoute(rawUrl)) accepted.push(rawUrl);
     }
+    if (typeof jsMine.extractFrameworkIntel === 'function') {
+      const fi = jsMine.extractFrameworkIntel(text, baseUrl);
+      for (const fw of fi.frameworks) intelFrameworks.add(fw);
+      for (const ex of fi.externalApiOrigins) intelExternalApis.add(ex);
+    }
     return accepted;
   };
 
@@ -2916,6 +2924,46 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
     }
     if (budget.exhausted) break;
   }
+
+  /* Lightweight robots.txt + sitemap.xml route discovery on the primary origin
+     (saves ARTEX from burning worker turns re-fetching sitemap routes). */
+  if (result.pages > 0 && options.sitemapDiscovery !== false && !budget.exhausted && pageCandidates[0] && typeof jsMine.extractSitemapRoutes === 'function') {
+    let origin = '';
+    try { origin = new URL(pageCandidates[0]).origin; } catch (_) { origin = ''; }
+    if (origin) {
+      const sitemapQueue = [];
+      const robotsRes = await fetchText(`${origin}/robots.txt`);
+      if (robotsRes.text) {
+        const parsed = jsMine.extractSitemapRoutes(robotsRes.text, `${origin}/robots.txt`);
+        for (const r of parsed.routes) acceptRoute(r);
+        for (const sm of parsed.sitemaps.slice(0, 2)) sitemapQueue.push(sm);
+      }
+      if (!sitemapQueue.length) sitemapQueue.push(`${origin}/sitemap.xml`);
+      for (const smUrl of sitemapQueue.slice(0, 2)) {
+        if (budget.exhausted) break;
+        const smRes = await fetchText(smUrl);
+        if (smRes.text) {
+          const parsed = jsMine.extractSitemapRoutes(smRes.text, smUrl);
+          for (const r of parsed.routes) acceptRoute(r);
+        }
+      }
+    }
+  }
+
+  const sameOriginApiPaths = result.paths.filter((p) => {
+    try { return /^\/(?:api|graphql|v[1-3]\/|rpc\/|auth\/)/i.test(new URL(p).pathname); } catch (_) { return false; }
+  });
+  const frameworks = [...intelFrameworks].sort();
+  const externalApiOrigins = [...intelExternalApis].slice(0, 12);
+  const ssrOnly = frameworks.some((f) => /Nuxt|Next\.js|Astro|SvelteKit/i.test(f))
+    && externalApiOrigins.length > 0
+    && sameOriginApiPaths.length === 0;
+  result.intel = {
+    frameworks,
+    externalApiOrigins,
+    sameOriginApiCount: sameOriginApiPaths.length,
+    architecture: ssrOnly ? 'frontend-only-ssr (external API backend)' : null,
+  };
 
   result.requests = budget.usedRequests;
   result.budget = budget.snapshot();
@@ -3709,6 +3757,7 @@ async function runPipeline(scan, target) {
     if (options.jsMine !== false) {
       try {
         const mined = await mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, deadline);
+        scan.jsIntel = mined.intel || null;
         scan.jsMined = {
           paths: mined.paths,
           scripts: mined.scripts,
@@ -3718,6 +3767,7 @@ async function runPipeline(scan, target) {
           requests: mined.requests,
           bytes: mined.bytes,
           budget: mined.budget || null,
+          intel: mined.intel || null,
         };
         /* Persist the discovery summary so the ledger can compare extracted
            routes with the attempts that followed. The path list is capped: this
@@ -5155,6 +5205,7 @@ async function startScan(target, options = DEFAULT_SCAN_OPTIONS) {
           paramDiscovery: scan.paramDiscovery || null,
           experiments,
           egress: options.proxy ? 'proxy' : (options.browserEgress ? 'browser' : 'direct'),
+          jsIntel: scan.jsIntel || null,
         });
         const written = traits.persist(store, rows, { targetId: target.id });
         if (written.written) {
@@ -5461,7 +5512,98 @@ function buildScanSurfacePayload(scanId, { kind = '', limit = 60 } = {}) {
   };
 }
 
-function buildTargetProfilePayload({ scanId = '', target: targetInput = '' } = {}) {
+function summarizeProgramProfile(p) {
+  if (!p || typeof p !== 'object') return null;
+  const inAssets = Array.isArray(p.assets?.assets) ? p.assets.assets.map((a) => String(a.host || a.identifier || a || '').trim()).filter(Boolean) : [];
+  const oosHosts = Array.isArray(p.outOfScope?.hosts) ? p.outOfScope.hosts.filter(Boolean) : [];
+  const oosPaths = Array.isArray(p.outOfScope?.paths) ? p.outOfScope.paths.filter(Boolean) : [];
+  const shadowedWildcards = Array.isArray(p.outOfScope?.shadowedWildcards) ? p.outOfScope.shadowedWildcards.filter(Boolean) : [];
+  const excludedClasses = [...new Set([
+    ...(Array.isArray(p.outOfScope?.classes) ? p.outOfScope.classes : []),
+    ...(Array.isArray(p.exclusions) ? p.exclusions.map((e) => e.id || e.label) : []),
+  ].filter(Boolean))];
+  const prohibitions = Array.isArray(p.prohibitions) ? p.prohibitions.map((r) => r.label || r.id).filter(Boolean) : [];
+  const scanOpts = p.config?.scanOptions || {};
+  const customHeaders = Array.isArray(scanOpts.customHeaders) ? scanOpts.customHeaders.filter(Boolean) : [];
+  const constraints = Array.isArray(p.artexSettings?.constraints) ? p.artexSettings.constraints.filter(Boolean) : [];
+  const goalAddendum = typeof p.artexSettings?.goalAddendum === 'string' ? p.artexSettings.goalAddendum.trim() : '';
+  return {
+    slug: p.slug || '',
+    name: p.name || 'Program',
+    platform: p.platform || null,
+    sourceUrl: p.sourceUrl || null,
+    primaryAsset: p.assets?.primaryAsset || '',
+    inScopeAssets: inAssets,
+    outOfScopeHosts: oosHosts,
+    outOfScopePaths: oosPaths,
+    shadowedWildcards,
+    excludedClasses,
+    prohibitions,
+    rateLimit: Number(scanOpts.rateLimit) || null,
+    customHeaders,
+    artexFocus: p.artexSettings?.focus || 'gaps',
+    artexTimeoutSeconds: Number(p.artexSettings?.timeoutSeconds) || 7200,
+    constraints,
+    goalAddendum,
+  };
+}
+
+function resolveProgramForTarget(domain = '', importedSource = '', explicitSlug = '') {
+  const tryLoad = (slug) => {
+    if (!slug) return null;
+    const loaded = programPolicy.load(String(slug).trim());
+    return loaded && loaded.ok && loaded.profile ? summarizeProgramProfile(loaded.profile) : null;
+  };
+
+  if (explicitSlug) {
+    const direct = tryLoad(explicitSlug);
+    if (direct) return direct;
+  }
+
+  const cleanDomain = String(domain || '').trim().toLowerCase().replace(/\.$/, '');
+  const src = String(importedSource || '').trim();
+  if (src) {
+    const slugFromSource = src.includes(':') ? src.split(':').slice(1).join(':') : src;
+    const fromSource = tryLoad(slugFromSource);
+    if (fromSource) {
+      if (!cleanDomain) return fromSource;
+      const matchesDomain = [fromSource.primaryAsset, ...fromSource.inScopeAssets].some((a) => {
+        const h = String(a || '').toLowerCase().replace(/^https?:\/\//, '').split('/')[0].replace(/^\*\./, '');
+        return h && (cleanDomain === h || cleanDomain.endsWith(`.${h}`) || h.endsWith(`.${cleanDomain}`));
+      });
+      if (matchesDomain) return fromSource;
+    }
+  }
+
+  if (cleanDomain) {
+    const all = programPolicy.list() || [];
+    for (const row of all) {
+      const candidate = tryLoad(row.slug);
+      if (!candidate) continue;
+      const matches = [candidate.primaryAsset, ...candidate.inScopeAssets].some((a) => {
+        const h = String(a || '').toLowerCase().replace(/^https?:\/\//, '').split('/')[0].replace(/^\*\./, '');
+        return h && (cleanDomain === h || cleanDomain.endsWith(`.${h}`) || h.endsWith(`.${cleanDomain}`));
+      });
+      if (matches) return candidate;
+    }
+  }
+  return null;
+}
+
+function buildProgramConstraintsNote(prog) {
+  if (!prog) return '';
+  if (prog.goalAddendum) return prog.goalAddendum.slice(0, 1400);
+  const parts = [`Program: ${prog.name}${prog.platform ? ` (${prog.platform})` : ''}`];
+  if (prog.inScopeAssets.length) parts.push(`IN SCOPE ONLY: ${prog.inScopeAssets.join(', ')}`);
+  if (prog.outOfScopeHosts.length) parts.push(`STRICT OUT OF SCOPE HOSTS: ${prog.outOfScopeHosts.join(', ')}`);
+  if (prog.outOfScopePaths.length) parts.push(`OUT OF SCOPE PATHS: ${prog.outOfScopePaths.join(', ')}`);
+  if (prog.excludedClasses.length) parts.push(`Excluded classes (do not report): ${prog.excludedClasses.join(', ')}`);
+  if (prog.rateLimit) parts.push(`Rate ceiling: <=${prog.rateLimit} req/s`);
+  if (prog.customHeaders.length) parts.push(`Required headers: ${prog.customHeaders.join('; ')}`);
+  return parts.join(' | ').slice(0, 1400);
+}
+
+function buildTargetProfilePayload({ scanId = '', target: targetInput = '', programSlug = '' } = {}) {
   let targetRecord = null;
   let scanRecord = null;
   if (scanId) {
@@ -5485,7 +5627,8 @@ function buildTargetProfilePayload({ scanId = '', target: targetInput = '' } = {
       return h && (domain === h || domain.endsWith(`.${h}`) || h.endsWith(`.${domain}`));
     })
     .slice(0, 60)
-    .map((e) => ({ type: e.type, host: e.host, pathPrefix: e.pathPrefix || null, scannable: Boolean(e.scannable) }));
+    .map((e) => ({ type: e.type, host: e.host, pathPrefix: e.path || e.pathPrefix || null, scannable: Boolean(e.scannable) }));
+  const activeProgram = resolveProgramForTarget(domain, imported.source || '', programSlug);
 
   const experiments = scanRecord
     ? store.experimentsForScan(scanRecord.id, 300)
@@ -5496,9 +5639,30 @@ function buildTargetProfilePayload({ scanId = '', target: targetInput = '' } = {
   let targetTraits = [];
   try {
     if (store.raw) {
-      targetTraits = store.raw.prepare('SELECT trait, value, confidence, observed_at FROM target_traits WHERE target_id = ? ORDER BY observed_at DESC LIMIT 40').all(targetRecord.id);
+      targetTraits = store.raw.prepare(
+        `SELECT host, trait, value, confidence, source_scan_id, last_seen, expires_at
+         FROM target_traits
+         WHERE (target_id = ? OR lower(host) = ?)
+           AND (expires_at IS NULL OR expires_at > datetime('now'))
+         ORDER BY last_seen DESC
+         LIMIT 50`,
+      ).all(targetRecord.id, domain);
     }
   } catch (_) { targetTraits = []; }
+
+  const traitVal = (name) => {
+    const row = targetTraits.find((t) => t.trait === name);
+    return row ? String(row.value || '') : null;
+  };
+  const architecture = {
+    techStack: traitVal('tech.stack'),
+    appArchitecture: traitVal('app.architecture'),
+    externalApiOrigins: traitVal('api.external_origins'),
+    wafVendor: traitVal('waf.vendor'),
+    artexNotApplicable: traitVal('artex.not_applicable'),
+    artexCovered: traitVal('artex.covered'),
+  };
+  const hasArch = Object.values(architecture).some(Boolean);
 
   return {
     target: {
@@ -5513,12 +5677,19 @@ function buildTargetProfilePayload({ scanId = '', target: targetInput = '' } = {
       importedEnforced: Boolean(imported.enforced),
       importedSource: imported.source || null,
       importedMatches: matchingImported,
+      importedAllScannable: (imported.entries || []).filter((e) => e.scannable).slice(0, 60).map((e) => ({
+        type: e.type,
+        host: e.host,
+        pathPrefix: e.path || null,
+      })),
     },
+    program: activeProgram,
     waf: {
       filteredDetectors,
       throttledDetectors,
       knownWafGaps: waf.summary(),
     },
+    architecture: hasArch ? architecture : null,
     traits: targetTraits,
   };
 }
@@ -5818,6 +5989,186 @@ const artexBridge = mcpBridge.create({
         };
       },
     },
+    {
+      name: 'nexus_kev_lookup',
+      description: 'Query Nexus CISA KEV feed and CVE catalog by CVE id, vendor/product keyword, or vulnerability family, including mapped Nexus probes. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          cve: { type: 'string', description: 'Exact CVE id (e.g. CVE-2024-3094)' },
+          q: { type: 'string', description: 'Product, technology, or keyword search (e.g. nuxt, axios, spring, nginx)' },
+          vendor: { type: 'string', description: 'Vendor filter for KEV rows' },
+          family: { type: 'string', description: 'Vulnerability family filter (e.g. sqli, ssrf, xss, lfi, cmdi)' },
+          kevOnly: { type: 'boolean', description: 'Restrict results to CISA Known Exploited Vulnerabilities (default true when no cve id)' },
+          scannableOnly: { type: 'boolean', description: 'Only return CVEs with a mapped Nexus probe' },
+          limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max rows to return (default 20)' },
+        },
+        additionalProperties: false,
+      },
+      handler: async ({ cve, q, vendor, family, kevOnly, scannableOnly, limit }) => {
+        const n = Math.max(1, Math.min(50, Number(limit) || 20));
+        const cveId = String(cve || '').trim().toUpperCase();
+        if (cveId) {
+          const feedRow = cveFeed.lookup(cveId);
+          const refRow = cveRef.lookup(cveId);
+          const kevRow = cveRef.kevEntry(cveId);
+          const fam = (refRow && refRow.family) || (feedRow && feedRow.family) || null;
+          const probe = fam ? FAMILY_SCRIPTS.get(fam) : null;
+          return {
+            mode: 'cve',
+            cve: cveId,
+            found: Boolean(feedRow || refRow || kevRow),
+            kev: kevRow || null,
+            feed: feedRow || null,
+            reference: refRow || null,
+            mappedProbe: probe ? { id: probe.id, name: probe.name, severity: probe.severity, payloads: probe.payloads } : null,
+          };
+        }
+
+        const wantKev = kevOnly !== false;
+        const kevRes = cveFeed.exploited({
+          q: String(q || ''),
+          vendor: String(vendor || ''),
+          limit: n,
+        });
+        let catalogRows = [];
+        try {
+          const cat = await cveCatalog.select({
+            q: String(q || ''),
+            family: String(family || ''),
+            kevOnly: wantKev,
+            scannableOnly: Boolean(scannableOnly),
+            limit: n,
+          });
+          if (cat && cat.ok && Array.isArray(cat.rows)) {
+            catalogRows = cat.rows.map((r) => ({
+              cve: r.cve || r.id,
+              severity: r.severity || null,
+              cvss: r.cvss ?? null,
+              kev: Boolean(r.kev),
+              family: r.family || null,
+              vendor: r.vendor || null,
+              product: r.product || null,
+              summary: r.summary ? String(r.summary).slice(0, 220) : null,
+              hasProbe: Boolean(r.family && FAMILY_SCRIPTS.has(r.family)),
+            }));
+          }
+        } catch (_) { /* catalog optional */ }
+
+        const byFamily = family
+          ? (cveRef.byFamily(String(family).toLowerCase(), { limit: n, exploitedOnly: wantKev }) || [])
+          : [];
+
+        return {
+          mode: 'search',
+          kevTotal: kevRes ? kevRes.total : 0,
+          kevRows: (kevRes && Array.isArray(kevRes.rows) ? kevRes.rows : []).slice(0, n),
+          catalogCount: catalogRows.length,
+          catalogRows,
+          familyMatches: Array.isArray(byFamily) ? byFamily.slice(0, n) : [],
+          meta: cveFeed.meta(),
+        };
+      },
+    },
+    {
+      name: 'nexus_script_catalog',
+      description: 'Search and inspect Nexus detection scripts (metadata, parameters, proof version, and optional read-only source for one script id). Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Exact script id to inspect (e.g. jwt-weak-secret, cve-inventory)' },
+          q: { type: 'string', description: 'Keyword search across script id, name, description, and tags' },
+          category: { type: 'string', description: 'Optional category filter' },
+          includeSource: { type: 'boolean', description: 'When id is provided, include read-only source code (capped to 12 KB) for audit/improvement analysis' },
+          limit: { type: 'integer', minimum: 1, maximum: 80, description: 'Max scripts to return (default 30)' },
+        },
+        additionalProperties: false,
+      },
+      handler: async ({ id, q, category, includeSource, limit }) => {
+        const targetId = String(id || '').trim();
+        if (targetId) {
+          const tpl = scriptRegistry.get(targetId);
+          if (!tpl) throw toolError('UNKNOWN_SCRIPT', `script "${targetId}" not found in registry`);
+          const { run: _run, ...meta } = tpl;
+          let source = null;
+          let sourceKind = 'generated';
+          const candidateFile = path.join(scriptRegistry.TEMPLATE_DIR, `${tpl.id}.js`);
+          if (fs.existsSync(candidateFile)) {
+            sourceKind = 'template-file';
+            if (includeSource === true) {
+              const raw = fs.readFileSync(candidateFile, 'utf8');
+              source = raw.slice(0, 12_000);
+            }
+          }
+          return {
+            script: meta,
+            sourceKind,
+            sourceIncluded: Boolean(source),
+            sourceTruncated: Boolean(source && source.length >= 12_000),
+            source,
+          };
+        }
+
+        const needle = String(q || '').trim().toLowerCase();
+        const catNeedle = String(category || '').trim().toLowerCase();
+        const n = Math.max(1, Math.min(80, Number(limit) || 30));
+        const all = scriptRegistry.list().filter((s) => {
+          if (catNeedle && String(s.category || '').toLowerCase() !== catNeedle) return false;
+          if (!needle) return true;
+          const hay = [s.id, s.name, s.category, s.description, ...(s.tags || [])].join(' ').toLowerCase();
+          return hay.includes(needle);
+        });
+        return {
+          total: all.length,
+          categories: scriptRegistry.categories(),
+          scripts: all.slice(0, n),
+        };
+      },
+    },
+    {
+      name: 'nexus_script_propose',
+      description: 'Stage a non-executable Nexus script improvement proposal for operator review (never overwrites lib/scripts directly). Use when ARTEX observes a missed matcher, WAF nuance, KEV check, or false-positive guard.',
+      readOnly: false,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scriptId: { type: 'string', description: 'Existing script id (e.g. jwt-weak-secret) or new:<slug> for a new check' },
+          kind: {
+            type: 'string',
+            enum: ['improve_matcher', 'false_positive_guard', 'waf_bypass', 'new_check', 'kev_mapping'],
+            description: 'Category of improvement',
+          },
+          title: { type: 'string', description: 'Short summary of the improvement (4-160 chars)' },
+          rationale: { type: 'string', description: 'Why the current script missed this case or needs hardening' },
+          suggestedChange: { type: 'string', description: 'Concrete matcher, precondition, false-positive guard, or patch diff notes (human-reviewed, never auto-executed)' },
+          evidence: { type: 'string', description: 'Redacted baseline/test/control observation or finding reference' },
+          cves: { type: 'array', items: { type: 'string' }, description: 'Optional related CVE IDs' },
+          scanId: { type: 'string', description: 'Optional Nexus scan id' },
+          taskId: { type: 'string', description: 'Optional ARTEX task id' },
+        },
+        required: ['scriptId', 'title', 'rationale', 'suggestedChange'],
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const res = scriptProposals.create(args || {}, { scriptRegistry });
+        if (!res.ok) throw toolError(res.error || 'INVALID_PROPOSAL', res.detail || 'invalid script proposal');
+        try {
+          store.audit('artex.script_proposal', {
+            proposalId: res.proposal.id,
+            scriptId: res.proposal.scriptId,
+            kind: res.proposal.kind,
+            existingScript: res.proposal.existingScript,
+          });
+        } catch (_) {}
+        return {
+          ok: true,
+          proposal: res.proposal,
+          note: 'Staged for operator review per docs/research-intake.md (GET /api/artex/script-proposals). Not auto-executed or written to lib/scripts/.',
+        };
+      },
+    },
   ],
 });
 
@@ -5940,8 +6291,10 @@ app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
   const coverage = await scanCoverageLedger(scanId);
   const surface = buildScanSurfacePayload(scanId, { limit: 80 });
   const candidates = candidatesPayload(scanId, 50);
-  const profile = buildTargetProfilePayload({ scanId });
-  const focus = String(req.query.focus || 'gaps');
+  const requestedProgram = typeof req.query.program === 'string' ? req.query.program.trim() : '';
+  const profile = buildTargetProfilePayload({ scanId, programSlug: requestedProgram });
+  const activeProgram = profile ? profile.program : null;
+  const focus = String(req.query.focus || (activeProgram && activeProgram.artexFocus) || 'gaps');
   const bundle = artexClient.buildHandoffBundle({
     scan,
     target,
@@ -5949,6 +6302,9 @@ app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
     surface,
     candidates,
     scope: profile ? profile.scope : null,
+    program: activeProgram,
+    programConstraints: buildProgramConstraintsNote(activeProgram),
+    architecture: profile ? profile.architecture : null,
     focus,
   });
   if (String(req.query.format || '').toLowerCase() === 'markdown') {
@@ -5959,7 +6315,8 @@ app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
 }));
 
 app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
-  const { scanId, focus = 'gaps', goal = '', pushAssets = true, timeoutSeconds = 3600 } = req.body || {};
+  const defaultTimeout = Number(process.env.ARTEX_TASK_TIMEOUT_SECONDS) || 14400;
+  const { scanId, focus = '', goal = '', pushAssets = true, timeoutSeconds, programSlug = '', programConstraints = '' } = req.body || {};
   if (!scanId || typeof scanId !== 'string') {
     return res.status(400).json({ ok: false, error: 'INVALID_SCAN_ID' });
   }
@@ -5976,7 +6333,14 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
   const coverage = await scanCoverageLedger(scanId);
   const surface = buildScanSurfacePayload(scanId, { limit: 80 });
   const candidates = candidatesPayload(scanId, 50);
-  const profile = buildTargetProfilePayload({ scanId });
+  const profile = buildTargetProfilePayload({ scanId, programSlug: typeof programSlug === 'string' ? programSlug.trim() : '' });
+  const activeProgram = profile ? profile.program : null;
+  const effectiveFocus = String(focus || (activeProgram && activeProgram.artexFocus) || 'gaps');
+  const effectiveTimeout = Number(timeoutSeconds) || (activeProgram && activeProgram.artexTimeoutSeconds) || defaultTimeout;
+
+  const explicitNote = typeof programConstraints === 'string' ? programConstraints.trim().slice(0, 1400) : '';
+  const resolvedProgramNote = explicitNote || buildProgramConstraintsNote(activeProgram);
+
   const bundle = artexClient.buildHandoffBundle({
     scan,
     target,
@@ -5984,20 +6348,25 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
     surface,
     candidates,
     scope: profile ? profile.scope : null,
-    focus,
+    program: activeProgram,
+    architecture: profile ? profile.architecture : null,
+    programConstraints: resolvedProgramNote,
+    focus: effectiveFocus,
   });
-  const taskName = `Nexus: ${bundle.scan.target} (${focus})`;
+  const taskName = `Nexus: ${bundle.scan.target} (${effectiveFocus})`;
   const taskDescription = [
     `Scan ID: ${scan.id}`,
+    ...(activeProgram ? [`Program: ${activeProgram.name}${activeProgram.platform ? ` (${activeProgram.platform})` : ''}`] : []),
     `Coverage: ${bundle.scan.headline || 'n/a'}`,
     `Untested gaps (${bundle.gaps.untested.length}): ${bundle.gaps.untested.slice(0, 12).join(', ') || 'none'}`,
+    ...(resolvedProgramNote ? [`Program rules: ${resolvedProgramNote}`] : []),
   ].join('\n');
 
   const created = await artexUpstream.createTask({
     name: taskName,
     description: taskDescription,
     goal: String(goal || '').trim() || bundle.goal,
-    timeoutSeconds,
+    timeoutSeconds: effectiveTimeout,
   });
   if (!created.ok) {
     return res.status(created.status >= 400 ? created.status : 502).json({
@@ -6009,17 +6378,129 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
   const taskObj = (created.data && (created.data.task || created.data)) || {};
   const taskId = taskObj.id || taskObj.task_id || taskObj.uuid || '';
 
+  /* 1. Filter and push ONLY strictly in-scope assets */
   let assetsPushed = 0;
+  let assetsFilteredOut = 0;
   let assetPushError = null;
+  const oosPathPrefixes = (activeProgram && Array.isArray(activeProgram.outOfScopePaths)) ? activeProgram.outOfScopePaths : [];
+  const isAssetPermitted = (item) => {
+    try {
+      const val = String(item.value || '').trim();
+      if (!val) return false;
+      if (item.type === 'url') {
+        const u = new URL(val);
+        const h = u.hostname.toLowerCase();
+        if (isOutOfScope(h)) return false;
+        if (!scopeTargets.allows(val).ok) return false;
+        if (oosPathPrefixes.some((p) => {
+          const cleanP = String(p || '').trim();
+          if (!cleanP) return false;
+          if (cleanP.startsWith('/')) return u.pathname === cleanP || u.pathname.startsWith(`${cleanP}/`);
+          return `${h}${u.pathname}`.startsWith(cleanP);
+        })) return false;
+        return true;
+      }
+      const h = val.toLowerCase().replace(/^https?:\/\//, '').split(/[/?#]/)[0].replace(/:\d+$/, '');
+      if (!h || isOutOfScope(h)) return false;
+      if (!scopeTargets.allowsHost(h).ok) return false;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
   if (pushAssets !== false && taskId) {
-    const assetList = [
+    const rawAssetList = [
       ...(bundle.surface.liveHosts || []).map((v) => ({ type: 'host', value: v })),
       ...(bundle.surface.endpoints || []).slice(0, 50).map((v) => ({ type: 'url', value: v })),
     ];
+    const assetList = rawAssetList.filter(isAssetPermitted);
+    assetsFilteredOut = rawAssetList.length - assetList.length;
     if (assetList.length) {
       const pushed = await artexUpstream.pushTaskAssets(taskId, assetList);
       if (pushed.ok) assetsPushed = assetList.length;
       else assetPushError = `${pushed.error}: ${pushed.detail}`;
+    }
+  }
+
+  /* 2. Push native ARTEX task scope entries (POST /api/tasks/{id}/scope) */
+  let scopeEntriesPushed = 0;
+  if (taskId && typeof artexUpstream.addTaskScope === 'function') {
+    const importedDoc = scopeTargets.readDoc();
+    const scopeReason = activeProgram ? `${activeProgram.name} (${activeProgram.platform || 'program'})` : `Nexus scan ${scan.id}`;
+    const scopeItems = [];
+    if (importedDoc.enforced && Array.isArray(importedDoc.entries) && importedDoc.entries.some((e) => e.scannable)) {
+      for (const e of importedDoc.entries.filter((row) => row.scannable).slice(0, 25)) {
+        const kind = e.type === 'WILDCARD' ? 'root_domain' : e.type === 'IP_ADDRESS' ? 'ip' : e.type === 'CIDR' ? 'cidr' : 'subdomain';
+        scopeItems.push({ kind, value: e.host, reason: scopeReason });
+      }
+    } else if (target && target.apex_domain) {
+      scopeItems.push({
+        kind: target.wildcard_scope ? 'root_domain' : 'subdomain',
+        value: target.apex_domain,
+        reason: scopeReason,
+      });
+    }
+    for (const sItem of scopeItems) {
+      const r = await artexUpstream.addTaskScope(taskId, sItem);
+      if (r && r.ok) scopeEntriesPushed += 1;
+    }
+  }
+
+  /* 3. Push native ARTEX allow/deny task constraints (POST /api/tasks/{id}/constraints)
+        ARTEX injects these into BOTH Planner and Worker system prompts on every round! */
+  let constraintsPushed = 0;
+  if (taskId && typeof artexUpstream.addTaskConstraint === 'function') {
+    const nativeConstraints = [];
+    const importedDoc = scopeTargets.readDoc();
+    if (importedDoc.enforced && importedDoc.entries.some((e) => e.scannable)) {
+      const allowedHosts = importedDoc.entries.filter((e) => e.scannable).map((e) => e.raw || e.host);
+      nativeConstraints.push({
+        kind: 'allow',
+        text: `ONLY test explicitly in-scope assets: ${allowedHosts.join(', ')}. Do NOT expand to unlisted subdomains.`,
+      });
+    }
+    const oosHosts = [...new Set([
+      ...(activeProgram?.outOfScopeHosts || []),
+      ...(currentScope().outOfScope || []).filter((h) => !['*.gov', '*.mil', 'example.com', 'example.net', 'example.org', 'localhost'].includes(h)),
+    ])];
+    if (oosHosts.length) {
+      nativeConstraints.push({
+        kind: 'deny',
+        text: `STRICTLY OUT OF SCOPE HOSTS (NEVER TOUCH): ${oosHosts.join(', ')}`,
+      });
+    }
+    if (activeProgram) {
+      if (activeProgram.outOfScopePaths.length) {
+        nativeConstraints.push({ kind: 'deny', text: `STRICTLY OUT OF SCOPE PATHS: ${activeProgram.outOfScopePaths.join(', ')}` });
+      }
+      if (activeProgram.rateLimit) {
+        nativeConstraints.push({ kind: 'allow', text: `Respect program rate ceiling: stay at or below ${activeProgram.rateLimit} req/s. No high-traffic flooding or DoS.` });
+      }
+      if (activeProgram.customHeaders.length) {
+        nativeConstraints.push({ kind: 'allow', text: `Include required program request headers: ${activeProgram.customHeaders.join('; ')}` });
+      }
+      if (activeProgram.excludedClasses.length) {
+        nativeConstraints.push({ kind: 'deny', text: `Excluded / non-qualifying vulnerability classes (do NOT waste turns or report): ${activeProgram.excludedClasses.join(', ')}` });
+      }
+      if (activeProgram.prohibitions.length) {
+        nativeConstraints.push({ kind: 'deny', text: `Program prohibitions: ${activeProgram.prohibitions.join('; ')}` });
+      }
+      for (const cLine of (activeProgram.constraints || []).slice(0, 6)) {
+        const lower = cLine.toLowerCase();
+        if (lower.startsWith('strictly out of scope hosts') || lower.startsWith('excluded vulnerability classes') || lower.startsWith('rate ceiling:')) continue;
+        nativeConstraints.push({
+          kind: /\b(?:never|do\s+not|no\s+|out\s+of\s+scope|excluded|prohibition|skip)\b/i.test(cLine) ? 'deny' : 'allow',
+          text: cLine,
+        });
+      }
+    } else if (resolvedProgramNote) {
+      nativeConstraints.push({ kind: 'deny', text: resolvedProgramNote });
+    }
+
+    for (const c of nativeConstraints.slice(0, 12)) {
+      const r = await artexUpstream.addTaskConstraint(taskId, c);
+      if (r && r.ok) constraintsPushed += 1;
     }
   }
 
@@ -6029,18 +6510,36 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
     taskName,
     target: bundle.scan.target,
     focus: bundle.focus,
+    programSlug: activeProgram ? activeProgram.slug : null,
     assetsPushed,
+    assetsFilteredOut,
+    scopeEntriesPushed,
+    constraintsPushed,
     assetPushError,
   });
   try {
-    store.audit('artex.handoff', { scanId: scan.id, taskId, focus: bundle.focus, assetsPushed, assetPushError });
+    store.audit('artex.handoff', {
+      scanId: scan.id,
+      taskId,
+      focus: bundle.focus,
+      programSlug: activeProgram ? activeProgram.slug : null,
+      assetsPushed,
+      assetsFilteredOut,
+      scopeEntriesPushed,
+      constraintsPushed,
+      assetPushError,
+    });
   } catch (_) { /* best effort */ }
 
   return res.status(201).json({
     ok: true,
     task: taskObj,
     link,
+    programApplied: activeProgram ? { slug: activeProgram.slug, name: activeProgram.name } : null,
     assetsPushed,
+    assetsFilteredOut,
+    scopeEntriesPushed,
+    constraintsPushed,
     assetPushError,
   });
 }));
@@ -6103,6 +6602,7 @@ require('./routes/artex-chat').registerArtexChatRoutes(app, {
   artexUpstream,
   artexClient,
   proxyPool,
+  scriptProposals,
   store,
   asyncRoute,
   buildBundleForScan: async (scanId, focus = 'gaps') => {
@@ -6113,6 +6613,7 @@ require('./routes/artex-chat').registerArtexChatRoutes(app, {
     const surface = buildScanSurfacePayload(scanId, { limit: 80 });
     const candidates = candidatesPayload(scanId, 50);
     const profile = buildTargetProfilePayload({ scanId });
+    const activeProgram = profile ? profile.program : null;
     return artexClient.buildHandoffBundle({
       scan,
       target,
@@ -6120,9 +6621,31 @@ require('./routes/artex-chat').registerArtexChatRoutes(app, {
       surface,
       candidates,
       scope: profile ? profile.scope : null,
-      focus,
+      program: activeProgram,
+      programConstraints: buildProgramConstraintsNote(activeProgram),
+      architecture: profile ? profile.architecture : null,
+      focus: focus || (activeProgram && activeProgram.artexFocus) || 'gaps',
     });
   },
+  makeScopeGateForTarget: (apex) => (rawUrl) => {
+    try {
+      const u = new URL(String(rawUrl || ''));
+      if (!/^https?:$/i.test(u.protocol)) return false;
+      const host = u.hostname.toLowerCase();
+      return Boolean(validateDiscoveredHost(host, apex, null).ok);
+    } catch (_) {
+      return false;
+    }
+  },
+});
+
+require('./routes/program-intake').registerProgramIntakeRoutes(app, {
+  artexUpstream,
+  scopeTargets,
+  programPolicy,
+  store,
+  assertPublicHost,
+  asyncRoute,
 });
 
 app.get('/api/health', (req, res) => {

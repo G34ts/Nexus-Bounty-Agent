@@ -176,9 +176,14 @@
               <h2 id="scope-title">Scope intake</h2>
               <span class="badge neutral" id="target-count">0 targets</span>
               <span class="spacer"></span>
-              <button class="btn ghost sm" id="btn-program" type="button" title="Paste a program policy and match the scan configuration to it">Program conditions</button>
+              <button class="btn ghost sm" id="btn-program" type="button" title="Open ARTEX LLM Program Advisor — drop a YesWeHack URL or paste policy to auto-configure scan, ARTEX & out-of-scope exclusions">Program conditions · ARTEX</button>
             </div>
             <div class="card-body">
+              <div class="program-active-bar" id="program-active-bar" hidden>
+                <span class="program-active-dot" aria-hidden="true"></span>
+                <span class="program-active-text" id="program-active-text"></span>
+                <button class="btn ghost sm" id="btn-program-active-open" type="button">Edit</button>
+              </div>
               <form id="scan-form" novalidate>
                 <div class="field">
                   <label for="target">Target</label>
@@ -951,6 +956,22 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <button class="btn sm" id="btn-artex-proxy-rotate" type="button">Rotate IP</button>
               <button class="btn ghost sm" id="btn-artex-proxy-off" type="button">Direct (off)</button>
             </div>
+            <div class="artex-proxy-timer-row">
+              <label for="artex-proxy-interval">Rotate timer</label>
+              <select class="input artex-proxy-select" id="artex-proxy-interval" aria-label="IP rotation interval">
+                <option value="0">Off</option>
+                <option value="5">Every 5m</option>
+                <option value="10">Every 10m</option>
+                <option value="15" selected>Every 15m</option>
+                <option value="30">Every 30m</option>
+                <option value="60">Every 60m</option>
+              </select>
+              <label class="checkline checkline--compact" for="artex-proxy-safe" title="Wait until active workers finish their current turn before rotating proxy so running scans are never interrupted">
+                <input type="checkbox" id="artex-proxy-safe" checked />
+                <span>Non-interrupting</span>
+              </label>
+              <span class="hint artex-proxy-countdown" id="artex-proxy-countdown">timer off</span>
+            </div>
           </div>
         </section>
       </div>
@@ -971,14 +992,29 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
             <div class="artex-actions artex-chat-bar-actions">
               <button class="btn primary sm" id="btn-artex-chat-stream" type="button">Live stream</button>
               <button class="btn sm" id="btn-artex-chat-load" type="button">Load once</button>
+              <button class="btn sm artex-btn-continue" id="btn-artex-continue" type="button" title="Resume paused task, reopen blocked/exhausted intents in place, or continue with a fresh budget">Continue directly</button>
+              <button class="btn ghost sm" id="btn-artex-learn" type="button" title="Ingest ARTEX discovered endpoints, tech stack, and coverage traits into Nexus memory">Sync learnings</button>
               <button class="btn ghost sm" id="btn-artex-chat-clear" type="button">Clear</button>
               <a class="btn ghost sm" id="artex-chat-open" href="/artex.html" target="_blank" rel="noopener noreferrer">Open in ARTEX</a>
+            </div>
+          </div>
+
+          <div class="artex-continue-banner" id="artex-continue-banner" hidden>
+            <div class="artex-continue-banner-text">
+              <strong id="artex-continue-title">Task interrupted or timed out</strong>
+              <span id="artex-continue-detail">Resume in place or launch a linked continuation inheriting all discovered facts and assets.</span>
+            </div>
+            <div class="artex-continue-actions">
+              <button class="artex-pill-btn artex-pill-btn--primary" id="btn-artex-banner-continue" type="button">Continue directly</button>
+              <button class="artex-pill-btn" id="btn-artex-banner-followup" type="button" title="Spawn a linked continuation task with a fresh 4h timeout inheriting the full graph">Fresh 4h continuation</button>
             </div>
           </div>
 
           <div class="artex-ws-tabs" id="artex-ws-tabs" role="tablist" aria-label="ARTEX task views">
             <button class="artex-tab is-active" type="button" role="tab" data-artex-tab="sessions" aria-selected="true">Sessions</button>
             <button class="artex-tab" type="button" role="tab" data-artex-tab="overview" aria-selected="false">Overview</button>
+            <button class="artex-tab" type="button" role="tab" data-artex-tab="graph" aria-selected="false">Exploration graph <span class="artex-tab-count" id="artex-tab-graph-n">0</span></button>
+            <button class="artex-tab" type="button" role="tab" data-artex-tab="broadcast" aria-selected="false">Broadcast <span class="artex-tab-count" id="artex-tab-broadcast-n">0</span></button>
             <button class="artex-tab" type="button" role="tab" data-artex-tab="findings" aria-selected="false">Findings <span class="artex-tab-count" id="artex-tab-findings-n">0</span></button>
             <button class="artex-tab" type="button" role="tab" data-artex-tab="coverage" aria-selected="false">Coverage</button>
             <button class="artex-tab" type="button" role="tab" data-artex-tab="approvals" aria-selected="false">Approvals <span class="artex-tab-count" id="artex-tab-approvals-n">0</span></button>
@@ -1073,6 +1109,67 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
             </div>
           </div>
 
+          <!-- TAB 3: EXPLORATION GRAPH (Horizontal Left-to-Right) -->
+          <div class="artex-ws-panel" id="artex-panel-graph" data-artex-panel="graph" hidden>
+            <div class="artex-graph-toolbar">
+              <div class="artex-graph-filters" id="artex-graph-filters">
+                <button class="artex-pill-btn is-active" type="button" data-graph-kind="">All</button>
+                <button class="artex-pill-btn" type="button" data-graph-kind="goal">Goals</button>
+                <button class="artex-pill-btn" type="button" data-graph-kind="intent">Intents</button>
+                <button class="artex-pill-btn" type="button" data-graph-kind="fact">Facts</button>
+                <button class="artex-pill-btn" type="button" data-graph-kind="hint">Hints</button>
+                <button class="artex-pill-btn" type="button" data-graph-kind="finding">Findings</button>
+              </div>
+              <input class="input artex-graph-search" id="artex-graph-search" type="search" placeholder="Filter nodes…" autocomplete="off" />
+              <div class="artex-graph-zoom">
+                <button class="artex-pill-btn" id="btn-artex-graph-zout" type="button" title="Zoom out">−</button>
+                <span class="hint" id="artex-graph-zoom-val">100%</span>
+                <button class="artex-pill-btn" id="btn-artex-graph-zin" type="button" title="Zoom in">+</button>
+                <button class="artex-pill-btn" id="btn-artex-graph-reset" type="button">Reset</button>
+                <button class="artex-pill-btn" id="btn-artex-graph-refresh" type="button">Refresh</button>
+              </div>
+              <span class="hint" id="artex-graph-stats">Horizontal flow: Origin → Goals → Intents → Facts → Findings</span>
+            </div>
+            <div class="artex-graph-viewport" id="artex-graph-viewport">
+              <div class="artex-chat-empty">Load a task and open Exploration graph to view the horizontal knowledge flow.</div>
+            </div>
+            <div class="artex-graph-inspector" id="artex-graph-inspector" hidden></div>
+          </div>
+
+          <!-- TAB 4: BROADCAST BOARD -->
+          <div class="artex-ws-panel" id="artex-panel-broadcast" data-artex-panel="broadcast" hidden>
+            <div class="artex-broadcast-toolbar">
+              <div class="artex-graph-filters" id="artex-broadcast-kinds">
+                <button class="artex-pill-btn is-active" type="button" data-bc-kind="">All</button>
+                <button class="artex-pill-btn" type="button" data-bc-kind="goal">Goals</button>
+                <button class="artex-pill-btn" type="button" data-bc-kind="intent">Intents</button>
+                <button class="artex-pill-btn" type="button" data-bc-kind="fact">Facts</button>
+                <button class="artex-pill-btn" type="button" data-bc-kind="hint">Hints</button>
+                <button class="artex-pill-btn" type="button" data-bc-kind="finding">Findings</button>
+              </div>
+              <select class="input artex-broadcast-state" id="artex-broadcast-state" aria-label="Filter broadcast state">
+                <option value="">All states</option>
+                <option value="running">running</option>
+                <option value="open">open</option>
+                <option value="done">done</option>
+                <option value="exhausted">exhausted</option>
+                <option value="blocked">blocked</option>
+                <option value="paused">paused</option>
+              </select>
+              <input class="input artex-graph-search" id="artex-broadcast-search" type="search" placeholder="Search broadcast…" autocomplete="off" />
+              <button class="artex-pill-btn" id="btn-artex-broadcast-order" type="button" data-order="desc">Newest first</button>
+              <button class="artex-pill-btn" id="btn-artex-broadcast-refresh" type="button">Refresh</button>
+            </div>
+            <div class="artex-broadcast-list" id="artex-broadcast-list">
+              <div class="artex-chat-empty">Load a task to view the live ARTEX broadcast board (goals, intents, facts, hints, provenance &amp; assets).</div>
+            </div>
+            <div class="artex-broadcast-pager" id="artex-broadcast-pager" hidden>
+              <button class="artex-pill-btn" id="btn-artex-bc-prev" type="button">← Prev</button>
+              <span class="hint" id="artex-bc-page-info">Page 1</span>
+              <button class="artex-pill-btn" id="btn-artex-bc-next" type="button">Next →</button>
+            </div>
+          </div>
+
           <!-- TAB 3: FINDINGS -->
           <div class="artex-ws-panel" id="artex-panel-findings" data-artex-panel="findings" hidden>
             <div class="artex-ws-list" id="artex-findings-body">
@@ -1127,12 +1224,26 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <select class="input" id="artex-scan-select"><option value="">Loading scans…</option></select>
             </div>
             <div class="field field--tight">
-              <label for="artex-focus-select">Opus 5.5 focus</label>
+              <label for="artex-program-select">Program scope &amp; rules</label>
+              <select class="input" id="artex-program-select"><option value="">Auto-detect from scan / scope</option></select>
+            </div>
+            <div class="artex-program-guard" id="artex-program-guard" hidden></div>
+            <div class="field field--tight">
+              <label for="artex-focus-select">Investigation focus</label>
               <select class="input" id="artex-focus-select">
                 <option value="gaps">Untested &amp; WAF-filtered gaps</option>
                 <option value="business-logic">Business logic &amp; chaining</option>
                 <option value="auth-bola">Auth, BOLA &amp; IDOR</option>
                 <option value="verify-candidates">Verify withheld candidates</option>
+              </select>
+            </div>
+            <div class="field field--tight">
+              <label for="artex-timeout-select">Task timeout</label>
+              <select class="input" id="artex-timeout-select">
+                <option value="7200">2 hours (quick)</option>
+                <option value="14400" selected>4 hours (recommended)</option>
+                <option value="21600">6 hours (deep scan)</option>
+                <option value="28800">8 hours (extended)</option>
               </select>
             </div>
             <div class="artex-actions">
@@ -1991,6 +2102,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
 <script src="/office/office-renderer.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/artex-chat.js" defer></script>
+  <script src="/program-chat.js" defer></script>
 
 
   <div class="modal burp-settings-modal" id="burp-settings-modal" hidden>
@@ -2071,42 +2183,117 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
     <div class="modal-panel program-panel" role="dialog" aria-modal="true" aria-labelledby="pm-title">
       <header class="modal-head">
         <div>
-          <p class="eyebrow">Scope intake</p>
+          <p class="eyebrow">Scope intake · ARTEX LLM advisor</p>
           <h2 id="pm-title">Program conditions</h2>
         </div>
+        <span class="badge neutral" id="program-llm-badge">connecting ARTEX…</span>
         <button class="icon-btn" id="pm-close" type="button" aria-label="Close program conditions">&times;</button>
       </header>
       <div class="modal-body">
-        <p class="hint">Paste the program’s policy, scope and reporting format. The matcher reads it locally: no fetch, no scan, no request. Conflicts between scope wording and Program Rules resolve conservatively.</p>
-        <div class="grid-2">
-          <div class="field field--tight">
-            <label for="program-name">Profile name (optional)</label>
-            <input class="input" id="program-name" type="text" placeholder="ALSCO / Secure Gateway" autocomplete="off" />
+        <!-- ARTEX LLM YesWeHack / URL Drop Bar -->
+        <section class="program-intake-drop" id="program-intake-drop" aria-label="YesWeHack URL and ARTEX LLM intake">
+          <div class="program-drop-row">
+            <div class="field field--tight program-url-field">
+              <label for="program-url">Drop YesWeHack (or program) URL</label>
+              <input class="input" id="program-url" type="url" placeholder="https://yeswehack.com/programs/your-program (or drag & drop a link here)" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="field field--tight program-model-field">
+              <label for="program-llm-profile">ARTEX LLM</label>
+              <select class="input" id="program-llm-profile">
+                <option value="">Auto (default)</option>
+              </select>
+            </div>
+            <div class="program-drop-actions">
+              <button class="btn primary" id="btn-program-analyze-url" type="button">Analyze with ARTEX</button>
+            </div>
+          </div>
+          <div class="program-drop-opts">
+            <label class="checkline checkline--compact" for="program-auto-apply">
+              <input type="checkbox" id="program-auto-apply" checked />
+              <span>Auto-apply scan settings, ARTEX handoff settings &amp; exclude out-of-scope hosts</span>
+            </label>
+            <label class="checkline checkline--compact" for="program-enforce-scope">
+              <input type="checkbox" id="program-enforce-scope" checked />
+              <span>Enforce in-scope targets</span>
+            </label>
+          </div>
+          <p class="hint" id="program-drop-hint">Public YesWeHack URLs are fetched via YesWeHack’s API (SSRF-guarded HTTPS only). For private/invite-only programs, copy the scope &amp; rules and paste them straight into the ARTEX chat below.</p>
+        </section>
+
+        <!-- ARTEX Program Advisor Chat -->
+        <section class="program-chat-box" aria-label="ARTEX Program Advisor Chat">
+          <div class="program-chat-head">
+            <strong>ARTEX Program Chat</strong>
+            <span class="hint" id="program-chat-meta">Ask ARTEX to refine scope, exclusions, pacing, headers, or handoff focus.</span>
+            <span class="spacer"></span>
+            <button class="btn ghost sm" id="btn-program-chat-reset" type="button">New chat</button>
+          </div>
+          <div class="program-chat-log" id="program-chat-log" role="log" aria-live="polite">
+            <div class="program-chat-empty">
+              Drop a YesWeHack program URL above (or paste private scope/rules below) — ARTEX will pick safe Nexus scan settings, ARTEX follow-up settings, and exclude out-of-scope assets automatically.
+            </div>
+          </div>
+          <div class="program-chat-chips">
+            <button class="btn ghost sm" type="button" data-program-chip="Exclude any staging, dev, or third-party subdomains from scope and keep rate limit at 10 req/s or lower.">+ Exclude staging/dev</button>
+            <button class="btn ghost sm" type="button" data-program-chip="Tune scan for low noise (5 req/s, safe library only, no intrusive probes) and set ARTEX timeout to 2h.">+ Low-noise 5 req/s</button>
+            <button class="btn ghost sm" type="button" data-program-chip="Focus ARTEX follow-up on auth-bola (IDOR/BOLA, access control, session boundaries) with 4h timeout.">+ Auth &amp; BOLA focus</button>
+            <button class="btn ghost sm" type="button" data-program-chip="Enable KEV-only recent CVEs (>=2021, cveKevOnly=true, max 8 families) and filter out excluded script classes.">+ KEV-only recent CVEs</button>
+            <button class="btn ghost sm" type="button" data-program-chip="Restrict scope to exact host only (disable wildcard subdomain enumeration).">+ Exact host only</button>
+          </div>
+          <div class="program-chat-composer">
+            <textarea class="input program-chat-input" id="program-chat-input" rows="2" spellcheck="false" placeholder="Drop a YesWeHack URL, paste private scope/rules, or tell ARTEX what to adjust… (Ctrl+Enter to send)"></textarea>
+            <button class="btn primary" id="btn-program-chat-send" type="button">Send</button>
+          </div>
+        </section>
+
+        <!-- Recommended Plan & Scope Exclusions Preview -->
+        <section class="program-rec-section" id="program-rec-section" hidden>
+          <div class="program-rec-head">
+            <div>
+              <strong id="program-rec-title">Recommended configuration</strong>
+              <span class="hint" id="program-rec-sub"></span>
+            </div>
+            <div class="program-rec-actions">
+              <button class="btn primary sm" id="btn-program-apply-all" type="button">Apply to Scan, Scope &amp; ARTEX</button>
+            </div>
+          </div>
+          <div class="program-rec-grid" id="program-rec-grid"></div>
+        </section>
+
+        <!-- Manual Policy Text & Saved Profiles (existing workflow preserved) -->
+        <details class="program-manual-box" id="program-manual-box">
+          <summary>Manual policy text &amp; saved profiles</summary>
+          <p class="hint">Paste the program’s policy, scope and reporting format for offline local matching, or load a saved profile.</p>
+          <div class="grid-2">
+            <div class="field field--tight">
+              <label for="program-name">Profile name (optional)</label>
+              <input class="input" id="program-name" type="text" placeholder="ALSCO / Secure Gateway" autocomplete="off" />
+            </div>
+            <div class="field field--tight">
+              <label for="program-profile">Saved profiles</label>
+              <select class="input" id="program-profile">
+                <option value="">— none —</option>
+              </select>
+            </div>
           </div>
           <div class="field field--tight">
-            <label for="program-profile">Saved profiles</label>
-            <select class="input" id="program-profile">
-              <option value="">— none —</option>
-            </select>
+            <label for="program-text">Policy text</label>
+            <textarea class="input program-text" id="program-text" rows="8" spellcheck="false" placeholder="Paste the program policy here — scope list, Program Rules, exclusions and Required Reporting Format."></textarea>
           </div>
-        </div>
-        <div class="field field--tight">
-          <label for="program-text">Policy text</label>
-          <textarea class="input program-text" id="program-text" rows="11" spellcheck="false" placeholder="Paste the program policy here — scope list, Program Rules, exclusions and Required Reporting Format."></textarea>
-        </div>
-        <div class="cve-band-actions">
-          <button class="btn primary" id="btn-program-match" type="button">Match configuration</button>
-          <button class="btn" id="btn-program-apply" type="button" disabled>Apply to scan</button>
-          <button class="btn ghost" id="btn-program-save" type="button" disabled>Save profile</button>
-          <button class="btn ghost" id="btn-program-delete" type="button" disabled>Delete</button>
-          <span class="hint" id="program-status"></span>
-        </div>
-        <div class="program-out" id="program-out">
-          <div class="empty"><strong>Nothing matched yet</strong><span>Paste a policy and press Match configuration. Review the limits before applying them.</span></div>
-        </div>
+          <div class="cve-band-actions">
+            <button class="btn primary" id="btn-program-match" type="button">Match configuration</button>
+            <button class="btn" id="btn-program-apply" type="button" disabled>Apply to scan</button>
+            <button class="btn ghost" id="btn-program-save" type="button" disabled>Save profile</button>
+            <button class="btn ghost" id="btn-program-delete" type="button" disabled>Delete</button>
+            <span class="hint" id="program-status"></span>
+          </div>
+          <div class="program-out" id="program-out">
+            <div class="empty"><strong>Nothing matched yet</strong><span>Drop a YesWeHack URL above or paste a policy and press Match configuration.</span></div>
+          </div>
+        </details>
       </div>
       <footer class="modal-foot">
-        <p class="hint" id="pm-footnote">The profile is stored under config/programs/ and is not part of the report until you attach it.</p>
+        <p class="hint" id="pm-footnote">Out-of-scope hosts are persisted to config/scope.json; in-scope assets enforce config/scope-targets.json; profiles save under config/programs/.</p>
         <span class="spacer"></span>
         <button class="btn ghost sm" id="pm-done" type="button">Close</button>
       </footer>

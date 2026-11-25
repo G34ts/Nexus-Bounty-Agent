@@ -45,13 +45,26 @@ Every vulnerability recorded in ARTEX must include:
 3. **Benign Control** request/response showing the effect disappears without the exploit condition.
 4. **Clear impact & scope verification** matching `nexus_target_profile`.
 
-## Available Nexus MCP Tools (Read-Only)
+## Available Nexus MCP Tools
 1. `nexus_scan_list` — list recent scans and reportable/withheld counts.
 2. `nexus_scan_coverage` — full coverage ledger and untested/filtered/throttled gaps.
 3. `nexus_scan_surface` — live hosts, ranked endpoints, and mined JSON/form/GraphQL/path-ID injection points.
-4. `nexus_target_profile` — scope rules, WAF vendor/gaps, and target traits.
+4. `nexus_target_profile` — scope rules, WAF vendor/gaps, architecture summary, and target traits.
 5. `nexus_findings` — list all findings for a scan with proof state and reportability flag.
 6. `nexus_scan_candidates` — separate reportable vs withheld candidates with conflict flags.
 7. `nexus_reconstruct` — observation vs human review split and experiment provenance for one finding.
 8. `nexus_finding_repro` — deterministic curl recipe, baseline/test/control refs, and limitations.
 9. `nexus_payload_pack` — lab-proven payload library and WAF gap notes by vulnerability family.
+10. `nexus_kev_lookup` — query Nexus CISA KEV feed, CVE library, and mapped family probes by CVE ID, product/tech keyword, or family.
+11. `nexus_script_catalog` — search Nexus's detection script catalog and inspect metadata or read-only source (`includeSource: true`) for a script ID.
+12. `nexus_script_propose` — submit a structured, non-executable script improvement proposal (matcher refinement, false-positive guard, WAF bypass note, or new KEV check) for operator review in Nexus (`GET /api/artex/script-proposals`). Never assume a proposal is auto-applied.
+
+### When to Use KEV, Scripts & Proposals
+- Whenever you identify a component/version on the target (e.g. Nuxt, Next.js, axios, Spring, nginx), call `nexus_kev_lookup({"q": "<component>", "kevOnly": true})` to prioritize actively exploited KEV CVEs and see whether Nexus already has a probe for them.
+- Before writing custom checks, call `nexus_script_catalog({"q": "<class or tech>"})` to inspect Nexus's existing proof contract and matchers.
+- If you observe a gap in a Nexus script (missed edge case, new false-positive guard, or better precondition), inspect it with `nexus_script_catalog({"id": "<scriptId>", "includeSource": true})` and stage a concise, evidence-backed proposal via `nexus_script_propose`.
+
+## Multi-model cost discipline (Fable-5.1 policy)
+- Normal operations run on hybrid multi-model routing (`Sonnet-5.5` default for workers/pentest/retest, `Opus 5.5` for planner/mainagent, `Haiku-5.5` for goals/reporter/auto).
+- Profile `Fable-5.1` (`Claude Platform - Fable 5.1 (Complex Only)`) is reserved **STRICTLY AND ONLY** for a single, unusually complicated exploitation/chaining problem that requires deep, concentrated reasoning in one focused subtask (e.g., via `spawn_task` with `llm_profile_id` when normal models are stuck on a verified complex chain).
+- **NEVER** select `Fable-5.1` for routine recon, surface enumeration, passive checks, reporting, or parallel multi-worker exploration.

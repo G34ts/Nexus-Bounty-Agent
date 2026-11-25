@@ -28,11 +28,16 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'nexus-artex-int-'));
 const DB = path.join(TMP, 'artex.db');
 const LOGS = path.join(TMP, 'logs');
 const LINKS = path.join(TMP, 'artex-links.json');
+const SCOPE_TARGETS = path.join(TMP, 'scope-targets.json');
+const PROGRAMS_DIR = path.join(TMP, 'programs');
 fs.mkdirSync(LOGS, { recursive: true });
+fs.mkdirSync(PROGRAMS_DIR, { recursive: true });
 
 process.env.NEXUS_DB_PATH = DB;
 process.env.NEXUS_LOG_DIR = LOGS;
 process.env.NEXUS_ARTEX_LINKS = LINKS;
+process.env.NEXUS_SCOPE_TARGETS = SCOPE_TARGETS;
+process.env.NEXUS_PROGRAMS_DIR = PROGRAMS_DIR;
 
 const store = require('../database/db');
 const artexClient = require('../lib/artex-client');
@@ -156,6 +161,8 @@ function waitHealth(port) {
   const BRIDGE_TOKEN = 'nexus-bridge-secret-555';
   const createdTasks = [];
   const pushedAssets = [];
+  const pushedScopes = [];
+  const pushedConstraints = [];
 
   const fakeArtex = http.createServer((req, res) => {
     let raw = '';
@@ -190,6 +197,16 @@ function waitHealth(port) {
         pushedAssets.push(...((body && body.assets) || []));
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ ok: true, added: pushedAssets.length }));
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tasks/42/scope') {
+        pushedScopes.push(body);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ id: pushedScopes.length, ...(body || {}) }));
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tasks/42/constraints') {
+        pushedConstraints.push(body);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ id: String(pushedConstraints.length), ...(body || {}) }));
       }
       if (req.method === 'GET' && url.pathname === '/api/tasks/42/coverage') {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -248,6 +265,8 @@ function waitHealth(port) {
       NEXUS_DB_PATH: DB,
       NEXUS_LOG_DIR: LOGS,
       NEXUS_ARTEX_LINKS: LINKS,
+      NEXUS_SCOPE_TARGETS: SCOPE_TARGETS,
+      NEXUS_PROGRAMS_DIR: PROGRAMS_DIR,
       NEXUS_API_TOKEN: API_TOKEN,
       ARTEX_BRIDGE_TOKEN: BRIDGE_TOKEN,
       ARTEX_URL: `http://127.0.0.1:${artexPort}`,

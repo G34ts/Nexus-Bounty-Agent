@@ -28,6 +28,8 @@ config/programs/
 config/scope-presets/
 # ARTEX scan-to-task handoff links
 config/artex-links.json
+# Staged ARTEX script improvement proposals (engagement-derived, review locally)
+config/research/proposals.json
 # local binary paths (see tools.example.json)
 config/tools.json
 # assessment output for this install

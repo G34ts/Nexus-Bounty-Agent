@@ -16,6 +16,8 @@
  *     proofGate.isReportable().
  */
 
+const artexFeedback = require('../lib/artex-feedback');
+
 function clampMs(raw, fallback, min, max) {
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
@@ -26,9 +28,11 @@ function registerArtexChatRoutes(app, {
   artexUpstream,
   artexClient,
   proxyPool = null,
+  scriptProposals = null,
   store,
   asyncRoute,
   buildBundleForScan,
+  makeScopeGateForTarget = null,
 }) {
   function sanitizeProfileList(data) {
     const arr = Array.isArray(data) ? data : (data && data.profiles) || [];
@@ -37,6 +41,8 @@ function registerArtexChatRoutes(app, {
       name: String(p.name || p.model || 'LLM').slice(0, 80),
       model: String(p.model || '').slice(0, 120),
       format: String(p.format || '').slice(0, 40),
+      isDefault: Boolean(p.is_default || p.isDefault || p.active || p.is_active),
+      priority: Number(p.priority) || 0,
     }));
   }
 
@@ -67,6 +73,41 @@ function registerArtexChatRoutes(app, {
     }));
   }
 
+  async function hydrateActivityDetails(taskId, activity = [], { maxItems = 24 } = {}) {
+    if (!Array.isArray(activity) || !activity.length || typeof artexUpstream.taskActivityDetail !== 'function') {
+      return activity;
+    }
+    /* Always hydrate result/text rows first (so multi-line work summaries are never cut off),
+       then hydrate recent untrusted tool_result rows whose summary was only the boundary tag. */
+    const priority = [];
+    const secondary = [];
+    for (let i = activity.length - 1; i >= 0; i -= 1) {
+      const item = activity[i];
+      if (!item || !item.seq || item.hasDetail) continue;
+      if (item.kind === 'result' || item.kind === 'text') {
+        priority.push(item);
+      } else if (item.kind === 'tool_result' && (item.untrusted || !item.content)) {
+        secondary.push(item);
+      }
+    }
+    const targets = [...priority, ...secondary].slice(0, maxItems);
+    if (!targets.length) return activity;
+
+    await Promise.all(targets.map(async (item) => {
+      try {
+        const res = await artexUpstream.taskActivityDetail(taskId, item.seq);
+        if (res && res.ok && res.detail) {
+          item.content = res.detail;
+          item.untrusted = Boolean(item.untrusted || res.untrusted);
+          item.hasDetail = true;
+        }
+      } catch (_) {
+        /* best-effort detail hydration */
+      }
+    }));
+    return activity;
+  }
+
   async function fetchTaskSnapshot(taskId, { session = '', limit = 200 } = {}) {
     const [taskRes, msgRes, appRes, actRes, sessRes, outRes] = await Promise.all([
       artexUpstream.taskDetail(taskId),
@@ -76,6 +117,9 @@ function registerArtexChatRoutes(app, {
       artexUpstream.taskSessions(taskId),
       artexUpstream.taskOutcome(taskId),
     ]);
+    if (actRes && Array.isArray(actRes.activity) && actRes.activity.length) {
+      await hydrateActivityDetails(taskId, actRes.activity);
+    }
 
     const taskObj = taskRes.ok
       ? ((taskRes.data && (taskRes.data.task || taskRes.data)) || null)
@@ -325,12 +369,13 @@ function registerArtexChatRoutes(app, {
       });
     }
 
-    const [snap, findingsRes, covRes, profRes, agentsRes] = await Promise.all([
+    const [snap, findingsRes, covRes, profRes, agentsRes, modelUsageRes] = await Promise.all([
       fetchTaskSnapshot(taskId, { session, limit: 200 }),
       artexUpstream.taskFindings(taskId),
       artexUpstream.taskCoverage(taskId),
       artexUpstream.listLlmProfiles(),
       artexUpstream.listAgents(),
+      typeof artexUpstream.taskModelUsage === 'function' ? artexUpstream.taskModelUsage(taskId) : Promise.resolve({ ok: false }),
     ]);
 
     if (snap.hardAuthError && !snap.taskRes.ok) {
@@ -342,6 +387,17 @@ function registerArtexChatRoutes(app, {
       });
     }
 
+    const modelBreakdown = (modelUsageRes && modelUsageRes.ok && modelUsageRes.data && Array.isArray(modelUsageRes.data.models))
+      ? modelUsageRes.data.models.map((m) => ({
+        model: String(m.model || 'unknown').slice(0, 100),
+        calls: Number(m.calls) || 0,
+        inputTokens: Number(m.input_tokens) || 0,
+        outputTokens: Number(m.output_tokens) || 0,
+        cacheReadTokens: Number(m.cache_read_tokens) || 0,
+        cacheWriteTokens: Number(m.cache_write_tokens) || 0,
+      }))
+      : [];
+
     return res.json({
       ok: true,
       taskId,
@@ -350,6 +406,7 @@ function registerArtexChatRoutes(app, {
       outcome: snap.outcome,
       sessions: snap.sessions,
       usage: snap.usage,
+      modelBreakdown,
       activity: snap.activity,
       messages: snap.messages,
       findings: findingsRes.ok ? sanitizeFindingList(findingsRes.data) : [],
@@ -359,6 +416,96 @@ function registerArtexChatRoutes(app, {
       agents: agentsRes.ok ? sanitizeAgentList(agentsRes.data) : [],
       openUrl: snap.openUrl,
       errors: snap.errors,
+    });
+  }));
+
+  /* Parse ARTEX confirmed facts, discovered in-scope assets, and coverage verdicts
+     back into Nexus's `assets` and `target_traits` memory (strictly scope-guarded;
+     never writes findings or alters Nexus human reviews). */
+  app.post('/api/artex/tasks/:id/learn', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+
+    const [taskRes, nodesRes, covRes] = await Promise.all([
+      artexUpstream.taskDetail(taskId),
+      typeof artexUpstream.taskNodes === 'function' ? artexUpstream.taskNodes(taskId, { kind: 'fact' }) : Promise.resolve({ ok: false }),
+      artexUpstream.taskCoverage(taskId),
+    ]);
+    if (!taskRes.ok && !nodesRes.ok && !covRes.ok) {
+      return res.status(502).json({
+        ok: false,
+        error: taskRes.error || 'ARTEX_UNREACHABLE',
+        detail: taskRes.detail || 'Could not read task intelligence from ARTEX',
+      });
+    }
+
+    const taskObj = taskRes.ok ? ((taskRes.data && (taskRes.data.task || taskRes.data)) || null) : null;
+    const link = artexClient.readLinks().find((row) => String(row.taskId) === taskId);
+    const bodyTarget = String((req.body && req.body.target) || '').trim().toLowerCase();
+
+    let targetHost = bodyTarget || (link && link.target) || '';
+    if (!targetHost && taskObj && taskObj.name) {
+      const m = /^Nexus:\s*([a-z0-9.-]+)/i.exec(String(taskObj.name));
+      if (m) targetHost = m[1].toLowerCase();
+    }
+    if (!targetHost && taskObj && taskObj.goal) {
+      const m = /authorized target\s+([a-z0-9.-]+)/i.exec(String(taskObj.goal));
+      if (m) targetHost = m[1].toLowerCase();
+    }
+    if (!targetHost) {
+      return res.status(400).json({
+        ok: false,
+        error: 'TARGET_UNKNOWN',
+        detail: 'Could not infer target domain from ARTEX task; pass {"target":"example.com"} in request body.',
+      });
+    }
+
+    const targetRecord = (store && typeof store.getTargetByDomain === 'function')
+      ? store.getTargetByDomain(targetHost)
+      : null;
+    const apex = (targetRecord && targetRecord.apex_domain) || targetHost;
+    const allowUrl = typeof makeScopeGateForTarget === 'function'
+      ? makeScopeGateForTarget(apex)
+      : (rawUrl) => {
+        try {
+          const h = new URL(String(rawUrl)).hostname.toLowerCase();
+          return h === apex || h.endsWith(`.${apex}`);
+        } catch (_) {
+          return false;
+        }
+      };
+
+    const feedback = artexFeedback.extractFeedback({
+      taskId,
+      targetHost: apex,
+      nodesData: nodesRes.ok ? nodesRes.data : null,
+      coverageData: covRes.ok ? covRes.data : null,
+      allowUrl,
+    });
+    const persisted = artexFeedback.persistFeedback(store, feedback, {
+      targetId: targetRecord ? targetRecord.id : null,
+    });
+
+    return res.json({
+      ok: true,
+      taskId,
+      target: apex,
+      targetId: targetRecord ? targetRecord.id : null,
+      learned: {
+        factsParsed: feedback.factsParsed,
+        coverageParsed: feedback.coverageParsed,
+        assetsAdded: persisted.assetsAdded,
+        outOfScopeSkipped: feedback.outOfScopeSkipped,
+        traitsWritten: persisted.traitsWritten,
+        techStack: feedback.techStack,
+        architecture: feedback.architecture,
+        externalOrigins: feedback.externalOrigins,
+        notApplicable: feedback.notApplicable,
+        covered: feedback.covered,
+      },
     });
   }));
 
@@ -379,12 +526,38 @@ function registerArtexChatRoutes(app, {
         detail: actRes.detail,
       });
     }
+    const hydrated = await hydrateActivityDetails(taskId, actRes.activity || [], { maxItems: 30 });
     return res.json({
       ok: true,
       taskId,
       session,
       route: actRes.route || null,
-      activity: actRes.activity || [],
+      activity: hydrated,
+    });
+  }));
+
+  /* Fetch full scrubbed detail for a single ARTEX activity event (tool_result, thinking, result). */
+  app.get('/api/artex/tasks/:id/activity/:seq', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    const seq = String(req.params.seq || '').trim();
+    if (!taskId || !/^\d+$/.test(seq)) return res.status(400).json({ ok: false, error: 'INVALID_PARAMS' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const det = await artexUpstream.taskActivityDetail(taskId, seq);
+    if (!det.ok) {
+      return res.status(det.status >= 400 ? det.status : 502).json({
+        ok: false,
+        error: det.error,
+        detail: det.detail,
+      });
+    }
+    return res.json({
+      ok: true,
+      taskId,
+      seq: Number(seq),
+      detail: det.detail || '',
+      untrusted: Boolean(det.untrusted),
     });
   }));
 
@@ -460,8 +633,14 @@ function registerArtexChatRoutes(app, {
     }, 15_000);
     if (heartbeatTimer.unref) heartbeatTimer.unref();
 
-    const snap = await fetchTaskSnapshot(taskId, { session: session || 'plan', limit: 200 });
+    const [snap, initProfRes, initAgentsRes] = await Promise.all([
+      fetchTaskSnapshot(taskId, { session: session || 'plan', limit: 200 }),
+      artexUpstream.listLlmProfiles(),
+      artexUpstream.listAgents(),
+    ]);
     if (closed) return;
+    const initProfiles = initProfRes && initProfRes.ok ? sanitizeProfileList(initProfRes.data) : [];
+    const initAgents = initAgentsRes && initAgentsRes.ok ? sanitizeAgentList(initAgentsRes.data) : [];
 
     if (snap.hardAuthError && !snap.msgRes.ok && !snap.taskRes.ok) {
       sendEvent('error', {
@@ -497,6 +676,8 @@ function registerArtexChatRoutes(app, {
       task: snap.taskObj,
       outcome: snap.outcome,
       sessions: snap.sessions,
+      profiles: initProfiles,
+      agents: initAgents,
       messages: snap.messages,
       activity: snap.activity,
       usage: snap.usage,
@@ -569,18 +750,20 @@ function registerArtexChatRoutes(app, {
 
     streamCleanup = upstreamStream.cleanup || null;
 
-    /* Periodic telemetry & session roster sync while SSE is active */
+    /* Periodic telemetry, model-routing & session roster sync while SSE is active */
     let usageInFlight = false;
+    let lastModelsJson = '';
     usageTimer = setInterval(async () => {
       if (closed || usageInFlight) return;
-      if (Date.now() - lastUsageEventAt < usageIntervalMs * 0.6) return;
       usageInFlight = true;
       try {
-        const [taskRes, appRes, sessRes, outRes] = await Promise.all([
+        const [taskRes, appRes, sessRes, outRes, profRes, agentsRes] = await Promise.all([
           artexUpstream.taskDetail(taskId),
           artexUpstream.taskApprovals(taskId),
           artexUpstream.taskSessions(taskId),
           artexUpstream.taskOutcome(taskId),
+          artexUpstream.listLlmProfiles(),
+          artexUpstream.listAgents(),
         ]);
         const tObj = taskRes.ok ? ((taskRes.data && (taskRes.data.task || taskRes.data)) || null) : null;
         const uRes = await artexUpstream.taskUsage(taskId, tObj);
@@ -591,10 +774,20 @@ function registerArtexChatRoutes(app, {
           lastUsageJson = uJson;
           sendEvent('usage', effUsage);
         }
+        const profiles = profRes && profRes.ok ? sanitizeProfileList(profRes.data) : null;
+        const agents = agentsRes && agentsRes.ok ? sanitizeAgentList(agentsRes.data) : null;
+        const modelsJson = JSON.stringify({ profiles, agents });
         const sJson = JSON.stringify((sessRes && sessRes.sessions) || []);
-        if (sJson !== lastSessionsJson) {
+        if (sJson !== lastSessionsJson || modelsJson !== lastModelsJson) {
           lastSessionsJson = sJson;
-          sendEvent('sessions', { sessions: (sessRes && sessRes.sessions) || [], total: effUsage, outcome: outRes.ok ? outRes.data : null });
+          lastModelsJson = modelsJson;
+          sendEvent('sessions', {
+            sessions: (sessRes && sessRes.sessions) || [],
+            total: effUsage,
+            outcome: outRes.ok ? outRes.data : null,
+            ...(profiles ? { profiles } : {}),
+            ...(agents ? { agents } : {}),
+          });
         }
         if (appRes.ok) {
           const pending = (appRes.approvals || []).filter((a) => a.status === 'pending' || a.status === 'waiting');
@@ -654,6 +847,13 @@ function registerArtexChatRoutes(app, {
               seenMsgIds.add(item.data.id);
             } else if (item.event === 'activity' && item.data && item.data.id) {
               seenActIds.add(item.data.id);
+              if (item.data.seq && !item.data.hasDetail && (
+                item.data.kind === 'result'
+                || item.data.kind === 'text'
+                || (item.data.kind === 'tool_result' && (item.data.untrusted || !item.data.content))
+              )) {
+                await hydrateActivityDetails(taskId, [item.data], { maxItems: 1 });
+              }
             }
             sendEvent(item.event, item.data);
           }
@@ -760,8 +960,12 @@ function registerArtexChatRoutes(app, {
   const ALLOWED_NOISE = new Set(['off', 'quiet', 'balanced', 'aggressive']);
   const proxySyncState = {
     autoRotate: false,
+    nonInterrupting: true,
     intervalMin: 15,
     timer: null,
+    deferTimer: null,
+    nextRotateAt: null,
+    deferredReason: null,
     lastSyncedAt: null,
     lastMode: 'off',
     lastProxy: '',
@@ -776,13 +980,103 @@ function registerArtexChatRoutes(app, {
       clearInterval(proxySyncState.timer);
       proxySyncState.timer = null;
     }
+    if (proxySyncState.deferTimer) {
+      clearTimeout(proxySyncState.deferTimer);
+      proxySyncState.deferTimer = null;
+    }
     proxySyncState.autoRotate = false;
+    proxySyncState.nextRotateAt = null;
+    proxySyncState.deferredReason = null;
+  }
+
+  async function detectActiveArtexWorkers() {
+    if (!artexUpstream || !artexUpstream.configured() || typeof artexUpstream.listTasks !== 'function') {
+      return { busy: false, activeWorkers: 0, taskId: null };
+    }
+    try {
+      const tRes = await artexUpstream.listTasks();
+      const tasks = (tRes.ok && Array.isArray(tRes.data?.tasks || tRes.data))
+        ? (tRes.data.tasks || tRes.data)
+        : [];
+      const running = tasks.filter((t) => {
+        const st = String(t && t.status || '').toLowerCase();
+        return st === 'running' || st === 'active' || st === 'in_progress' || st === 'settling';
+      });
+      if (!running.length) return { busy: false, activeWorkers: 0, taskId: null };
+      let activeWorkers = 0;
+      let busyTaskId = null;
+      for (const t of running.slice(0, 4)) {
+        const tid = t.id || t.task_id;
+        if (!tid || typeof artexUpstream.taskIntents !== 'function') continue;
+        const iRes = await artexUpstream.taskIntents(tid);
+        const list = (iRes.ok && Array.isArray(iRes.data?.intents || iRes.data))
+          ? (iRes.data.intents || iRes.data)
+          : [];
+        const liveIntents = list.filter((it) => {
+          const st = String(it && it.state || '').toLowerCase();
+          return st === 'running' || st === 'in_progress' || st === 'claimed';
+        });
+        if (liveIntents.length) {
+          activeWorkers += liveIntents.length;
+          if (!busyTaskId) busyTaskId = String(tid);
+        }
+      }
+      return { busy: activeWorkers > 0, activeWorkers, taskId: busyTaskId };
+    } catch (_) {
+      return { busy: false, activeWorkers: 0, taskId: null };
+    }
+  }
+
+  async function runScheduledSafeRotate() {
+    if (!proxySyncState.autoRotate) return;
+    if (proxySyncState.nonInterrupting) {
+      const check = await detectActiveArtexWorkers();
+      if (check.busy) {
+        proxySyncState.deferredReason = `Waiting for ${check.activeWorkers} active worker(s) on task #${check.taskId} to finish turn (non-interrupting)`;
+        proxySyncState.nextRotateAt = new Date(Date.now() + 30_000).toISOString();
+        if (proxySyncState.deferTimer) clearTimeout(proxySyncState.deferTimer);
+        proxySyncState.deferTimer = setTimeout(() => {
+          proxySyncState.deferTimer = null;
+          runScheduledSafeRotate().catch(() => {});
+        }, 30_000);
+        if (proxySyncState.deferTimer.unref) proxySyncState.deferTimer.unref();
+        return;
+      }
+    }
+    proxySyncState.deferredReason = null;
+    try {
+      await syncArtexProxy({ mode: 'auto', rotate: true });
+    } catch (err) {
+      proxySyncState.lastError = String(err && err.message ? err.message : err).slice(0, 200);
+    }
+    if (proxySyncState.autoRotate) {
+      proxySyncState.nextRotateAt = new Date(Date.now() + proxySyncState.intervalMin * 60 * 1000).toISOString();
+    }
+  }
+
+  function startAutoRotateTimer(mins, nonInterrupting = true) {
+    const clamped = Math.max(5, Math.min(120, Number(mins) || proxySyncState.intervalMin || 15));
+    stopAutoRotate();
+    proxySyncState.autoRotate = true;
+    proxySyncState.nonInterrupting = nonInterrupting !== false;
+    proxySyncState.intervalMin = clamped;
+    proxySyncState.deferredReason = null;
+    proxySyncState.nextRotateAt = new Date(Date.now() + clamped * 60 * 1000).toISOString();
+    proxySyncState.timer = setInterval(() => {
+      runScheduledSafeRotate().catch((err) => {
+        proxySyncState.lastError = String(err && err.message ? err.message : err).slice(0, 200);
+      });
+    }, clamped * 60 * 1000);
+    if (proxySyncState.timer.unref) proxySyncState.timer.unref();
   }
 
   function proxyStateSummary() {
     return {
       autoRotate: proxySyncState.autoRotate,
+      nonInterrupting: proxySyncState.nonInterrupting,
       intervalMin: proxySyncState.intervalMin,
+      nextRotateAt: proxySyncState.nextRotateAt,
+      deferredReason: proxySyncState.deferredReason,
       lastSyncedAt: proxySyncState.lastSyncedAt,
       lastMode: proxySyncState.lastMode,
       lastProxy: proxySyncState.lastProxy || null,
@@ -805,6 +1099,8 @@ function registerArtexChatRoutes(app, {
     noiseProfile = null,
     autoRotate = undefined,
     intervalMin = undefined,
+    nonInterrupting = undefined,
+    timerOnly = false,
   } = {}) {
     if (!artexUpstream.configured()) {
       return { ok: false, status: 409, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' };
@@ -813,6 +1109,23 @@ function registerArtexChatRoutes(app, {
     const noise = noiseProfile !== null && noiseProfile !== undefined && ALLOWED_NOISE.has(String(noiseProfile).toLowerCase())
       ? String(noiseProfile).toLowerCase()
       : null;
+
+    /* Allow adjusting the auto-rotate timer without disturbing an active proxy or running workers */
+    if (timerOnly) {
+      if (autoRotate === false) {
+        stopAutoRotate();
+      } else if (autoRotate === true || intervalMin !== undefined) {
+        startAutoRotateTimer(intervalMin || proxySyncState.intervalMin, nonInterrupting !== undefined ? nonInterrupting : proxySyncState.nonInterrupting);
+      }
+      return {
+        ok: true,
+        mode: proxySyncState.lastMode,
+        proxy: proxySyncState.lastProxy,
+        ip: proxySyncState.lastIp,
+        ms: proxySyncState.lastMs,
+        state: proxyStateSummary(),
+      };
+    }
 
     if (normMode === 'off') {
       stopAutoRotate();
@@ -941,19 +1254,13 @@ function registerArtexChatRoutes(app, {
 
     if (autoRotate !== undefined) {
       if (autoRotate) {
-        const mins = Math.max(5, Math.min(60, Number(intervalMin) || proxySyncState.intervalMin || 15));
-        stopAutoRotate();
-        proxySyncState.autoRotate = true;
-        proxySyncState.intervalMin = mins;
-        proxySyncState.timer = setInterval(() => {
-          syncArtexProxy({ mode: 'auto', rotate: true }).catch((err) => {
-            proxySyncState.lastError = String(err && err.message ? err.message : err).slice(0, 200);
-          });
-        }, mins * 60 * 1000);
-        if (proxySyncState.timer.unref) proxySyncState.timer.unref();
+        startAutoRotateTimer(intervalMin, nonInterrupting !== undefined ? nonInterrupting : proxySyncState.nonInterrupting);
       } else {
         stopAutoRotate();
       }
+    } else if (proxySyncState.autoRotate) {
+      proxySyncState.nextRotateAt = new Date(Date.now() + proxySyncState.intervalMin * 60 * 1000).toISOString();
+      proxySyncState.deferredReason = null;
     }
 
     try {
@@ -1016,12 +1323,297 @@ function registerArtexChatRoutes(app, {
       noiseProfile: body.noiseProfile,
       autoRotate: body.autoRotate,
       intervalMin: body.intervalMin,
+      nonInterrupting: body.nonInterrupting,
+      timerOnly: body.timerOnly === true,
     });
     if (!result.ok) {
       return res.status(result.status || 502).json(result);
     }
     return res.json(result);
   }));
+
+  /* ---------------- Exploration graph, Broadcast & Continue directly ---------------- */
+
+  function parseGraphNode(n) {
+    if (!n || typeof n !== 'object') return null;
+    let parsed = null;
+    if (typeof n.payload === 'string' && n.payload.trim().startsWith('{')) {
+      try { parsed = JSON.parse(n.payload); } catch (_) { parsed = null; }
+    } else if (n.payload && typeof n.payload === 'object') {
+      parsed = n.payload;
+    }
+    const rawSummary = (parsed && (parsed.summary || parsed.text || parsed.title || parsed.goal || parsed.description))
+      || n.summary
+      || n.title
+      || (typeof n.payload === 'string' ? n.payload : '')
+      || '';
+    const summary = artexUpstream.scrub(String(rawSummary || ''), 1200);
+    const label = summary.split(/\r?\n/)[0].slice(0, 120) || `${n.type || n.kind || 'node'} #${n.id}`;
+    return {
+      id: String(n.id),
+      type: String(n.type || n.kind || 'fact').toLowerCase(),
+      state: String(n.state || '').toLowerCase(),
+      origin: String(n.origin || '').slice(0, 80),
+      priority: Number(n.priority) || 0,
+      ts: n.ts || n.created_at || null,
+      vulnclass: parsed && parsed.vulnclass ? String(parsed.vulnclass).slice(0, 100) : null,
+      severity: parsed && parsed.severity ? String(parsed.severity).slice(0, 32) : null,
+      label,
+      summary,
+      blockedReason: n.blocked_reason ? artexUpstream.scrub(String(n.blocked_reason), 300) : null,
+    };
+  }
+
+  app.get('/api/artex/tasks/:id/graph', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const gRes = await artexUpstream.taskGraph(taskId);
+    if (!gRes.ok) {
+      return res.status(gRes.status >= 400 ? gRes.status : 502).json({
+        ok: false,
+        error: gRes.error || 'GRAPH_FAILED',
+        detail: gRes.detail || 'Could not load ARTEX exploration graph',
+      });
+    }
+    const rawNodes = Array.isArray(gRes.data?.nodes) ? gRes.data.nodes : [];
+    const rawEdges = Array.isArray(gRes.data?.edges) ? gRes.data.edges : [];
+    const nodes = rawNodes.map(parseGraphNode).filter(Boolean);
+    const edges = rawEdges.map((e) => ({
+      src: String(e.src ?? e.from ?? ''),
+      dst: String(e.dst ?? e.to ?? ''),
+      rel: String(e.rel || e.kind || 'links'),
+    })).filter((e) => e.src && e.dst);
+    return res.json({ ok: true, taskId, nodes, edges });
+  }));
+
+  app.get('/api/artex/tasks/:id/broadcast', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const bRes = await artexUpstream.taskBroadcast(taskId, {
+      page: req.query.page,
+      size: req.query.size || 30,
+      kind: req.query.kind || '',
+      state: req.query.state || '',
+      q: req.query.q || '',
+      order: req.query.order || 'desc',
+    });
+    if (!bRes.ok) {
+      return res.status(bRes.status >= 400 ? bRes.status : 502).json({
+        ok: false,
+        error: bRes.error || 'BROADCAST_FAILED',
+        detail: bRes.detail || 'Could not load ARTEX broadcast board',
+      });
+    }
+    const data = bRes.data || {};
+    const items = (Array.isArray(data.items) ? data.items : []).map(parseGraphNode).filter(Boolean);
+    const refs = {};
+    if (data.refs && typeof data.refs === 'object') {
+      for (const [k, v] of Object.entries(data.refs)) {
+        const parsed = parseGraphNode(v);
+        if (parsed) refs[String(k)] = parsed;
+      }
+    }
+    const edges = (Array.isArray(data.edges) ? data.edges : []).map((e) => ({
+      src: String(e.src ?? e.from ?? ''),
+      dst: String(e.dst ?? e.to ?? ''),
+      rel: String(e.rel || e.kind || 'links'),
+    })).filter((e) => e.src && e.dst);
+    const assets = (data.assets && typeof data.assets === 'object') ? data.assets : {};
+    return res.json({
+      ok: true,
+      taskId,
+      items,
+      total: Number(data.total) || items.length,
+      page: Number(data.page) || 1,
+      size: Number(data.size) || 30,
+      edges,
+      refs,
+      assets,
+    });
+  }));
+
+  app.post('/api/artex/tasks/:id/intents/:iid/rerun', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    const intentId = String(req.params.iid || '').trim();
+    if (!taskId || !intentId) return res.status(400).json({ ok: false, error: 'INVALID_ID' });
+    if (!artexUpstream.configured()) return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET' });
+    const r = await artexUpstream.rerunIntent(taskId, intentId);
+    if (!r.ok) {
+      return res.status(r.status >= 400 ? r.status : 502).json({ ok: false, error: r.error, detail: r.detail });
+    }
+    try { store.audit('artex.intent.rerun', { taskId, intentId }); } catch (_) {}
+    return res.json({ ok: true, taskId, intentId, result: r.data || {} });
+  }));
+
+  /* Smart 1-click "Continue directly" when a task is interrupted, paused,
+     timed out, or has blocked/exhausted intents. Revives the task IN PLACE
+     whenever possible (preserving the full knowledge graph), or spawns a
+     linked continuation task inheriting source_task_ids=[taskId] with fresh budget. */
+  app.post('/api/artex/tasks/:id/continue', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const body = req.body || {};
+    const preferFollowUp = body.asFollowUp === true;
+    const timeoutSeconds = Math.max(1800, Math.min(86400, Number(body.timeoutSeconds) || Number(process.env.ARTEX_TASK_TIMEOUT_SECONDS) || 14400));
+
+    const [tRes, iRes] = await Promise.all([
+      artexUpstream.taskDetail(taskId),
+      artexUpstream.taskIntents(taskId),
+    ]);
+    if (!tRes.ok) {
+      return res.status(tRes.status >= 400 ? tRes.status : 502).json({
+        ok: false,
+        error: tRes.error || 'TASK_NOT_FOUND',
+        detail: tRes.detail || `Could not inspect ARTEX task #${taskId}`,
+      });
+    }
+    const taskObj = (tRes.data && (tRes.data.task || tRes.data)) || {};
+    const status = String(taskObj.status || '').toLowerCase();
+    const intents = (iRes.ok && Array.isArray(iRes.data?.intents || iRes.data))
+      ? (iRes.data.intents || iRes.data)
+      : [];
+
+    /* 1. If paused, resume directly */
+    if (!preferFollowUp && status === 'paused') {
+      const resumed = await artexUpstream.controlTask(taskId, 'resume');
+      if (resumed.ok) {
+        try { store.audit('artex.task.continue', { taskId, mode: 'resumed' }); } catch (_) {}
+        return res.json({
+          ok: true,
+          taskId,
+          continuedTaskId: taskId,
+          mode: 'resumed',
+          reopenedCount: 0,
+          detail: `Resumed paused ARTEX task #${taskId}.`,
+        });
+      }
+    }
+
+    /* 2. If blocked intents exist, batch-rerun them (revives task in place) */
+    const blocked = intents.filter((it) => String(it.state || '').toLowerCase() === 'blocked');
+    if (!preferFollowUp && blocked.length) {
+      const rr = await artexUpstream.rerunBlockedIntents(taskId);
+      if (rr.ok && (rr.data?.reopened || 0) > 0) {
+        try { store.audit('artex.task.continue', { taskId, mode: 'rerun-blocked', reopened: rr.data.reopened }); } catch (_) {}
+        return res.json({
+          ok: true,
+          taskId,
+          continuedTaskId: taskId,
+          mode: 'rerun-blocked',
+          reopenedCount: rr.data.reopened,
+          detail: `Reopened ${rr.data.reopened} blocked intent(s) and revived task #${taskId} in place.`,
+        });
+      }
+    }
+
+    /* 3. If exhausted or stopped intents exist (e.g. after timeout settlement),
+          reopen up to the latest 3 to revive the task in place with full graph intact */
+    const rerunnable = intents
+      .filter((it) => ['exhausted', 'stopped', 'blocked'].includes(String(it.state || '').toLowerCase()))
+      .sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
+      .slice(0, 3);
+    if (!preferFollowUp && rerunnable.length) {
+      let reopenedCount = 0;
+      let lastErr = null;
+      for (const it of rerunnable) {
+        const rr = await artexUpstream.rerunIntent(taskId, it.id);
+        if (rr.ok) reopenedCount += 1;
+        else lastErr = rr.detail || rr.error;
+      }
+      if (reopenedCount > 0) {
+        try { store.audit('artex.task.continue', { taskId, mode: 'rerun-exhausted', reopened: reopenedCount }); } catch (_) {}
+        return res.json({
+          ok: true,
+          taskId,
+          continuedTaskId: taskId,
+          mode: 'rerun-exhausted',
+          reopenedCount,
+          detail: `Reopened ${reopenedCount} interrupted/exhausted intent(s) and revived task #${taskId} in place (all discovered facts & assets kept).`,
+        });
+      }
+      /* If ARTEX refuses in-place revival (e.g. hard terminal timeout), fall through to linked continuation */
+      if (lastErr && status === 'running') {
+        return res.json({
+          ok: true,
+          taskId,
+          continuedTaskId: taskId,
+          mode: 'already-running',
+          reopenedCount: 0,
+          detail: `Task #${taskId} is already running.`,
+        });
+      }
+    }
+
+    /* 4. Linked continuation task inheriting source_task_ids=[taskId] with a fresh budget */
+    const baseName = String(taskObj.name || `Task #${taskId}`).replace(/\s*\(cont(?:\.\s*\d+)?\)\s*$/i, '').trim();
+    const created = await artexUpstream.createTask({
+      name: `${baseName} (cont.)`,
+      description: String(taskObj.description || `Continuation of ARTEX task #${taskId}`),
+      goal: String(taskObj.goal || `Continue the investigation from task #${taskId}, building on all inherited facts, assets, and coverage without repeating finished dead-ends.`),
+      timeoutSeconds,
+      sourceTaskIds: [taskId],
+    });
+    if (!created.ok) {
+      return res.status(created.status >= 400 ? created.status : 502).json({
+        ok: false,
+        error: created.error || 'CONTINUE_FAILED',
+        detail: created.detail || 'Could not continue ARTEX task',
+      });
+    }
+    const newTaskObj = (created.data && (created.data.task || created.data)) || {};
+    const newTaskId = String(newTaskObj.id || newTaskObj.task_id || '');
+    try { store.audit('artex.task.continue', { taskId, continuedTaskId: newTaskId, mode: 'linked-continuation' }); } catch (_) {}
+    return res.status(201).json({
+      ok: true,
+      taskId,
+      continuedTaskId: newTaskId,
+      mode: 'linked-continuation',
+      reopenedCount: 0,
+      task: newTaskObj,
+      detail: `Created linked continuation task #${newTaskId} inheriting the full graph from #${taskId} (${Math.round(timeoutSeconds / 3600)}h budget).`,
+    });
+  }));
+
+  /* Staged ARTEX script improvement proposals (operator review queue). */
+  app.get('/api/artex/script-proposals', (req, res) => {
+    if (!scriptProposals) return res.json({ ok: true, count: 0, proposals: [] });
+    const rows = scriptProposals.list({
+      status: req.query.status || '',
+      scriptId: req.query.scriptId || '',
+      limit: req.query.limit || 50,
+    });
+    return res.json({ ok: true, count: rows.length, proposals: rows });
+  });
+
+  app.patch('/api/artex/script-proposals/:id', (req, res) => {
+    if (!scriptProposals) return res.status(503).json({ ok: false, error: 'PROPOSALS_UNAVAILABLE' });
+    const body = req.body || {};
+    const updated = scriptProposals.review(req.params.id, {
+      status: body.status,
+      note: body.note || '',
+    });
+    if (!updated.ok) {
+      const code = updated.error === 'PROPOSAL_NOT_FOUND' ? 404 : 400;
+      return res.status(code).json({ ok: false, error: updated.error, detail: updated.detail });
+    }
+    try {
+      store.audit('artex.script_proposal.review', {
+        proposalId: updated.proposal.id,
+        scriptId: updated.proposal.scriptId,
+        status: updated.proposal.status,
+      });
+    } catch (_) {}
+    return res.json({ ok: true, proposal: updated.proposal });
+  });
 }
 
 module.exports = { registerArtexChatRoutes };

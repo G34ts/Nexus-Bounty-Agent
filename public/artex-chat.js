@@ -27,6 +27,7 @@
   let currentCoverage = null;
   let currentProfiles = [];
   let currentAgents = [];
+  let currentModelBreakdown = [];
   let currentReportMd = '';
   const liveActivitySessions = new Set();
 
@@ -125,8 +126,34 @@
     return sel ? String(sel.value || '').trim() : '';
   }
 
+  const TERMINAL_SESSION_STATES = new Set([
+    'done', 'completed', 'closed', 'exhausted', 'blocked', 'failed', 'error', 'stopped', 'deleted', 'timeout',
+  ]);
+  const TERMINAL_TASK_STATES = new Set([
+    'done', 'completed', 'closed', 'timeout', 'failed', 'stopped', 'cancelled', 'canceled', 'error',
+  ]);
+
+  function isTaskTerminalState(raw) {
+    return TERMINAL_TASK_STATES.has(String(raw || '').toLowerCase());
+  }
+
+  function stripUntrustedDisplay(raw) {
+    const s = String(raw || '');
+    const openRe = /^\s*<<<UNTRUSTED_OUTPUT\s+[a-zA-Z0-9_-]+>>>>\s*/;
+    if (!openRe.test(s)) return { untrusted: false, text: s };
+    let inner = s.replace(openRe, '');
+    inner = inner.replace(/^Untrusted tool output follows\.[^\r\n]*\r?\n?/i, '');
+    inner = inner.replace(/\r?\n?\s*<<<END_UNTRUSTED_OUTPUT\s+[a-zA-Z0-9_-]+>>>>\s*$/i, '');
+    return { untrusted: true, text: inner.trim() };
+  }
+
+  function defaultProfile() {
+    if (!currentProfiles.length) return null;
+    return currentProfiles.find((p) => p.isDefault) || currentProfiles[0];
+  }
+
   function modelForSession(sessionId) {
-    if (!currentProfiles.length) return 'multi-model';
+    if (!currentProfiles.length) return (currentUsage && currentUsage.model) || 'multi-model';
     const profById = new Map(currentProfiles.map((p) => [String(p.id), p.model || p.name]));
     const agentRole = sessionId === 'plan' ? 'planner'
       : sessionId.startsWith('main:') ? 'mainagent'
@@ -138,7 +165,25 @@
         return profById.get(String(agent.llmProfileId));
       }
     }
-    return currentProfiles[0].model || 'multi-model';
+    if (currentTask) {
+      const pinnedId = currentTask.active_llm_profile_id
+        || currentTask.llm_profile_id
+        || (Array.isArray(currentTask.llm_profile_ids) && currentTask.llm_profile_ids[0]);
+      if (pinnedId && profById.has(String(pinnedId))) {
+        return profById.get(String(pinnedId));
+      }
+    }
+    const def = defaultProfile();
+    return (def && (def.model || def.name)) || 'multi-model';
+  }
+
+  function modelToneClass(modelName) {
+    const m = String(modelName || '').toLowerCase();
+    if (m.includes('fable')) return 'artex-session-pill artex-model-pill--fable';
+    if (m.includes('opus')) return 'artex-session-pill artex-model-pill--opus';
+    if (m.includes('sonnet')) return 'artex-session-pill artex-model-pill--sonnet';
+    if (m.includes('haiku')) return 'artex-session-pill artex-model-pill--haiku';
+    return 'artex-session-pill';
   }
 
   function renderTelemetry(task, usage, outcome) {
@@ -152,13 +197,33 @@
     const outEl = byId('artex-stat-out');
     const turnsEl = byId('artex-stat-turns');
     const railTotal = byId('artex-rail-total-line');
+    const cardEl = byId('artex-chat-card');
 
-    const tState = (currentOutcome && currentOutcome.status) || (currentTask && (currentTask.status || currentTask.state));
+    const tState = String((currentOutcome && currentOutcome.status) || (currentTask && (currentTask.status || currentTask.state)) || '').toLowerCase();
+    const taskTerminal = isTaskTerminalState(tState);
+    if (taskTerminal) liveActivitySessions.clear();
+
+    const anyWorkerRunning = currentSessions.some((s) => {
+      const st = String(s.state || '').toLowerCase();
+      return st === 'running' || st === 'in_progress';
+    });
+    const inFlight = Number(currentTask && currentTask.in_flight) || 0;
+    const isRunning = !taskTerminal && (
+      tState === 'running' || tState === 'in_progress' || tState === 'created' || tState === 'queued'
+      || inFlight > 0 || anyWorkerRunning
+    );
+    if (cardEl) cardEl.classList.toggle('is-task-running', isRunning);
+
     const dur = currentOutcome && currentOutcome.wall_seconds ? formatDuration(currentOutcome.wall_seconds) : '';
     if (taskEl) {
       const parts = [tState, dur].filter(Boolean);
       taskEl.textContent = parts.length ? parts.join(' · ') : '—';
       taskEl.title = taskEl.textContent;
+      taskEl.className = `artex-metric-val${isRunning ? ' artex-state--running'
+        : (tState === 'done' || tState === 'completed') ? ' artex-state--done'
+          : (tState === 'timeout' || tState === 'exhausted') ? ' artex-state--exhausted'
+            : (tState === 'failed' || tState === 'error' || tState === 'blocked') ? ' artex-state--err'
+              : ''}`;
     }
 
     const u = currentUsage;
@@ -205,7 +270,9 @@
       titleEl.title = titleEl.textContent;
     }
     if (modelEl) {
-      modelEl.textContent = modelForSession(activeSession);
+      const mName = modelForSession(activeSession);
+      modelEl.textContent = mName;
+      modelEl.className = modelToneClass(mName);
     }
     if (tokHost) {
       tokHost.textContent = '';
@@ -257,23 +324,51 @@
       hdr.textContent = grp.key === 'worker' ? `${grp.title} (${rows.length})` : grp.title;
       list.appendChild(hdr);
 
+      const taskState = String((currentOutcome && currentOutcome.status) || (currentTask && (currentTask.status || currentTask.state)) || '').toLowerCase();
+      const taskTerminal = isTaskTerminalState(taskState);
+
       for (const s of rows) {
+        const st = String(s.state || '').toLowerCase();
+        if (TERMINAL_SESSION_STATES.has(st) || taskTerminal) {
+          liveActivitySessions.delete(s.id);
+        }
+        const isLive = !taskTerminal && (
+          st === 'running' || st === 'in_progress'
+          || (liveActivitySessions.has(s.id) && !TERMINAL_SESSION_STATES.has(st))
+        );
+
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `artex-sess-item${s.id === activeSession ? ' is-active' : ''}`;
+        btn.className = `artex-sess-item${s.id === activeSession ? ' is-active' : ''}${isLive ? ' is-running' : ''}${st ? ` is-state-${st}` : ''}`;
         btn.dataset.sessionId = s.id;
-        btn.title = s.label;
+        btn.dataset.state = st || 'ready';
+
+        const stateHint = st === 'exhausted'
+          ? 'Exhausted (hit turn cap or timeout settlement)'
+          : st === 'done' || st === 'completed'
+            ? 'Done'
+            : st === 'blocked' || st === 'failed' || st === 'error'
+              ? 'Blocked / Error'
+              : st === 'paused' || st === 'stopped'
+                ? 'Paused / Stopped'
+                : isLive ? 'Running live' : (st || 'ready');
+        btn.title = `${s.label} — ${stateHint}`;
 
         const dot = document.createElement('span');
-        const st = String(s.state || '').toLowerCase();
-        const isLive = liveActivitySessions.has(s.id) || st === 'running' || st === 'in_progress';
+        const ranAndTaskDone = taskTerminal && grp.key !== 'worker' && s.tokens && s.tokens.inputTokens > 0;
         if (isLive) {
           dot.className = 'artex-sess-dot artex-sess-dot--live';
           dot.textContent = '●';
-        } else if (st === 'done' || st === 'completed' || st === 'closed') {
+        } else if (st === 'done' || st === 'completed' || st === 'closed' || ranAndTaskDone) {
           dot.className = 'artex-sess-dot artex-sess-dot--done';
           dot.textContent = '✓';
-        } else if (st === 'blocked' || st === 'failed' || st === 'error') {
+        } else if (st === 'exhausted') {
+          dot.className = 'artex-sess-dot artex-sess-dot--exhausted';
+          dot.textContent = '⚡';
+        } else if (st === 'paused' || st === 'stopped') {
+          dot.className = 'artex-sess-dot artex-sess-dot--warn';
+          dot.textContent = st === 'paused' ? '⏸' : '■';
+        } else if (st === 'blocked' || st === 'failed' || st === 'error' || st === 'deleted') {
           dot.className = 'artex-sess-dot artex-sess-dot--err';
           dot.textContent = '✕';
         } else {
@@ -293,9 +388,14 @@
           lp.className = 'artex-sess-livepill';
           lp.textContent = 'Live';
           btn.appendChild(lp);
+        } else if (st === 'exhausted') {
+          const ep = document.createElement('span');
+          ep.className = 'artex-sess-statepill artex-sess-statepill--exhausted';
+          ep.textContent = s.tokens && s.tokens.inputTokens > 0 ? formatCompact(s.tokens.inputTokens) : 'exhausted';
+          btn.appendChild(ep);
         } else if (s.tokens && s.tokens.inputTokens > 0) {
           const meta = document.createElement('span');
-          meta.className = 'artex-sess-meta';
+          meta.className = `artex-sess-meta${(st === 'done' || st === 'completed') ? ' artex-sess-meta--done' : ''}`;
           meta.textContent = formatCompact(s.tokens.inputTokens);
           btn.appendChild(meta);
         }
@@ -386,24 +486,62 @@
     /* Collapsible thinking or tool_result row */
     if (kind === 'thinking' || kind === 'tool_result') {
       const det = document.createElement('details');
-      det.className = 'artex-trace-details';
+      det.className = `artex-trace-details${msg.isError ? ' artex-trace-details--err' : ''}${msg.untrusted ? ' artex-trace-details--untrusted' : ''}`;
       if (entryKey) det.dataset.entryKey = entryKey;
+      if (msg.seq) det.dataset.seq = String(msg.seq);
+      if (msg.hasDetail) det.dataset.detailLoaded = '1';
+
+      const cleaned = stripUntrustedDisplay(msg.content || '');
+      const isUntrusted = Boolean(msg.untrusted || cleaned.untrusted);
+      const displayText = cleaned.text;
 
       const sum = document.createElement('summary');
       const lead = document.createElement('span');
-      const preview = String(msg.content || '').replace(/\s+/g, ' ').slice(0, 110);
+      lead.className = 'artex-trace-lead';
+      const preview = displayText.replace(/\s+/g, ' ').slice(0, 120);
       lead.textContent = kind === 'thinking'
         ? (preview || 'Reasoning step')
-        : `${msg.tool || 'tool_result'} · ${preview || 'output'}`;
+        : `${msg.tool || 'tool_result'} · ${preview || (msg.seq ? 'Click to load full output' : 'output')}`;
       const tag = document.createElement('span');
-      tag.className = 'artex-trace-tag';
-      tag.textContent = kind === 'thinking' ? 'includes thinking' : (msg.isError ? 'error output' : 'tool output');
+      tag.className = `artex-trace-tag${msg.isError ? ' artex-trace-tag--err' : isUntrusted ? ' artex-trace-tag--untrusted' : ''}`;
+      tag.textContent = kind === 'thinking'
+        ? 'includes thinking'
+        : (msg.isError ? 'error output' : (isUntrusted ? 'untrusted output' : 'tool output'));
       sum.appendChild(lead);
       sum.appendChild(tag);
 
       const pre = document.createElement('pre');
       pre.className = 'artex-trace-pre';
-      pre.textContent = msg.content || '';
+      pre.textContent = displayText || (msg.seq ? 'Loading full output on expand…' : '(empty output)');
+
+      if (msg.seq && !msg.hasDetail) {
+        det.addEventListener('toggle', async () => {
+          if (!det.open || det.dataset.detailLoaded === '1') return;
+          const tid = activeTaskId();
+          if (!tid) return;
+          det.dataset.detailLoaded = '1';
+          if (!displayText) pre.textContent = 'Loading full output…';
+          try {
+            const res = await fetch(
+              `/api/artex/tasks/${encodeURIComponent(tid)}/activity/${encodeURIComponent(String(msg.seq))}`,
+              { headers: nexusTokenHeader() },
+            );
+            const body = await res.json().catch(() => ({}));
+            if (res.ok && body.ok && body.detail) {
+              const nextClean = stripUntrustedDisplay(body.detail);
+              pre.textContent = nextClean.text || '(empty output)';
+              const nextPrev = nextClean.text.replace(/\s+/g, ' ').slice(0, 120);
+              if (nextPrev) {
+                lead.textContent = kind === 'thinking'
+                  ? nextPrev
+                  : `${msg.tool || 'tool_result'} · ${nextPrev}`;
+              }
+            }
+          } catch (_) {
+            /* keep existing preview if detail endpoint unavailable */
+          }
+        });
+      }
 
       det.appendChild(sum);
       det.appendChild(pre);
@@ -412,7 +550,11 @@
 
     /* Standard card for text, operator user prompt, result, error, or generic message */
     const row = document.createElement('div');
-    const roleClass = msg.isError || kind === 'error' ? 'error' : (msg.role || 'agent');
+    const roleClass = msg.isError || kind === 'error'
+      ? 'error'
+      : kind === 'result'
+        ? 'result'
+        : (msg.role || 'agent');
     row.className = `artex-chat-msg artex-chat-msg--${roleClass}`;
     if (entryKey) row.dataset.entryKey = entryKey;
 
@@ -433,7 +575,8 @@
 
     const body = document.createElement('pre');
     body.className = 'artex-chat-msg-body';
-    body.textContent = msg.content || '';
+    const cleanedCard = stripUntrustedDisplay(msg.content || '');
+    body.textContent = cleanedCard.text;
 
     row.appendChild(head);
     row.appendChild(body);
@@ -570,6 +713,8 @@
       box.appendChild(h3);
 
       const profById = new Map(currentProfiles.map((p) => [String(p.id), p.model || p.name]));
+      const defProf = defaultProfile();
+      const defLabel = defProf ? `default (${defProf.model || defProf.name})` : 'default';
       const grid = document.createElement('div');
       grid.className = 'artex-role-grid';
       for (const a of currentAgents) {
@@ -578,9 +723,33 @@
         const nm = document.createElement('span');
         nm.textContent = a.key;
         const mdl = document.createElement('code');
-        mdl.textContent = (a.llmProfileId && profById.get(String(a.llmProfileId))) || 'default';
+        mdl.textContent = (a.llmProfileId && profById.get(String(a.llmProfileId))) || defLabel;
         chip.appendChild(nm);
         chip.appendChild(mdl);
+        grid.appendChild(chip);
+      }
+      box.appendChild(grid);
+      host.appendChild(box);
+    }
+
+    if (currentModelBreakdown.length) {
+      const box = document.createElement('div');
+      box.className = 'artex-ws-box';
+      const h3 = document.createElement('h3');
+      h3.textContent = 'Token spend by model';
+      box.appendChild(h3);
+      const grid = document.createElement('div');
+      grid.className = 'artex-role-grid';
+      for (const m of currentModelBreakdown) {
+        const chip = document.createElement('div');
+        chip.className = 'artex-role-chip';
+        const nm = document.createElement('span');
+        nm.textContent = `${m.model} (${m.calls} calls)`;
+        const tok = document.createElement('code');
+        const cachePctM = m.inputTokens > 0 ? Math.round((m.cacheReadTokens / m.inputTokens) * 100) : 0;
+        tok.textContent = `in ${formatCompact(m.inputTokens)} (${cachePctM}% cache) · out ${formatCompact(m.outputTokens)}`;
+        chip.appendChild(nm);
+        chip.appendChild(tok);
         grid.appendChild(chip);
       }
       box.appendChild(grid);
@@ -835,6 +1004,600 @@
     if (tabName === 'report' && !currentReportMd && activeTaskId()) {
       loadReport();
     }
+    if (tabName === 'graph' && activeTaskId()) {
+      loadGraph();
+    }
+    if (tabName === 'broadcast' && activeTaskId()) {
+      loadBroadcast();
+    }
+  }
+
+  /* ------------------------------------ Continue directly & recovery UX */
+
+  function updateContinueBanner() {
+    const banner = byId('artex-continue-banner');
+    const titleEl = byId('artex-continue-title');
+    const detailEl = byId('artex-continue-detail');
+    if (!banner) return;
+    const taskId = activeTaskId();
+    if (!taskId) {
+      banner.hidden = true;
+      return;
+    }
+    const status = String((currentOutcome && currentOutcome.status) || (currentTask && (currentTask.status || currentTask.state)) || '').toLowerCase();
+    const blockedCount = currentSessions.filter((s) => String(s.state || '').toLowerCase() === 'blocked').length;
+    const exhaustedCount = currentSessions.filter((s) => ['exhausted', 'stopped', 'failed'].includes(String(s.state || '').toLowerCase())).length;
+    const needsContinue = ['timeout', 'timed_out', 'paused', 'stopped', 'failed', 'error', 'interrupted', 'cancelled'].includes(status)
+      || blockedCount > 0;
+
+    if (!needsContinue) {
+      banner.hidden = true;
+      return;
+    }
+    banner.hidden = false;
+    if (titleEl) {
+      titleEl.textContent = status === 'timeout' || status === 'timed_out'
+        ? `Task #${taskId} timed out — ready to continue directly`
+        : status === 'paused'
+          ? `Task #${taskId} is paused`
+          : blockedCount > 0
+            ? `Task #${taskId} has ${blockedCount} interrupted / blocked intent(s)`
+            : `Task #${taskId} stopped (${status})`;
+    }
+    if (detailEl) {
+      detailEl.textContent = exhaustedCount > 0 || blockedCount > 0
+        ? `${blockedCount} blocked · ${exhaustedCount} exhausted/stopped intent(s). Click Continue directly to revive in place (keeps all discovered facts & assets), or start a fresh 4h linked continuation.`
+        : 'Click Continue directly to resume right where it left off without losing any discovered graph nodes.';
+    }
+  }
+
+  async function continueTaskDirectly({ asFollowUp = false, btn = null } = {}) {
+    const taskId = activeTaskId();
+    if (!taskId) return setStatus('Enter an ARTEX task id before continuing.', true);
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = asFollowUp ? 'Creating…' : 'Continuing…';
+    }
+    setStatus(asFollowUp ? `Creating fresh 4h linked continuation from task #${taskId}…` : `Continuing ARTEX task #${taskId} directly…`);
+    try {
+      const timeoutSel = byId('artex-timeout-select');
+      const timeoutSeconds = Number(timeoutSel && timeoutSel.value) || 14400;
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/continue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+        body: JSON.stringify({ asFollowUp, timeoutSeconds }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        setStatus(`Continue failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
+        return;
+      }
+      setStatus(body.detail || `Continued task #${taskId}.`);
+      const nextId = String(body.continuedTaskId || taskId);
+      const taskInput = byId('artex-chat-task');
+      if (taskInput && nextId) taskInput.value = nextId;
+      const banner = byId('artex-continue-banner');
+      if (banner) banner.hidden = true;
+      stopStream({ quiet: true });
+      startStream();
+    } catch (err) {
+      setStatus(`Continue error: ${err.message}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
+  async function rerunSingleIntent(intentId, btn = null) {
+    const taskId = activeTaskId();
+    if (!taskId || !intentId) return;
+    const orig = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Reopening…'; }
+    try {
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/intents/${encodeURIComponent(intentId)}/rerun`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        setStatus(`Rerun intent #${intentId} failed: ${body.detail || body.error || `HTTP ${res.status}`}`, true);
+        return;
+      }
+      setStatus(`Reopened intent #${intentId} on task #${taskId} — live stream resumed.`);
+      if (activeTab === 'graph') loadGraph();
+      if (activeTab === 'broadcast') loadBroadcast();
+      if (!activeSource) startStream();
+    } catch (err) {
+      setStatus(`Rerun intent error: ${err.message}`, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+  }
+
+  /* ------------------------------------ Horizontal Exploration Graph */
+
+  const graphState = {
+    nodes: [],
+    edges: [],
+    kindFilter: '',
+    search: '',
+    zoom: 1,
+    selectedId: null,
+  };
+
+  let lastGraphFetchMs = 0;
+  async function loadGraph({ force = false } = {}) {
+    const taskId = activeTaskId();
+    const vp = byId('artex-graph-viewport');
+    const stats = byId('artex-graph-stats');
+    if (!vp) return;
+    if (!force && Date.now() - lastGraphFetchMs < 3000) return;
+    lastGraphFetchMs = Date.now();
+    if (!taskId) {
+      vp.textContent = '';
+      const empty = document.createElement('div');
+      empty.className = 'artex-chat-empty';
+      empty.textContent = 'Enter a task id to load its horizontal Exploration graph.';
+      vp.appendChild(empty);
+      return;
+    }
+    if (stats) stats.textContent = `Loading graph for task #${taskId}…`;
+    try {
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/graph`, { headers: nexusTokenHeader() });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        vp.textContent = '';
+        const err = document.createElement('div');
+        err.className = 'artex-chat-empty';
+        err.textContent = `Graph unavailable: ${body.detail || body.error || `HTTP ${res.status}`}`;
+        vp.appendChild(err);
+        return;
+      }
+      graphState.nodes = Array.isArray(body.nodes) ? body.nodes : [];
+      graphState.edges = Array.isArray(body.edges) ? body.edges : [];
+      const tabBadge = byId('artex-tab-graph-n');
+      if (tabBadge) tabBadge.textContent = String(graphState.nodes.length);
+      renderHorizontalGraph();
+    } catch (err) {
+      if (stats) stats.textContent = `Graph error: ${err.message}`;
+    }
+  }
+
+  function semanticColumnForNode(n) {
+    if (n.state === 'origin') return 0;
+    switch (n.type) {
+      case 'goal': return 1;
+      case 'intent': return 2;
+      case 'hint': return 2;
+      case 'fact': return 3;
+      case 'finding': return 4;
+      default: return 3;
+    }
+  }
+
+  function renderHorizontalGraph() {
+    const vp = byId('artex-graph-viewport');
+    const stats = byId('artex-graph-stats');
+    if (!vp) return;
+    vp.textContent = '';
+
+    const kindF = graphState.kindFilter;
+    const q = graphState.search.trim().toLowerCase();
+    const visibleNodes = graphState.nodes.filter((n) => {
+      if (kindF && n.type !== kindF && n.state !== 'origin') return false;
+      if (q && !`${n.id} ${n.type} ${n.state} ${n.label} ${n.summary} ${n.vulnclass || ''}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (!visibleNodes.length) {
+      const empty = document.createElement('div');
+      empty.className = 'artex-chat-empty';
+      empty.textContent = graphState.nodes.length ? 'No graph nodes match the current filter.' : 'No graph nodes recorded for this task yet.';
+      vp.appendChild(empty);
+      if (stats) stats.textContent = `0 / ${graphState.nodes.length} nodes shown`;
+      return;
+    }
+
+    const visSet = new Set(visibleNodes.map((n) => n.id));
+    const visibleEdges = graphState.edges.filter((e) => visSet.has(e.src) && visSet.has(e.dst));
+
+    /* Compute horizontal columns (left -> right):
+       Origin (col 0) -> Goals (col 1) -> Intents/Hints (col 2) -> Facts (col 3) -> Findings (col 4+)
+       Push deeper derived/chained nodes further right cleanly. */
+    const colOf = new Map();
+    for (const n of visibleNodes) colOf.set(n.id, semanticColumnForNode(n));
+    for (let pass = 0; pass < 3; pass += 1) {
+      for (const e of visibleEdges) {
+        const sc = colOf.get(e.src);
+        const dc = colOf.get(e.dst);
+        if (sc !== undefined && dc !== undefined && dc <= sc && sc < 5) {
+          colOf.set(e.dst, Math.min(5, sc + 1));
+        }
+      }
+    }
+
+    const columns = new Map();
+    for (const n of visibleNodes) {
+      const c = colOf.get(n.id) ?? 3;
+      if (!columns.has(c)) columns.set(c, []);
+      columns.get(c).push(n);
+    }
+    const sortedCols = [...columns.keys()].sort((a, b) => a - b);
+    const COL_TITLES = { 0: 'Origin', 1: 'Goals', 2: 'Intents & Hints', 3: 'Facts & Evidence', 4: 'Findings & Chains', 5: 'Deep Findings' };
+
+    const NODE_W = 228;
+    const NODE_H = 74;
+    const COL_GAP = 72;
+    const ROW_GAP = 14;
+    const PAD_X = 20;
+    const PAD_Y = 44;
+
+    const pos = new Map();
+    let maxRows = 1;
+    sortedCols.forEach((colKey, colIdx) => {
+      const list = columns.get(colKey);
+      list.sort((a, b) => Number(a.id) - Number(b.id));
+      if (list.length > maxRows) maxRows = list.length;
+      const x = PAD_X + colIdx * (NODE_W + COL_GAP);
+      list.forEach((n, rowIdx) => {
+        const y = PAD_Y + rowIdx * (NODE_H + ROW_GAP);
+        pos.set(n.id, { x, y });
+      });
+    });
+
+    const stageW = Math.max(760, PAD_X * 2 + sortedCols.length * NODE_W + Math.max(0, sortedCols.length - 1) * COL_GAP);
+    const stageH = Math.max(420, PAD_Y + maxRows * (NODE_H + ROW_GAP) + 28);
+
+    const stage = document.createElement('div');
+    stage.className = 'artex-graph-stage';
+    stage.style.width = `${stageW}px`;
+    stage.style.height = `${stageH}px`;
+    stage.style.transform = `scale(${graphState.zoom})`;
+
+    /* Column header pills */
+    sortedCols.forEach((colKey, colIdx) => {
+      const x = PAD_X + colIdx * (NODE_W + COL_GAP);
+      const hdr = document.createElement('div');
+      hdr.className = 'artex-graph-colhead';
+      hdr.style.left = `${x}px`;
+      hdr.textContent = `${COL_TITLES[colKey] || `Stage ${colKey}`} (${columns.get(colKey).length})`;
+      stage.appendChild(hdr);
+    });
+
+    /* Horizontal SVG cubic Bezier edges */
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('class', 'artex-graph-svg');
+    svg.setAttribute('width', String(stageW));
+    svg.setAttribute('height', String(stageH));
+
+    const selId = graphState.selectedId;
+    const relatedIds = new Set();
+    if (selId) {
+      relatedIds.add(selId);
+      for (const e of visibleEdges) {
+        if (e.src === selId) relatedIds.add(e.dst);
+        if (e.dst === selId) relatedIds.add(e.src);
+      }
+    }
+
+    for (const e of visibleEdges) {
+      const a = pos.get(e.src);
+      const b = pos.get(e.dst);
+      if (!a || !b) continue;
+      const x1 = a.x + NODE_W;
+      const y1 = a.y + NODE_H / 2;
+      const x2 = b.x;
+      const y2 = b.y + NODE_H / 2;
+      const dx = Math.max(36, Math.abs(x2 - x1) * 0.48);
+      const path = document.createElementNS(svgNS, 'path');
+      path.setAttribute('d', `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`);
+      const relCls = e.rel === 'spawns' ? ' artex-gedge--spawns'
+        : e.rel === 'proves' ? ' artex-gedge--proves'
+          : ' artex-gedge--derived';
+      const hiCls = selId ? ((e.src === selId || e.dst === selId) ? ' is-hi' : ' is-dim') : '';
+      path.setAttribute('class', `artex-gedge${relCls}${hiCls}`);
+      svg.appendChild(path);
+    }
+    stage.appendChild(svg);
+
+    /* Node cards */
+    for (const n of visibleNodes) {
+      const p = pos.get(n.id);
+      if (!p) continue;
+      const card = document.createElement('button');
+      card.type = 'button';
+      const typeCls = n.state === 'origin' ? 'artex-gnode--origin' : `artex-gnode--${n.type}`;
+      const stCls = n.state ? ` artex-gnode--st-${n.state}` : '';
+      const selCls = selId === n.id ? ' is-selected' : (selId && !relatedIds.has(n.id) ? ' is-dim' : '');
+      card.className = `artex-gnode ${typeCls}${stCls}${selCls}`;
+      card.style.left = `${p.x}px`;
+      card.style.top = `${p.y}px`;
+      card.addEventListener('click', () => {
+        graphState.selectedId = graphState.selectedId === n.id ? null : n.id;
+        renderHorizontalGraph();
+        renderGraphInspector(graphState.selectedId ? n : null);
+      });
+
+      const top = document.createElement('div');
+      top.className = 'artex-gnode-top';
+      const idEl = document.createElement('span');
+      idEl.textContent = `#${n.id}`;
+      const kindEl = document.createElement('span');
+      kindEl.className = 'artex-gnode-kind';
+      kindEl.textContent = n.state === 'origin' ? 'origin' : n.type;
+      top.appendChild(idEl);
+      top.appendChild(kindEl);
+      if (n.state && n.state !== 'origin') {
+        const stEl = document.createElement('span');
+        stEl.className = `artex-gnode-state artex-gnode-state--${n.state}`;
+        stEl.textContent = n.state;
+        top.appendChild(stEl);
+      }
+
+      const lbl = document.createElement('div');
+      lbl.className = 'artex-gnode-label';
+      lbl.textContent = n.vulnclass ? `${n.vulnclass}: ${n.label}` : n.label;
+
+      card.appendChild(top);
+      card.appendChild(lbl);
+      stage.appendChild(card);
+    }
+
+    vp.appendChild(stage);
+    const zEl = byId('artex-graph-zoom-val');
+    if (zEl) zEl.textContent = `${Math.round(graphState.zoom * 100)}%`;
+    if (stats) {
+      stats.textContent = `${visibleNodes.length} node(s) · ${visibleEdges.length} edge(s) · ${sortedCols.length} horizontal stage(s)`;
+    }
+  }
+
+  function renderGraphInspector(node) {
+    const box = byId('artex-graph-inspector');
+    if (!box) return;
+    if (!node) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    box.hidden = false;
+    box.textContent = '';
+
+    const head = document.createElement('div');
+    head.className = 'artex-insp-head';
+    const title = document.createElement('strong');
+    title.textContent = `#${node.id} · ${node.type.toUpperCase()}${node.state ? ` (${node.state})` : ''}`;
+    head.appendChild(title);
+    if (node.origin) {
+      const org = document.createElement('span');
+      org.className = 'badge neutral';
+      org.textContent = `origin: ${node.origin}`;
+      head.appendChild(org);
+    }
+    if (node.vulnclass) {
+      const vc = document.createElement('span');
+      vc.className = 'badge neutral';
+      vc.textContent = node.vulnclass;
+      head.appendChild(vc);
+    }
+    if (node.type === 'intent' && ['blocked', 'exhausted', 'stopped'].includes(node.state)) {
+      const rrBtn = document.createElement('button');
+      rrBtn.type = 'button';
+      rrBtn.className = 'btn primary sm';
+      rrBtn.textContent = 'Rerun this intent';
+      rrBtn.addEventListener('click', () => rerunSingleIntent(node.id, rrBtn));
+      head.appendChild(rrBtn);
+    }
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn ghost sm';
+    closeBtn.style.marginLeft = 'auto';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => {
+      graphState.selectedId = null;
+      renderHorizontalGraph();
+      renderGraphInspector(null);
+    });
+    head.appendChild(closeBtn);
+    box.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'artex-insp-body';
+    body.textContent = node.summary || node.label;
+    box.appendChild(body);
+
+    const incoming = graphState.edges.filter((e) => e.dst === node.id);
+    const outgoing = graphState.edges.filter((e) => e.src === node.id);
+    if (incoming.length || outgoing.length) {
+      const links = document.createElement('div');
+      links.className = 'artex-insp-links';
+      for (const e of incoming.slice(0, 8)) {
+        const pill = document.createElement('span');
+        pill.className = 'program-pill';
+        pill.textContent = `← #${e.src} (${e.rel})`;
+        links.appendChild(pill);
+      }
+      for (const e of outgoing.slice(0, 8)) {
+        const pill = document.createElement('span');
+        pill.className = 'program-pill program-pill--in';
+        pill.textContent = `→ #${e.dst} (${e.rel})`;
+        links.appendChild(pill);
+      }
+      box.appendChild(links);
+    }
+  }
+
+  /* -------------------------------------------- ARTEX Broadcast Board */
+
+  const bcState = {
+    page: 1,
+    size: 25,
+    total: 0,
+    kind: '',
+    state: '',
+    q: '',
+    order: 'desc',
+  };
+
+  let lastBcFetchMs = 0;
+  async function loadBroadcast(pageOverride = null, { force = false } = {}) {
+    const taskId = activeTaskId();
+    const list = byId('artex-broadcast-list');
+    const pager = byId('artex-broadcast-pager');
+    if (!list) return;
+    if (!force && pageOverride === null && Date.now() - lastBcFetchMs < 3000) return;
+    lastBcFetchMs = Date.now();
+    if (!taskId) {
+      list.textContent = '';
+      const empty = document.createElement('div');
+      empty.className = 'artex-chat-empty';
+      empty.textContent = 'Enter a task id to view its Broadcast board.';
+      list.appendChild(empty);
+      if (pager) pager.hidden = true;
+      return;
+    }
+    if (pageOverride !== null) bcState.page = Math.max(1, pageOverride);
+    const params = new URLSearchParams({
+      page: String(bcState.page),
+      size: String(bcState.size),
+      order: bcState.order,
+    });
+    if (bcState.kind) params.set('kind', bcState.kind);
+    if (bcState.state) params.set('state', bcState.state);
+    if (bcState.q) params.set('q', bcState.q);
+
+    try {
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/broadcast?${params.toString()}`, {
+        headers: nexusTokenHeader(),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        list.textContent = '';
+        const err = document.createElement('div');
+        err.className = 'artex-chat-empty';
+        err.textContent = `Broadcast unavailable: ${body.detail || body.error || `HTTP ${res.status}`}`;
+        list.appendChild(err);
+        return;
+      }
+      bcState.total = Number(body.total) || 0;
+      const badge = byId('artex-tab-broadcast-n');
+      if (badge) badge.textContent = String(bcState.total);
+      renderBroadcast(body);
+    } catch (err) {
+      list.textContent = '';
+      const el = document.createElement('div');
+      el.className = 'artex-chat-empty';
+      el.textContent = `Broadcast error: ${err.message}`;
+      list.appendChild(el);
+    }
+  }
+
+  function renderBroadcast(data) {
+    const list = byId('artex-broadcast-list');
+    const pager = byId('artex-broadcast-pager');
+    const info = byId('artex-bc-page-info');
+    const prevBtn = byId('btn-artex-bc-prev');
+    const nextBtn = byId('btn-artex-bc-next');
+    if (!list) return;
+    list.textContent = '';
+
+    const items = Array.isArray(data.items) ? data.items : [];
+    const edges = Array.isArray(data.edges) ? data.edges : [];
+    const refs = data.refs || {};
+    const assets = data.assets || {};
+
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'artex-chat-empty';
+      empty.textContent = 'No broadcast events match these filters.';
+      list.appendChild(empty);
+      if (pager) pager.hidden = true;
+      return;
+    }
+
+    for (const item of items) {
+      const card = document.createElement('article');
+      card.className = `artex-bcard artex-bcard--${item.type}`;
+
+      const head = document.createElement('div');
+      head.className = 'artex-bcard-head';
+      const idB = document.createElement('b');
+      idB.textContent = `#${item.id}`;
+      const kindPill = document.createElement('span');
+      kindPill.className = 'badge neutral';
+      kindPill.textContent = item.type;
+      head.appendChild(idB);
+      head.appendChild(kindPill);
+
+      if (item.state) {
+        const stPill = document.createElement('span');
+        stPill.className = `artex-gnode-state artex-gnode-state--${item.state}`;
+        stPill.textContent = item.state;
+        head.appendChild(stPill);
+      }
+      if (item.origin) {
+        const org = document.createElement('span');
+        org.textContent = `by ${item.origin}`;
+        head.appendChild(org);
+      }
+      if (item.ts) {
+        const ts = document.createElement('span');
+        ts.style.marginLeft = 'auto';
+        ts.textContent = String(item.ts).replace('T', ' ').slice(0, 19);
+        head.appendChild(ts);
+      }
+      if (item.type === 'intent' && ['blocked', 'exhausted', 'stopped'].includes(item.state)) {
+        const rrBtn = document.createElement('button');
+        rrBtn.type = 'button';
+        rrBtn.className = 'artex-pill-btn';
+        rrBtn.textContent = 'Rerun';
+        rrBtn.addEventListener('click', () => rerunSingleIntent(item.id, rrBtn));
+        head.appendChild(rrBtn);
+      }
+      card.appendChild(head);
+
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'artex-bcard-body';
+      bodyEl.textContent = item.summary || item.label;
+      card.appendChild(bodyEl);
+
+      const meta = document.createElement('div');
+      meta.className = 'artex-bcard-meta';
+      const anchored = Array.isArray(assets[item.id]) ? assets[item.id] : [];
+      for (const a of anchored.slice(0, 4)) {
+        const ap = document.createElement('span');
+        ap.className = 'program-pill program-pill--in';
+        ap.textContent = a.label || a.value || a.url || 'asset';
+        meta.appendChild(ap);
+      }
+      const inEdges = edges.filter((e) => e.dst === item.id).slice(0, 3);
+      const outEdges = edges.filter((e) => e.src === item.id).slice(0, 3);
+      for (const e of inEdges) {
+        const r = refs[e.src];
+        const p = document.createElement('span');
+        p.className = 'program-pill';
+        p.textContent = `← #${e.src}${r ? ` ${r.type}` : ''} (${e.rel})`;
+        meta.appendChild(p);
+      }
+      for (const e of outEdges) {
+        const r = refs[e.dst];
+        const p = document.createElement('span');
+        p.className = 'program-pill program-pill--warn';
+        p.textContent = `→ #${e.dst}${r ? ` ${r.type}` : ''} (${e.rel})`;
+        meta.appendChild(p);
+      }
+      if (meta.childElementCount > 0) card.appendChild(meta);
+      list.appendChild(card);
+    }
+
+    const totalPages = Math.max(1, Math.ceil(bcState.total / bcState.size));
+    if (pager) pager.hidden = totalPages <= 1 && bcState.page === 1;
+    if (info) info.textContent = `Page ${bcState.page} / ${totalPages} (${bcState.total} items)`;
+    if (prevBtn) prevBtn.disabled = bcState.page <= 1;
+    if (nextBtn) nextBtn.disabled = bcState.page >= totalPages;
   }
 
   /* ------------------------------------------ Workspace load & SSE stream */
@@ -850,6 +1613,7 @@
       if (!res.ok || !body.ok) return;
       currentProfiles = body.profiles || [];
       currentAgents = body.agents || [];
+      currentModelBreakdown = body.modelBreakdown || [];
       renderFindings(body.findings || []);
       renderCoverage(body.coverage || null);
       renderApprovals(body.approvals || []);
@@ -858,6 +1622,9 @@
         renderSessionsRail(body.sessions);
       }
       renderOverview();
+      updateContinueBanner();
+      if (activeTab === 'graph') loadGraph();
+      if (activeTab === 'broadcast') loadBroadcast();
     } catch (_) {
       /* secondary results refresh is best-effort */
     }
@@ -916,11 +1683,16 @@
       const body = safeParse(ev.data);
       if (!body) return;
       if (openLink && body.openUrl) openLink.href = body.openUrl;
+      if (Array.isArray(body.profiles) && body.profiles.length) currentProfiles = body.profiles;
+      if (Array.isArray(body.agents) && body.agents.length) currentAgents = body.agents;
       renderTelemetry(body.task || null, body.usage || null, body.outcome || null);
       renderApprovals(body.approvals || []);
       renderSessionsRail(body.sessions || []);
       renderEntries(body.messages || [], body.activity || []);
       renderOverview();
+      updateContinueBanner();
+      if (activeTab === 'graph') loadGraph();
+      if (activeTab === 'broadcast') loadBroadcast();
       setStreamIndicator(body.mode === 'sse' ? 'sse' : 'poll');
 
       if (routeEl) {
@@ -951,14 +1723,23 @@
       const act = safeParse(ev.data);
       if (!act) return;
       if (act.session) {
-        liveActivitySessions.add(act.session);
-        if (!currentSessions.some((s) => s.id === act.session)) {
-          renderSessionsRail([
-            ...currentSessions,
-            { id: act.session, group: act.session.startsWith('intent:') ? 'worker' : 'system', label: act.session, state: 'running', tokens: null },
-          ]);
-        } else {
+        if (act.kind === 'result') {
+          liveActivitySessions.delete(act.session);
+          const match = currentSessions.find((s) => s.id === act.session);
+          if (match && match.group === 'worker' && !TERMINAL_SESSION_STATES.has(String(match.state || '').toLowerCase())) {
+            match.state = 'done';
+          }
           renderSessionsRail(currentSessions);
+        } else {
+          liveActivitySessions.add(act.session);
+          if (!currentSessions.some((s) => s.id === act.session)) {
+            renderSessionsRail([
+              ...currentSessions,
+              { id: act.session, group: act.session.startsWith('intent:') ? 'worker' : 'system', label: act.session, state: 'running', tokens: null },
+            ]);
+          } else {
+            renderSessionsRail(currentSessions);
+          }
         }
       }
       if (!act.session || act.session === activeSession) {
@@ -971,6 +1752,9 @@
       if (usage) {
         renderTelemetry(undefined, usage, undefined);
         renderOverview();
+      updateContinueBanner();
+      if (activeTab === 'graph') loadGraph();
+      if (activeTab === 'broadcast') loadBroadcast();
       }
     });
 
@@ -991,18 +1775,28 @@
     es.addEventListener('sessions', (ev) => {
       const payload = safeParse(ev.data);
       if (!payload) return;
+      if (Array.isArray(payload.profiles) && payload.profiles.length) currentProfiles = payload.profiles;
+      if (Array.isArray(payload.agents) && payload.agents.length) currentAgents = payload.agents;
       if (payload.total || payload.outcome) {
         renderTelemetry(undefined, payload.total || undefined, payload.outcome || undefined);
       }
       if (Array.isArray(payload.sessions)) renderSessionsRail(payload.sessions);
+      else renderSessionHeader();
       renderOverview();
+      updateContinueBanner();
+      if (activeTab === 'graph') loadGraph();
+      if (activeTab === 'broadcast') loadBroadcast();
     });
 
     es.addEventListener('task', (ev) => {
       const task = safeParse(ev.data);
       if (task) {
         renderTelemetry(task, undefined, undefined);
+        renderSessionsRail(currentSessions);
         renderOverview();
+      updateContinueBanner();
+      if (activeTab === 'graph') loadGraph();
+      if (activeTab === 'broadcast') loadBroadcast();
       }
     });
 
@@ -1112,6 +1906,7 @@
       if (openLink && body.openUrl) openLink.href = body.openUrl;
       currentProfiles = body.profiles || [];
       currentAgents = body.agents || [];
+      currentModelBreakdown = body.modelBreakdown || [];
       renderFindings(body.findings || []);
       renderCoverage(body.coverage || null);
       renderApprovals(body.approvals || []);
@@ -1119,6 +1914,9 @@
       renderSessionsRail(body.sessions || []);
       renderEntries(body.messages || [], body.activity || []);
       renderOverview();
+      updateContinueBanner();
+      if (activeTab === 'graph') loadGraph();
+      if (activeTab === 'broadcast') loadBroadcast();
 
       if (routeEl) {
         const st = (body.outcome && body.outcome.status) || (body.task && body.task.status) || `#${taskId}`;
@@ -1227,6 +2025,7 @@
     currentCoverage = null;
     currentProfiles = [];
     currentAgents = [];
+    currentModelBreakdown = [];
     renderTelemetry(null, null, null);
     renderSessionsRail([]);
     renderApprovals([]);
@@ -1238,6 +2037,36 @@
     if (repPre) repPre.textContent = 'Load a task and click Refresh report to view the full ARTEX report.';
     setBadge(byId('artex-chat-badge'), 'standby', 'neutral');
     setStatus('Cleared local workspace view.');
+  }
+
+  let proxyCountdownState = { nextRotateAt: null, autoRotate: false, deferredReason: null, ticker: null };
+
+  function renderProxyCountdown() {
+    const el = byId('artex-proxy-countdown');
+    if (!el) return;
+    if (!proxyCountdownState.autoRotate) {
+      el.textContent = 'timer off';
+      el.style.color = '';
+      return;
+    }
+    if (proxyCountdownState.deferredReason) {
+      el.textContent = proxyCountdownState.deferredReason;
+      el.style.color = 'var(--warn, #f5b942)';
+      return;
+    }
+    if (!proxyCountdownState.nextRotateAt) {
+      el.textContent = 'armed';
+      el.style.color = 'var(--ok, #35d39a)';
+      return;
+    }
+    const remSec = Math.max(0, Math.round((new Date(proxyCountdownState.nextRotateAt).getTime() - Date.now()) / 1000));
+    const m = Math.floor(remSec / 60);
+    const s = remSec % 60;
+    el.textContent = `next rotate ${m}m ${String(s).padStart(2, '0')}s`;
+    el.style.color = 'var(--ok, #35d39a)';
+    if (remSec === 0) {
+      refreshProxyState().catch(() => {});
+    }
   }
 
   async function refreshProxyState() {
@@ -1260,7 +2089,7 @@
         const parts = [
           st.lastIp ? `masked · ${st.lastIp}` : 'masked (ARTEX global_proxy active)',
           st.lastMs ? `${st.lastMs}ms` : '',
-          st.autoRotate ? `auto-rotate ${st.intervalMin}m` : '',
+          st.autoRotate ? `timer ${st.intervalMin}m${st.nonInterrupting !== false ? ' (safe)' : ''}` : '',
         ].filter(Boolean);
         el.textContent = parts.join(' · ');
         el.style.color = 'var(--ok, #35d39a)';
@@ -1268,19 +2097,35 @@
         el.textContent = `direct (unmasked · ${body.pool?.live || 0} proven exit(s) ready)`;
         el.style.color = 'var(--warn, #f5b942)';
       }
+      const sel = byId('artex-proxy-interval');
+      if (sel) sel.value = st.autoRotate ? String(st.intervalMin || 15) : '0';
+      const safeCb = byId('artex-proxy-safe');
+      if (safeCb && st.nonInterrupting !== undefined) safeCb.checked = Boolean(st.nonInterrupting);
+      proxyCountdownState.autoRotate = Boolean(st.autoRotate);
+      proxyCountdownState.nextRotateAt = st.nextRotateAt || null;
+      proxyCountdownState.deferredReason = st.deferredReason || null;
+      renderProxyCountdown();
+      if (!proxyCountdownState.ticker) {
+        proxyCountdownState.ticker = setInterval(renderProxyCountdown, 1000);
+      }
     } catch (_) {
       el.textContent = 'status error';
     }
   }
 
-  async function syncArtexProxyAction({ mode = 'auto', rotate = false, autoRotate = undefined, btn = null }) {
+  async function syncArtexProxyAction({ mode = 'auto', rotate = false, autoRotate = undefined, timerOnly = false, btn = null }) {
     const el = byId('artex-proxy-state');
+    const sel = byId('artex-proxy-interval');
+    const safeCb = byId('artex-proxy-safe');
+    const intervalMin = sel ? Number(sel.value) : 15;
+    const nonInterrupting = safeCb ? Boolean(safeCb.checked) : true;
+    const effectiveAutoRotate = autoRotate !== undefined ? autoRotate : (mode === 'off' ? false : intervalMin > 0);
     const orig = btn ? btn.textContent : '';
     if (btn) {
       btn.disabled = true;
       btn.textContent = mode === 'off' ? 'Clearing…' : (rotate ? 'Rotating…' : 'Proving…');
     }
-    if (el) {
+    if (el && !timerOnly) {
       el.textContent = mode === 'off'
         ? 'Clearing ARTEX proxy…'
         : 'Scraping & verifying live exits for ARTEX (5–15s)…';
@@ -1290,7 +2135,15 @@
       const res = await fetch('/api/artex/proxy/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
-        body: JSON.stringify({ mode, rotate, autoRotate, refresh: mode === 'auto' && !rotate }),
+        body: JSON.stringify({
+          mode,
+          rotate,
+          autoRotate: effectiveAutoRotate,
+          intervalMin: intervalMin > 0 ? intervalMin : 15,
+          nonInterrupting,
+          timerOnly,
+          refresh: mode === 'auto' && !rotate && !timerOnly,
+        }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.ok) {
@@ -1301,10 +2154,14 @@
         setStatus(`ARTEX proxy sync failed: ${body.detail || body.error || `HTTP ${res.status}`}`, true);
         return;
       }
-      if (mode === 'off') {
+      if (timerOnly) {
+        setStatus(effectiveAutoRotate
+          ? `IP rotation timer set to every ${intervalMin}m (${nonInterrupting ? 'non-interrupting: waits for quiet gap' : 'immediate'}).`
+          : 'IP auto-rotation timer disabled (current proxy unchanged).');
+      } else if (mode === 'off') {
         setStatus('ARTEX global proxy cleared (direct egress).');
       } else {
-        setStatus(`ARTEX masked via ${body.proxy}${body.ip ? ` (egress ${body.ip}` : ''}${body.ms ? `, ${body.ms} ms)` : (body.ip ? ')' : '')}${body.state?.autoRotate ? ` · auto-rotating every ${body.state.intervalMin}m` : ''}.`);
+        setStatus(`ARTEX masked via ${body.proxy}${body.ip ? ` (egress ${body.ip}` : ''}${body.ms ? `, ${body.ms} ms)` : (body.ip ? ')' : '')}${body.state?.autoRotate ? ` · auto-rotating every ${body.state.intervalMin}m${body.state.nonInterrupting ? ' (non-interrupting)' : ''}` : ''}.`);
       }
       await refreshProxyState();
     } catch (err) {
@@ -1317,10 +2174,48 @@
     }
   }
 
+  async function syncLearningsToNexus() {
+    const taskId = activeTaskId();
+    const btn = byId('btn-artex-learn');
+    if (!taskId) return setStatus('Enter an ARTEX task id before syncing learnings.', true);
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Syncing…';
+    }
+    setStatus(`Parsing ARTEX task #${taskId} facts, endpoints, and coverage into Nexus…`);
+    try {
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/learn`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+        body: JSON.stringify({}),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        setStatus(`Sync learnings failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
+        return;
+      }
+      const l = body.learned || {};
+      setStatus(
+        `Synced task #${taskId} (${body.target}): +${l.assetsAdded || 0} in-scope asset(s), `
+        + `${l.traitsWritten || 0} trait(s) (${(l.notApplicable || []).length} not-applicable, ${(l.covered || []).length} covered), `
+        + `${l.outOfScopeSkipped || 0} out-of-scope skipped.`,
+      );
+    } catch (err) {
+      setStatus(`Sync learnings error: ${err.message}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
   function init() {
     if (!byId('artex-chat-card')) return;
     const streamBtn = byId('btn-artex-chat-stream');
     const loadBtn = byId('btn-artex-chat-load');
+    const learnBtn = byId('btn-artex-learn');
     const sendBtn = byId('btn-artex-chat-send');
     const clearBtn = byId('btn-artex-chat-clear');
     const copyBtn = byId('btn-artex-chat-copy');
@@ -1343,6 +2238,13 @@
 
     if (streamBtn) streamBtn.addEventListener('click', () => toggleStream());
     if (loadBtn) loadBtn.addEventListener('click', () => loadChat());
+    if (learnBtn) learnBtn.addEventListener('click', () => syncLearningsToNexus());
+    const contBtn = byId('btn-artex-continue');
+    const bannerContBtn = byId('btn-artex-banner-continue');
+    const bannerFollowBtn = byId('btn-artex-banner-followup');
+    if (contBtn) contBtn.addEventListener('click', () => continueTaskDirectly({ btn: contBtn }));
+    if (bannerContBtn) bannerContBtn.addEventListener('click', () => continueTaskDirectly({ btn: bannerContBtn }));
+    if (bannerFollowBtn) bannerFollowBtn.addEventListener('click', () => continueTaskDirectly({ asFollowUp: true, btn: bannerFollowBtn }));
     if (sendBtn) sendBtn.addEventListener('click', () => sendPrompt());
     if (clearBtn) clearBtn.addEventListener('click', () => clearChat());
     if (copyBtn) copyBtn.addEventListener('click', () => copyText(input ? input.value.trim() : '', 'prompt'));
@@ -1351,10 +2253,65 @@
     if (conflictsBtn) conflictsBtn.addEventListener('click', () => insertContext('conflicts'));
     if (repRefresh) repRefresh.addEventListener('click', () => loadReport());
     if (repCopy) repCopy.addEventListener('click', () => copyText(currentReportMd, 'report markdown'));
-    if (proxyAutoBtn) proxyAutoBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'auto', autoRotate: true, btn: proxyAutoBtn }));
+    if (proxyAutoBtn) proxyAutoBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'auto', btn: proxyAutoBtn }));
     if (proxyRotateBtn) proxyRotateBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'auto', rotate: true, btn: proxyRotateBtn }));
-    if (proxyOffBtn) proxyOffBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'off', btn: proxyOffBtn }));
+    if (proxyOffBtn) proxyOffBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'off', autoRotate: false, btn: proxyOffBtn }));
+    const proxyIntSel = byId('artex-proxy-interval');
+    const proxySafeCb = byId('artex-proxy-safe');
+    if (proxyIntSel) proxyIntSel.addEventListener('change', () => syncArtexProxyAction({ timerOnly: true }));
+    if (proxySafeCb) proxySafeCb.addEventListener('change', () => syncArtexProxyAction({ timerOnly: true }));
     if (bridgeRefreshBtn) bridgeRefreshBtn.addEventListener('click', () => refreshProxyState());
+
+    /* Exploration graph toolbar */
+    for (const btn of document.querySelectorAll('#artex-graph-filters [data-graph-kind]')) {
+      btn.addEventListener('click', () => {
+        graphState.kindFilter = btn.dataset.graphKind || '';
+        for (const b of document.querySelectorAll('#artex-graph-filters [data-graph-kind]')) {
+          b.classList.toggle('is-active', b === btn);
+        }
+        renderHorizontalGraph();
+      });
+    }
+    const gSearch = byId('artex-graph-search');
+    if (gSearch) gSearch.addEventListener('input', () => { graphState.search = gSearch.value; renderHorizontalGraph(); });
+    if (byId('btn-artex-graph-zin')) byId('btn-artex-graph-zin').addEventListener('click', () => { graphState.zoom = Math.min(1.6, +(graphState.zoom + 0.15).toFixed(2)); renderHorizontalGraph(); });
+    if (byId('btn-artex-graph-zout')) byId('btn-artex-graph-zout').addEventListener('click', () => { graphState.zoom = Math.max(0.55, +(graphState.zoom - 0.15).toFixed(2)); renderHorizontalGraph(); });
+    if (byId('btn-artex-graph-reset')) byId('btn-artex-graph-reset').addEventListener('click', () => { graphState.zoom = 1; graphState.selectedId = null; renderHorizontalGraph(); renderGraphInspector(null); });
+    if (byId('btn-artex-graph-refresh')) byId('btn-artex-graph-refresh').addEventListener('click', () => loadGraph({ force: true }));
+
+    /* Broadcast board toolbar */
+    for (const btn of document.querySelectorAll('#artex-broadcast-kinds [data-bc-kind]')) {
+      btn.addEventListener('click', () => {
+        bcState.kind = btn.dataset.bcKind || '';
+        for (const b of document.querySelectorAll('#artex-broadcast-kinds [data-bc-kind]')) {
+          b.classList.toggle('is-active', b === btn);
+        }
+        loadBroadcast(1);
+      });
+    }
+    const bcStateSel = byId('artex-broadcast-state');
+    if (bcStateSel) bcStateSel.addEventListener('change', () => { bcState.state = bcStateSel.value; loadBroadcast(1); });
+    const bcSearch = byId('artex-broadcast-search');
+    let bcDebounce = null;
+    if (bcSearch) {
+      bcSearch.addEventListener('input', () => {
+        bcState.q = bcSearch.value.trim();
+        clearTimeout(bcDebounce);
+        bcDebounce = setTimeout(() => loadBroadcast(1), 250);
+      });
+    }
+    const bcOrderBtn = byId('btn-artex-broadcast-order');
+    if (bcOrderBtn) {
+      bcOrderBtn.addEventListener('click', () => {
+        bcState.order = bcState.order === 'desc' ? 'asc' : 'desc';
+        bcOrderBtn.textContent = bcState.order === 'desc' ? 'Newest first' : 'Oldest first';
+        loadBroadcast(1);
+      });
+    }
+    if (byId('btn-artex-broadcast-refresh')) byId('btn-artex-broadcast-refresh').addEventListener('click', () => loadBroadcast(null, { force: true }));
+    if (byId('btn-artex-bc-prev')) byId('btn-artex-bc-prev').addEventListener('click', () => loadBroadcast(bcState.page - 1));
+    if (byId('btn-artex-bc-next')) byId('btn-artex-bc-next').addEventListener('click', () => loadBroadcast(bcState.page + 1));
+
     refreshProxyState();
 
     if (chatTask) {
