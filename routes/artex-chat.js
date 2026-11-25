@@ -1484,6 +1484,9 @@ function registerArtexChatRoutes(app, {
 
     /* 1. If paused, resume directly */
     if (!preferFollowUp && status === 'paused') {
+      if (typeof artexUpstream.ensureTaskRotation === 'function') {
+        try { await artexUpstream.ensureTaskRotation(taskId); } catch (_) {}
+      }
       const resumed = await artexUpstream.controlTask(taskId, 'resume');
       if (resumed.ok) {
         try { store.audit('artex.task.continue', { taskId, mode: 'resumed' }); } catch (_) {}
@@ -1501,6 +1504,9 @@ function registerArtexChatRoutes(app, {
     /* 2. If blocked intents exist, batch-rerun them (revives task in place) */
     const blocked = intents.filter((it) => String(it.state || '').toLowerCase() === 'blocked');
     if (!preferFollowUp && blocked.length) {
+      if (typeof artexUpstream.ensureTaskRotation === 'function') {
+        try { await artexUpstream.ensureTaskRotation(taskId); } catch (_) {}
+      }
       const rr = await artexUpstream.rerunBlockedIntents(taskId);
       if (rr.ok && (rr.data?.reopened || 0) > 0) {
         try { store.audit('artex.task.continue', { taskId, mode: 'rerun-blocked', reopened: rr.data.reopened }); } catch (_) {}
@@ -1522,6 +1528,9 @@ function registerArtexChatRoutes(app, {
       .sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
       .slice(0, 3);
     if (!preferFollowUp && rerunnable.length) {
+      if (typeof artexUpstream.ensureTaskRotation === 'function') {
+        try { await artexUpstream.ensureTaskRotation(taskId); } catch (_) {}
+      }
       let reopenedCount = 0;
       let lastErr = null;
       for (const it of rerunnable) {
@@ -1553,7 +1562,12 @@ function registerArtexChatRoutes(app, {
       }
     }
 
-    /* 4. Linked continuation task inheriting source_task_ids=[taskId] with a fresh budget */
+    /* 4. Linked continuation task inheriting source_task_ids=[taskId] with a fresh budget
+          and multi-LLM rotation preserved. Pause the previous running task first so two
+          tasks do not double-burn tokens against the same target simultaneously. */
+    if (status === 'running') {
+      try { await artexUpstream.controlTask(taskId, 'pause'); } catch (_) {}
+    }
     const baseName = String(taskObj.name || `Task #${taskId}`).replace(/\s*\(cont(?:\.\s*\d+)?\)\s*$/i, '').trim();
     const created = await artexUpstream.createTask({
       name: `${baseName} (cont.)`,
@@ -1571,6 +1585,9 @@ function registerArtexChatRoutes(app, {
     }
     const newTaskObj = (created.data && (created.data.task || created.data)) || {};
     const newTaskId = String(newTaskObj.id || newTaskObj.task_id || '');
+    if (newTaskId && typeof artexUpstream.ensureTaskRotation === 'function') {
+      try { await artexUpstream.ensureTaskRotation(newTaskId, { parentTaskId: taskId }); } catch (_) {}
+    }
     try { store.audit('artex.task.continue', { taskId, continuedTaskId: newTaskId, mode: 'linked-continuation' }); } catch (_) {}
     return res.status(201).json({
       ok: true,

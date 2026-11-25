@@ -1051,9 +1051,13 @@
     }
   }
 
+  let continueInFlight = false;
+
   async function continueTaskDirectly({ asFollowUp = false, btn = null } = {}) {
+    if (continueInFlight) return;
     const taskId = activeTaskId();
     if (!taskId) return setStatus('Enter an ARTEX task id before continuing.', true);
+    continueInFlight = true;
     const orig = btn ? btn.textContent : '';
     if (btn) {
       btn.disabled = true;
@@ -1073,17 +1077,53 @@
         setStatus(`Continue failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
         return;
       }
-      setStatus(body.detail || `Continued task #${taskId}.`);
       const nextId = String(body.continuedTaskId || taskId);
+      const switchedTask = nextId !== String(taskId);
       const taskInput = byId('artex-chat-task');
       if (taskInput && nextId) taskInput.value = nextId;
+      const recInput = byId('artex-task-id');
+      if (recInput && nextId) recInput.value = nextId;
       const banner = byId('artex-continue-banner');
       if (banner) banner.hidden = true;
-      stopStream({ quiet: true });
-      startStream();
+
+      /* Always bring the live Sessions terminal into view */
+      if (activeTab !== 'sessions') switchTab('sessions');
+
+      if (switchedTask) {
+        /* Reset stale session pointer from the previous task so the new task's
+           live Planner & Worker frames are never dropped by an old intent id. */
+        activeSession = 'plan';
+        currentSessions = [];
+        currentTask = null;
+        currentOutcome = null;
+        liveActivitySessions.clear();
+        stopStream({ quiet: true });
+        startStream();
+        appendLocalMessage({
+          role: 'system',
+          worker: 'nexus',
+          content: body.detail || `Switched live terminal to continued task #${nextId}.`,
+          at: new Date().toISOString(),
+        });
+      } else {
+        /* In-place revival: keep the current transcript visible instead of wiping it */
+        appendLocalMessage({
+          role: 'system',
+          worker: 'nexus',
+          content: body.detail || `Continued task #${taskId} in place — streaming live updates.`,
+          at: new Date().toISOString(),
+        });
+        if (!activeSource || streamingTaskId !== nextId) {
+          startStream();
+        } else {
+          refreshWorkspaceResults(nextId);
+        }
+      }
+      setStatus(body.detail || `Continued task #${nextId}.`);
     } catch (err) {
       setStatus(`Continue error: ${err.message}`, true);
     } finally {
+      continueInFlight = false;
       if (btn) {
         btn.disabled = false;
         btn.textContent = orig;
@@ -1685,10 +1725,20 @@
       if (openLink && body.openUrl) openLink.href = body.openUrl;
       if (Array.isArray(body.profiles) && body.profiles.length) currentProfiles = body.profiles;
       if (Array.isArray(body.agents) && body.agents.length) currentAgents = body.agents;
+      const sessions = Array.isArray(body.sessions) ? body.sessions : [];
+      const hadInvalidSession = sessions.length > 0 && !sessions.some((s) => s.id === activeSession);
+      if (hadInvalidSession) {
+        const fallbackSess = sessions.find((s) => s.id === 'plan') || sessions[0];
+        activeSession = fallbackSess ? fallbackSess.id : 'plan';
+      }
       renderTelemetry(body.task || null, body.usage || null, body.outcome || null);
       renderApprovals(body.approvals || []);
-      renderSessionsRail(body.sessions || []);
-      renderEntries(body.messages || [], body.activity || []);
+      renderSessionsRail(sessions);
+      if (hadInvalidSession) {
+        selectSession(activeSession);
+      } else {
+        renderEntries(body.messages || [], body.activity || []);
+      }
       renderOverview();
       updateContinueBanner();
       if (activeTab === 'graph') loadGraph();
@@ -1741,6 +1791,12 @@
             renderSessionsRail(currentSessions);
           }
         }
+      }
+      /* If the user is watching a freshly continued task with 0 entries yet, auto-follow
+         the first live session that emits output so the terminal never stays blank. */
+      if (act.session && act.session !== activeSession && renderedKeys.size === 0 && act.kind !== 'usage') {
+        activeSession = act.session;
+        renderSessionsRail(currentSessions);
       }
       if (!act.session || act.session === activeSession) {
         upsertEntry(`act:${act.id || Date.now()}`, act);

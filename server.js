@@ -6380,6 +6380,21 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
   const taskObj = (created.data && (created.data.task || created.data)) || {};
   const taskId = taskObj.id || taskObj.task_id || taskObj.uuid || '';
 
+  /* 0. Belt-and-suspenders: explicitly apply PUT /api/tasks/{id}/llm so ARTEX v0.7.0
+        persists task_llm_profiles + llm_rotate=true even if POST /api/tasks ignores them */
+  let llmRotationApplied = null;
+  if (taskId && typeof artexUpstream.ensureTaskRotation === 'function') {
+    try {
+      const rot = await artexUpstream.ensureTaskRotation(taskId, {
+        llmProfileIds: Array.isArray(llmProfileIds) ? llmProfileIds : null,
+        llmRotate: typeof llmRotate === 'boolean' ? llmRotate : null,
+      });
+      if (rot && !rot.skipped) {
+        llmRotationApplied = { ok: Boolean(rot.ok), llmProfileIds: rot.llmProfileIds, llmRotate: rot.llmRotate };
+      }
+    } catch (_) {}
+  }
+
   /* 1. Filter and push ONLY strictly in-scope assets */
   let assetsPushed = 0;
   let assetsFilteredOut = 0;
