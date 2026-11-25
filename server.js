@@ -6316,7 +6316,7 @@ app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
 
 app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
   const defaultTimeout = Number(process.env.ARTEX_TASK_TIMEOUT_SECONDS) || 14400;
-  const { scanId, focus = '', goal = '', pushAssets = true, timeoutSeconds, programSlug = '', programConstraints = '' } = req.body || {};
+  const { scanId, focus = '', goal = '', pushAssets = true, timeoutSeconds, programSlug = '', programConstraints = '', llmProfileIds = null, llmRotate = null } = req.body || {};
   if (!scanId || typeof scanId !== 'string') {
     return res.status(400).json({ ok: false, error: 'INVALID_SCAN_ID' });
   }
@@ -6367,6 +6367,8 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
     description: taskDescription,
     goal: String(goal || '').trim() || bundle.goal,
     timeoutSeconds: effectiveTimeout,
+    llmProfileIds: Array.isArray(llmProfileIds) ? llmProfileIds : null,
+    llmRotate: typeof llmRotate === 'boolean' ? llmRotate : null,
   });
   if (!created.ok) {
     return res.status(created.status >= 400 ? created.status : 502).json({

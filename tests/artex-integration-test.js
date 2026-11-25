@@ -271,6 +271,8 @@ function waitHealth(port) {
       ARTEX_BRIDGE_TOKEN: BRIDGE_TOKEN,
       ARTEX_URL: `http://127.0.0.1:${artexPort}`,
       ARTEX_TOKEN,
+      ARTEX_LLM_PROFILE_IDS: '34,37',
+      ARTEX_LLM_ROTATE: '1',
       NEXUS_ALLOW_MOCK_TOOLS: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -316,8 +318,13 @@ function waitHealth(port) {
     const unauthHandoff = await reqJson(nexusPort, 'POST', '/api/artex/handoff', { scanId });
     check('POST /api/artex/handoff requires X-Nexus-Token', unauthHandoff.status === 401);
     const handoff = await reqJson(nexusPort, 'POST', '/api/artex/handoff', { scanId, focus: 'gaps' }, { 'x-nexus-token': API_TOKEN });
-    check('POST /api/artex/handoff creates ARTEX task and pushes assets',
-      handoff.status === 201 && String(handoff.json.link.taskId) === '42' && handoff.json.assetsPushed >= 2,
+    check('POST /api/artex/handoff creates ARTEX task with multi-LLM rotation and pushes assets',
+      handoff.status === 201
+        && String(handoff.json.link.taskId) === '42'
+        && handoff.json.assetsPushed >= 2
+        && Array.isArray(handoff.json.task.llm_profile_ids)
+        && handoff.json.task.llm_profile_ids.join(',') === '34,37'
+        && handoff.json.task.llm_rotate === true,
       JSON.stringify(handoff.json));
 
     /* 6. GET /api/artex/tasks and GET /api/artex/tasks/42/reconcile */

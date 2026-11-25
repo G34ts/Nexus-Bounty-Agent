@@ -1614,6 +1614,36 @@ function registerArtexChatRoutes(app, {
     } catch (_) {}
     return res.json({ ok: true, proposal: updated.proposal });
   });
+
+  /* Update a task's ordered LLM profile chain and multi-LLM worker rotation flag. */
+  app.put('/api/artex/tasks/:id/llm', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const body = req.body || {};
+    const rawIds = Array.isArray(body.llmProfileIds)
+      ? body.llmProfileIds
+      : (Array.isArray(body.llm_profile_ids) ? body.llm_profile_ids : []);
+    const ids = [...new Set(rawIds.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 8);
+    if (!ids.length) {
+      return res.status(400).json({ ok: false, error: 'INVALID_PROFILES', detail: 'llmProfileIds must contain at least one positive profile id' });
+    }
+    const rotate = Boolean(body.llmRotate ?? body.llm_rotate) && ids.length >= 2;
+    const upd = await artexUpstream.setTaskLlm(taskId, { llmProfileIds: ids, llmRotate: rotate });
+    try {
+      store.audit('artex.task.llm', { taskId, llmProfileIds: ids, llmRotate: rotate, ok: Boolean(upd.ok), status: upd.status || 0 });
+    } catch (_) {}
+    if (!upd.ok) {
+      return res.status(upd.status >= 400 ? upd.status : 502).json({
+        ok: false,
+        error: upd.error,
+        detail: upd.detail,
+      });
+    }
+    return res.json({ ok: true, taskId, llmProfileIds: ids, llmRotate: rotate, data: upd.data || null });
+  }));
 }
 
 module.exports = { registerArtexChatRoutes };
