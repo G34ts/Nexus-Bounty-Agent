@@ -189,7 +189,71 @@ Split into clean browser modules loaded with `defer` in `public/index.html` (sha
 
 ---
 
-## Phase 4 — Execution Sequence & Verification Checklist (For Next Tuesday)
+## Phase 4 — High-ROI Complementary Capabilities (Niche Bounty Add-Ons)
+
+Ordered from fastest/highest cost-savings to deepest discovery power. Each sub-phase is standalone, zero new npm dependencies, and ships with its own offline test file.
+
+### 4.1 Target Recon Scratchpad (Shared with ARTEX via MCP)
+- **Why:** Lets the operator jot human intuition once per target (e.g. test account names, custom CSRF header names, out-of-band quirks, known dead paths) so every future ARTEX task inherits it automatically without re-prompting.
+- **Files:**
+  - `database/db.js` — add nullable `operator_notes TEXT` column (safe `ALTER TABLE` migration) on `targets` (or JSON file `config/target-notes.json` redacted through `lib/redact.js`, max 8 KB per target, explicitly warns never to paste raw secrets).
+  - `routes/scope.js` or `routes/profile.js` — `GET/PUT /api/targets/:id/notes` (`X-Nexus-Token` on `PUT`, scrubbed via `lib/redact.js`).
+  - `lib/mcp-bridge.js` & `server.js` (`buildTargetProfilePayload`) — include `operatorNotes` in `nexus_target_profile` output.
+  - `public/index.html` & `public/app.js` — compact collapsible **Target scratchpad** textarea on the Console/ARTEX Coverage preview.
+- **Tests:** `tests/target-notes-test.js` (redaction, 8 KB cap, auth enforcement, surfaced in `nexus_target_profile`).
+
+### 4.2 ARTEX Burn-Rate & Stall Watchdog
+- **Why:** Prevents runaway tasks from burning millions of tokens on a WAF dead-end or looping worker before hitting the wall-clock timeout.
+- **Files:**
+  - `routes/artex-stream.js` (or `routes/artex-chat.js`) — compute rolling `tokensPerMin` from sequential `usage` snapshots and track per-worker consecutive `tool_use` calls without a new finding/fact (`stallThreshold`, default `15`). Emit `event: watchdog` `{ tokensPerMin, stalledWorkers: [...], budgetPct }` over the existing SSE stream.
+  - `lib/artex-client.js` — add `controlTask(taskId, action)` (`POST /api/tasks/:id/control` for `pause` / `resume` / `stop`).
+  - `routes/artex-chat.js` — `POST /api/artex/tasks/:id/control` (protected by `X-Nexus-Token`, audited as `artex.control`).
+  - `public/artex-chat.js` — display live `tok/min` in the telemetry strip + subtle warning pill on stalled workers + **Pause / Resume** pill button in the session pane header.
+- **Tests:** extend `tests/artex-chat-test.js` with mock stall detection, `tokensPerMin`, and `POST .../control` auth & forwarding.
+
+### 4.3 New-Deploy JS & Route Diff Watcher ("Send Only New Surface to ARTEX")
+- **Why:** First-to-report wins bug bounties; handing *only* newly deployed JS routes, endpoints, and feature flags since the last scan cuts ARTEX token burn by ~80–90%.
+- **Files:**
+  - `lib/surface-diff.js` — compares two scans of the same target (`currentScanId` vs `previousScanId`): diffs live hosts, discovered endpoints, mined JS chunks/routes (`lib/js-mine.js`), and injectable parameters, returning `{ addedHosts, addedEndpoints, addedPoints, removedEndpoints, summary }`.
+  - `routes/artex-handoff.js` — `GET /api/scans/:id/surface-diff` + add `focus: 'new-deploy'` in `lib/artex-client.js` (`FOCUS_GOALS['new-deploy']`) so `POST /api/artex/handoff` can push *only* newly deployed endpoints + a delta-focused Opus/Sonnet goal.
+  - `public/index.html` & `public/app.js` — add **`New deploy delta (only new routes)`** option to `#artex-focus-select` and display `+N new endpoints since last scan` in Coverage preview.
+- **Tests:** `tests/surface-diff-test.js` (multi-scan delta computation, empty-delta handling, `focus: 'new-deploy'` handoff bundle generation).
+
+### 4.4 OpenAPI / Swagger / GraphQL Schema Extractor
+- **Why:** Feeds exact API operations, HTTP methods, body schemas, and ID parameters directly into Nexus's surface ledger and `nexus_scan_surface` so ARTEX workers don't waste turns guessing field names or mutations.
+- **Files:**
+  - `lib/schema-mine.js` — pure parser for OpenAPI 3.x / Swagger 2.0 JSON and GraphQL introspection responses (`__schema.types`, queries, mutations, input args); flags object-ID routes (`/{id}`, `/{userId}`, `/{orderId}`) as BOLA/IDOR candidates. Strict bounded size (max 2 MB) and SSRF/scope-checked before any fetch.
+  - `lib/pipeline-runner.js` (or `lib/js-mine.js`) — trigger automatically when crawled endpoints match `/openapi\.json|swagger\.json|v[23]\/api-docs|\/graphql/i`.
+  - `lib/mcp-bridge.js` — include extracted `apiOperations` summary (capped cleanly) in `nexus_scan_surface`.
+- **Tests:** `tests/schema-mine-test.js` (OpenAPI 3, Swagger 2, GraphQL introspection fixtures, IDOR-candidate tagging, oversized payload cap).
+
+### 4.5 Visual Role Access Matrix (IDOR / BOLA / BFLA Heatmap)
+- **Why:** Automates cross-account authorization diffing across `{anon, userA, userB, admin}` and highlights exact BOLA/BFLA anomalies visually before handing them to ARTEX or Proof Lab.
+- **Files:**
+  - `lib/auth-matrix.js` — bounded replay runner (reuses `lib/scripts/roles.js` + scope firewall + private egress guard from Phase 1: **refuses public proxies!**) comparing status code, normalized body length, and top-level JSON keys across configured roles. Flags `bola_suspect` (`userB` gets `200` matching `userA`'s structure on an object-ID path) and `bfla_suspect` (`userA`/`anon` matches `admin` `200`).
+  - `routes/auth-matrix.js` — `POST /api/auth-matrix/run` (`X-Nexus-Token`, capped max endpoints & request budget, redacts all cookies/tokens before returning rows).
+  - `public/index.html`, `public/app.css`, `public/app.js` — compact matrix table in the Console/Scripts view with one-click **"Open in Proof Lab"** or **"Send flagged rows to ARTEX"**.
+- **Tests:** `tests/auth-matrix-test.js` (local loopback mock server testing BOLA, BFLA, clean 403 isolation, public-proxy refusal, and cookie redaction).
+
+### 4.6 Correlated OOB Callback Inbox
+- **Why:** Correlates blind SSRF, blind XXE, and async webhook callbacks on `NEXUS_OOB_DOMAIN` back to the exact `(scanId, endpoint, param, ARTEX intentId)` that generated the token, turning blind hits into Proof Lab evidence.
+- **Files:**
+  - `lib/oob-inbox.js` — lightweight token registry + ingestion store (`config/.cache/oob-events.json` or SQLite table `oob_events`), mapping generated nonce tokens → `{ scanId, target, endpoint, param, artexTaskId, artexIntentId, createdAt }` and storing incoming redacted callback metadata (`protocol`, `sourceIp`, `path`, `receivedAt`).
+  - `routes/oob-inbox.js` — `GET /api/oob/events`, `POST /api/oob/webhook` (token-authenticated receiver for self-hosted OOB forwarder / Interactsh poller), `POST /api/oob/tokens` (generate correlated nonce).
+  - `public/index.html` & `public/app.js` — compact **OOB Inbox** card with live badge count & one-click attach to Proof Lab.
+- **Tests:** `tests/oob-inbox-test.js` (token generation, callback correlation, secret redaction, unknown-token handling).
+
+### 4.7 Platform Export Presets + CVSS 3.1 / CWE Auto-Tagger
+- **Why:** Cuts final writeup formatting time to seconds with platform-native sections and a pre-submit exclusion sanity check.
+- **Files:**
+  - `lib/report-presets.js` — deterministic CWE lookup table by normalized `vulnclass` / `family`, pure CVSS 3.1 base-score calculator from vector string (`CVSS:3.1/AV:N/AC:L/...`), and platform Markdown templates for **YesWeHack**, **HackerOne**, **Bugcrowd**, and **Intigriti**.
+  - `lib/writeup-export.js` — accept `?platform=yeswehack|hackerone|bugcrowd|intigriti` and run a pre-export checklist verifying no finding violates the active program's excluded classes.
+  - `public/index.html` & `public/app.js` — platform dropdown + CVSS vector badge in the Report **Writeup builder** card.
+- **Tests:** `tests/report-presets-test.js` (CVSS 3.1 vector math verified against FIRST.org reference vectors, CWE mapping, all 4 platform templates, exclusion gate check).
+
+---
+
+## Phase 5 — Execution Sequence & Verification Checklist (For Next Tuesday)
 
 When resuming next Tuesday, execute in this exact order (one clean commit per completed phase/sub-phase):
 
@@ -198,9 +262,10 @@ When resuming next Tuesday, execute in this exact order (one clean commit per co
    - Run baseline check: `node tests/artex-chat-test.js`, `node tests/artex-ui-test.js`, `node tests/program-intake-llm-test.js`
 2. **Execute Phase 1** (Private Egress Presets + Auth-Traffic OPSEC Guard) → verify `tests/egress-profiles-test.js` + `tests/artex-chat-test.js` + `tests/artex-ui-test.js` → commit & push.
 3. **Execute Phase 2** (One-Click ARTEX → Nexus Proof Lab Promotion) → verify `tests/artex-promote-test.js` + `tests/proof-lab-test.js` + `tests/artex-ui-test.js` → live-test promotion on a real ARTEX finding → commit & push.
-4. **Execute Phase 3** (Modularization: 3A → 3B → 3C → 3D) → verify affected tests after each sub-phase, then run the full `cmd /c "npm test"` (all 134+ chained suites, 0 failures) → commit & push.
-5. **Final Live Verification:**
+4. **Execute Phase 3** (Modularization: 3A → 3B → 3C → 3D) → verify affected tests after each sub-phase, then run full `cmd /c "npm test"` → commit & push.
+5. **Execute Phase 4** (High-ROI Add-Ons: 4.1 Scratchpad → 4.2 Burn-Rate/Stall Watchdog → 4.3 New-Deploy JS Diff → 4.4 OpenAPI/GraphQL Extractor → 4.5 Role Access Matrix → 4.6 OOB Inbox → 4.7 Platform Export Presets) → one commit & test gate per sub-phase → full `cmd /c "npm test"` at the end.
+6. **Final Live Verification:**
    - Verify Nexus (`127.0.0.1:3000`) + WSL2 ARTEX (`127.0.0.1:8787`) live end-to-end:
-     - Private egress profile test + sync to ARTEX
+     - Private egress profile test + sync to ARTEX (and public-proxy auth refusal check)
      - Promote 1 ARTEX finding → opens Proof Lab pre-filled → remains `unreviewed` until operator confirms
-     - Full ARTEX live SSE terminal + results tabs + Edge layout check (`1440px` & `760px`).
+     - Full ARTEX live SSE terminal + burn-rate/watchdog + results tabs + Edge layout check (`1440px` & `760px`).
