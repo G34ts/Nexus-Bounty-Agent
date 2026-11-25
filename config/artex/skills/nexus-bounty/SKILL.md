@@ -65,6 +65,10 @@ Every vulnerability recorded in ARTEX must include:
 - If you observe a gap in a Nexus script (missed edge case, new false-positive guard, or better precondition), inspect it with `nexus_script_catalog({"id": "<scriptId>", "includeSource": true})` and stage a concise, evidence-backed proposal via `nexus_script_propose`.
 
 ## Multi-model cost discipline (Fable-5.1 policy)
-- Normal operations run on hybrid multi-model routing (`Sonnet-5.5` default for workers/pentest/retest, `Opus 5.5` for planner/mainagent, `Haiku-5.5` for goals/reporter/auto).
+- Normal operations run on hybrid multi-model routing (`Gemini 4 Neon` default for workers/pentest/retest, `Opus[1m]` for planner/mainagent, `Gemini 3.8 Flash` for goals/reporter/auto).
 - Profile `Fable-5.1` (`Claude Platform - Fable 5.1 (Complex Only)`) is reserved **STRICTLY AND ONLY** for a single, unusually complicated exploitation/chaining problem that requires deep, concentrated reasoning in one focused subtask (e.g., via `spawn_task` with `llm_profile_id` when normal models are stuck on a verified complex chain).
 - **NEVER** select `Fable-5.1` for routine recon, surface enumeration, passive checks, reporting, or parallel multi-worker exploration.
+
+## Autonomous continuity (do NOT self-pause)
+- **NEVER call `ask_operator` to pause a worker intent just because test credentials, self-registration, or an internal account are unavailable.**
+- Instead, record a concise `fact` documenting the auth boundary (e.g., *"no self-registration on `e.target.com`; authenticated paths require operator-provided credentials"*), immediately close the intent as `done` (or pivot to unauthenticated attack surface), and keep the task running smoothly without stalling or pausing.

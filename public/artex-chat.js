@@ -1026,9 +1026,10 @@
     }
     const status = String((currentOutcome && currentOutcome.status) || (currentTask && (currentTask.status || currentTask.state)) || '').toLowerCase();
     const blockedCount = currentSessions.filter((s) => String(s.state || '').toLowerCase() === 'blocked').length;
+    const pausedCount = currentSessions.filter((s) => String(s.state || '').toLowerCase() === 'paused').length;
     const exhaustedCount = currentSessions.filter((s) => ['exhausted', 'stopped', 'failed'].includes(String(s.state || '').toLowerCase())).length;
     const needsContinue = ['timeout', 'timed_out', 'paused', 'stopped', 'failed', 'error', 'interrupted', 'cancelled'].includes(status)
-      || blockedCount > 0;
+      || blockedCount > 0 || pausedCount > 0;
 
     if (!needsContinue) {
       banner.hidden = true;
@@ -1040,13 +1041,15 @@
         ? `Task #${taskId} timed out — ready to continue directly`
         : status === 'paused'
           ? `Task #${taskId} is paused`
-          : blockedCount > 0
-            ? `Task #${taskId} has ${blockedCount} interrupted / blocked intent(s)`
-            : `Task #${taskId} stopped (${status})`;
+          : pausedCount > 0
+            ? `Task #${taskId} has ${pausedCount} paused worker intent(s)`
+            : blockedCount > 0
+              ? `Task #${taskId} has ${blockedCount} interrupted / blocked intent(s)`
+              : `Task #${taskId} stopped (${status})`;
     }
     if (detailEl) {
-      detailEl.textContent = exhaustedCount > 0 || blockedCount > 0
-        ? `${blockedCount} blocked · ${exhaustedCount} exhausted/stopped intent(s). Click Continue directly to revive in place (keeps all discovered facts & assets), or start a fresh 4h linked continuation.`
+      detailEl.textContent = (pausedCount > 0 || exhaustedCount > 0 || blockedCount > 0)
+        ? `${pausedCount} paused · ${blockedCount} blocked · ${exhaustedCount} exhausted intent(s). Click Continue directly to reopen in place (keeps this task & terminal intact).`
         : 'Click Continue directly to resume right where it left off without losing any discovered graph nodes.';
     }
   }
@@ -1089,7 +1092,11 @@
       /* Always bring the live Sessions terminal into view */
       if (activeTab !== 'sessions') switchTab('sessions');
 
-      if (switchedTask) {
+      if (body.mode === 'already-running') {
+        /* Task is already live — do not touch the active stream or wipe any terminal output */
+        setStatus(body.detail || `Task #${taskId} is already active.`);
+        if (!activeSource) startStream();
+      } else if (switchedTask) {
         /* Reset stale session pointer from the previous task so the new task's
            live Planner & Worker frames are never dropped by an old intent id. */
         activeSession = 'plan';

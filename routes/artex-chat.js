@@ -1521,10 +1521,11 @@ function registerArtexChatRoutes(app, {
       }
     }
 
-    /* 3. If exhausted or stopped intents exist (e.g. after timeout settlement),
-          reopen up to the latest 3 to revive the task in place with full graph intact */
+    /* 3. If paused, exhausted, stopped, or blocked intents exist (e.g. a worker
+          called ask_operator or hit a timeout), reopen up to the latest 3 IN PLACE
+          so the active task never disappears or spawns a colliding duplicate. */
     const rerunnable = intents
-      .filter((it) => ['exhausted', 'stopped', 'blocked'].includes(String(it.state || '').toLowerCase()))
+      .filter((it) => ['paused', 'exhausted', 'stopped', 'blocked'].includes(String(it.state || '').toLowerCase()))
       .sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
       .slice(0, 3);
     if (!preferFollowUp && rerunnable.length) {
@@ -1539,33 +1540,46 @@ function registerArtexChatRoutes(app, {
         else lastErr = rr.detail || rr.error;
       }
       if (reopenedCount > 0) {
-        try { store.audit('artex.task.continue', { taskId, mode: 'rerun-exhausted', reopened: reopenedCount }); } catch (_) {}
+        try { store.audit('artex.task.continue', { taskId, mode: 'rerun-in-place', reopened: reopenedCount }); } catch (_) {}
         return res.json({
           ok: true,
           taskId,
           continuedTaskId: taskId,
-          mode: 'rerun-exhausted',
+          mode: 'rerun-in-place',
           reopenedCount,
-          detail: `Reopened ${reopenedCount} interrupted/exhausted intent(s) and revived task #${taskId} in place (all discovered facts & assets kept).`,
+          detail: `Reopened ${reopenedCount} paused/interrupted intent(s) on task #${taskId} in place (same task & terminal kept).`,
         });
       }
-      /* If ARTEX refuses in-place revival (e.g. hard terminal timeout), fall through to linked continuation */
-      if (lastErr && status === 'running') {
+      if (lastErr && (status === 'running' || status === 'created')) {
         return res.json({
           ok: true,
           taskId,
           continuedTaskId: taskId,
           mode: 'already-running',
           reopenedCount: 0,
-          detail: `Task #${taskId} is already running.`,
+          detail: `Task #${taskId} is already active — keeping live stream attached.`,
         });
       }
     }
 
-    /* 4. Linked continuation task inheriting source_task_ids=[taskId] with a fresh budget
-          and multi-LLM rotation preserved. Pause the previous running task first so two
-          tasks do not double-burn tokens against the same target simultaneously. */
-    if (status === 'running') {
+    /* 3b. Never spawn a colliding duplicate task when the current task is still
+           actively running (ARTEX uses status='created' or 'running' for live tasks)
+           unless the operator explicitly clicked "Fresh 4h continuation" (asFollowUp). */
+    const hasActiveIntents = intents.some((it) => ['open', 'running', 'in_progress', 'claimed'].includes(String(it.state || '').toLowerCase()));
+    if (!preferFollowUp && (status === 'running' || status === 'created' || hasActiveIntents)) {
+      return res.json({
+        ok: true,
+        taskId,
+        continuedTaskId: taskId,
+        mode: 'already-running',
+        reopenedCount: 0,
+        detail: `Task #${taskId} is already active (${status || 'running'}) — keeping the live terminal attached without spawning a duplicate task.`,
+      });
+    }
+
+    /* 4. Linked continuation task (only for terminal/stopped tasks or explicit asFollowUp).
+          Pause the previous running task first so two tasks do not collide on the target. */
+    if (status === 'running' || status === 'created') {
       try { await artexUpstream.controlTask(taskId, 'pause'); } catch (_) {}
     }
     const baseName = String(taskObj.name || `Task #${taskId}`).replace(/\s*\(cont(?:\.\s*\d+)?\)\s*$/i, '').trim();
