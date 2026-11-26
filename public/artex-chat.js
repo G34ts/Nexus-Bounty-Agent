@@ -852,7 +852,106 @@
         det.appendChild(pre);
         card.appendChild(det);
       }
+
+      /* Phase 2: One-click promote to Nexus Proof Lab (uses .artex-pill-btn, NEVER .btn,
+         because Findings tab starts [hidden] and artex-ui-test enforces all .btn visible). */
+      const actionsRow = document.createElement('div');
+      actionsRow.className = 'artex-finding-top';
+      actionsRow.style.marginTop = '8px';
+      const promoteBtn = document.createElement('button');
+      promoteBtn.type = 'button';
+      promoteBtn.className = 'artex-pill-btn';
+      promoteBtn.textContent = 'Verify in Proof Lab';
+      const conflictSlot = document.createElement('div');
+      promoteBtn.addEventListener('click', () => {
+        void promoteArtexFinding(f, { forceConflict: false, btn: promoteBtn, conflictSlot });
+      });
+      actionsRow.appendChild(promoteBtn);
+      card.appendChild(actionsRow);
+      card.appendChild(conflictSlot);
+
       host.appendChild(card);
+    }
+  }
+
+  async function promoteArtexFinding(finding, { forceConflict = false, btn = null, conflictSlot = null } = {}) {
+    const taskId = activeTaskId();
+    const fid = finding && (finding.id || finding.findingId);
+    if (!taskId || !fid) {
+      setStatus('Missing task id or ARTEX finding id for promotion.', true);
+      return;
+    }
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Promoting…';
+    }
+    if (conflictSlot) conflictSlot.textContent = '';
+    try {
+      const scanId = byId('artex-scan-select')?.value || '';
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/findings/${encodeURIComponent(fid)}/promote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+        body: JSON.stringify({ scanId: scanId || undefined, forceConflict: Boolean(forceConflict) }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (res.status === 409 && body.error === 'CONFLICT_REFUTED') {
+        const cf = body.conflictingFinding || {};
+        setStatus(`Promotion blocked: matches refuted Nexus finding #${cf.id || '?'}.`, true);
+        if (conflictSlot) {
+          const box = document.createElement('div');
+          box.className = 'artex-ws-box';
+          box.style.marginTop = '8px';
+          const msg = document.createElement('p');
+          msg.className = 'artex-finding-summary';
+          msg.textContent = `Conflict: Nexus already marked finding #${cf.id || '?'} as ${cf.technical_assessment || cf.triage || 'refuted'}${cf.review_reason ? ` (${cf.review_reason})` : ''}.`;
+          box.appendChild(msg);
+          const row = document.createElement('div');
+          row.className = 'artex-finding-top';
+          if (cf.id) {
+            const openPrior = document.createElement('button');
+            openPrior.type = 'button';
+            openPrior.className = 'artex-pill-btn';
+            openPrior.textContent = `Open prior #${cf.id}`;
+            openPrior.addEventListener('click', () => {
+              if (typeof window.nexusOpenFinding === 'function') {
+                window.nexusOpenFinding(cf.id, { tab: 'overview' });
+              }
+            });
+            row.appendChild(openPrior);
+          }
+          const overrideBtn = document.createElement('button');
+          overrideBtn.type = 'button';
+          overrideBtn.className = 'artex-pill-btn';
+          overrideBtn.textContent = 'Promote anyway (unverified)';
+          overrideBtn.addEventListener('click', () => {
+            void promoteArtexFinding(finding, { forceConflict: true, btn: overrideBtn, conflictSlot });
+          });
+          row.appendChild(overrideBtn);
+          box.appendChild(row);
+          conflictSlot.appendChild(box);
+        }
+        return;
+      }
+      if (!res.ok || !body.ok) {
+        setStatus(`Promote failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
+        return;
+      }
+      const nf = body.finding || {};
+      if (btn && nf.id) btn.textContent = `Open in Proof Lab (#${nf.id})`;
+      setStatus(body.created
+        ? `Promoted ARTEX finding #${fid} -> Nexus #${nf.id} as unreviewed candidate. Opening Proof Lab…`
+        : `Linked ARTEX finding #${fid} to existing Nexus #${nf.id}. Opening Proof Lab…`);
+      if (nf.id && typeof window.nexusOpenFinding === 'function') {
+        window.nexusOpenFinding(nf.id, { tab: 'proof', replayDraft: body.replayDraft || null });
+      }
+    } catch (err) {
+      setStatus(`Promote error: ${err.message}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        if (btn.textContent === 'Promoting…') btn.textContent = orig;
+      }
     }
   }
 

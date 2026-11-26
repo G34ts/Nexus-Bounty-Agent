@@ -4393,11 +4393,20 @@ const PAGES = {
     renderDrawerBody();
   }
 
-  async function openFinding(id, trigger) {
+  async function openFinding(id, trigger, opts = {}) {
     state.drawerId = id;
     state.drawerFocus = trigger || document.activeElement;
     state.drawer = null;
-    state.proofLab = { running: false, result: null, error: null };
+    const initialTab = (opts && typeof opts.tab === 'string' && opts.tab) ? opts.tab : 'overview';
+    const draft = (opts && opts.replayDraft && typeof opts.replayDraft === 'object') ? opts.replayDraft : null;
+    const prefillParams = draft
+      ? JSON.stringify({
+        path: draft.path || '/',
+        method: draft.method || 'GET',
+        ...(draft.body ? { body: draft.body } : {}),
+      }, null, 2)
+      : undefined;
+    state.proofLab = { running: false, result: null, error: null, replayDraft: draft, params: prefillParams };
     const drawer = $('finding-drawer');
     const backdrop = $('drawer-backdrop');
     backdrop.hidden = false;
@@ -4406,7 +4415,7 @@ const PAGES = {
     drawer.classList.add('open');
     $('drawer-body').replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Loading…' })));
     $('drawer-copy').disabled = true;
-    setDrawerTab('overview');
+    setDrawerTab(initialTab);
     try {
       state.drawer = await api(`/api/findings/${id}`);
       renderDrawer();
@@ -4420,6 +4429,7 @@ const PAGES = {
       ));
     }
   }
+  window.nexusOpenFinding = (id, opts = {}) => openFinding(id, null, opts);
 
   function closeFinding() {
     const drawer = $('finding-drawer');
@@ -4521,6 +4531,15 @@ async function saveReview(id) {
 
 function proofLabSection(finding) {
     const lab = state.proofLab || {};
+    let artexDraft = lab.replayDraft || null;
+    if (!artexDraft && finding && finding.raw_proof) {
+      try {
+        const parsed = JSON.parse(finding.raw_proof);
+        if (parsed && parsed.source === 'artex' && parsed.replayRequest) {
+          artexDraft = parsed.replayRequest;
+        }
+      } catch (_) { /* ignore */ }
+    }
     const templates = [...(state.script.list || [])].sort((a, b) => a.name.localeCompare(b.name));
     const candidateScript = String(finding.template_id || '').replace(/^script:/, '');
     const selectedId = lab.templateId || (templates.some((tpl) => tpl.id === candidateScript) ? candidateScript : '');
@@ -4538,10 +4557,18 @@ function proofLabSection(finding) {
       renderDrawerBody();
     });
 
+    const defaultParams = artexDraft
+      ? JSON.stringify({
+        path: artexDraft.path || '/',
+        method: artexDraft.method || 'GET',
+        ...(artexDraft.body ? { body: artexDraft.body } : {}),
+      }, null, 2)
+      : '{}';
+
     const params = h('textarea', {
       class: 'input', id: 'proof-params', rows: '4', spellcheck: 'false',
       placeholder: '{"path":"/api/profile","param":"id"}',
-      text: lab.params || '{}',
+      text: lab.params || defaultParams,
     });
     params.addEventListener('input', () => { state.proofLab.params = params.value; });
 
@@ -4570,7 +4597,20 @@ function proofLabSection(finding) {
       ['Outcome', `${diff.outcome} · ${diff.findings} finding(s) · ${diff.requests} request(s)`],
     ] : [];
 
+    const draftLines = artexDraft ? [
+      `${artexDraft.method || 'GET'} ${artexDraft.url || artexDraft.path || ''}${artexDraft.status ? `  (HTTP ${artexDraft.status})` : ''}`,
+      ...Object.entries(artexDraft.headers || {}).map(([k, v]) => `${k}: ${v}`),
+      ...(artexDraft.body ? ['', artexDraft.body] : []),
+    ].join('\n') : '';
+
     return h('div', null,
+      artexDraft ? h('div', { class: 'drawer-section' },
+        h('details', { class: 'drawer-details', open: 'open' },
+          h('summary', { text: `ARTEX captured request (redacted · ${artexDraft.source || 'artex'})` }),
+          h('pre', { class: 'rawpre', text: draftLines.slice(0, 6000) }),
+          h('p', { class: 'drawer-note', text: 'Promoted as unreviewed candidate (not reportable until confirmed in Proof Lab or human review). Sensitive headers are redacted.' })
+        )
+      ) : null,
       h('div', { class: 'drawer-section' },
         h('h3', { text: 'Proof Lab' }),
         h('p', { class: 'drawer-note', text: 'Run one technique against this endpoint. The run attaches an experiment with the baseline and any control the template emits; it does not create a second finding.' }),
