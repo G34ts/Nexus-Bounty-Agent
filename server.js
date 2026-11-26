@@ -76,6 +76,7 @@ const cveRef = require('./lib/cve-reference');
 const proxyPool = require('./lib/proxy-pool');
 const egressProfiles = require('./lib/egress-profiles');
 const surfaceDiff = require('./lib/surface-diff');
+const schemaMine = require('./lib/schema-mine');
 const scopeTargets = require('./lib/scope-targets');
 const scopePresets = require('./lib/scope-presets');
 const cveCatalog = require('./lib/cve-catalog');
@@ -5533,6 +5534,17 @@ function buildScanSurfacePayload(scanId, { kind = '', limit = 60 } = {}) {
     } catch (_) { /* ignore malformed artifact */ }
   }
 
+  let apiOperations = [];
+  const schemaFile = path.join(LOG_DIR, `${scan.id}.schemas.json`);
+  if (fs.existsSync(schemaFile)) {
+    try {
+      const sDoc = JSON.parse(fs.readFileSync(schemaFile, 'utf8'));
+      if (sDoc && Array.isArray(sDoc.operations)) {
+        apiOperations = sDoc.operations.slice(0, maxRows);
+      }
+    } catch (_) { /* ignore malformed schema artifact */ }
+  }
+
   return {
     scan: {
       id: scan.id,
@@ -5542,10 +5554,13 @@ function buildScanSurfacePayload(scanId, { kind = '', limit = 60 } = {}) {
     liveHosts,
     endpoints,
     points,
+    apiOperations,
     counts: {
       liveHosts: liveHosts.length,
       endpoints: endpoints.length,
       points: points.length,
+      apiOperations: apiOperations.length,
+      bolaCandidates: apiOperations.filter((o) => o && o.bolaCandidate).length,
       surface: surfaceCounts,
     },
   };
@@ -6348,6 +6363,56 @@ app.get('/api/scans/:id/surface-diff', (req, res) => {
   });
   return res.json({ ok: true, scanId: scan.id, ...diff });
 });
+
+/* Phase 4.4: Extract OpenAPI / Swagger / GraphQL operations from inline JSON or
+   a scope/SSRF-vetted URL, optionally persisting to <scanId>.schemas.json for MCP. */
+app.post('/api/schemas/extract', asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const scanId = typeof body.scanId === 'string' ? body.scanId.trim() : '';
+  let result;
+  if (body.schema !== undefined) {
+    result = schemaMine.parseSchemaPayload(body.schema, {
+      baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '',
+      endpointUrl: typeof body.endpointUrl === 'string' ? body.endpointUrl.trim() : '/graphql',
+    });
+  } else if (typeof body.url === 'string' && body.url.trim()) {
+    result = await schemaMine.extractFromUrl(body.url.trim(), {
+      assertPublicHost,
+      scopeCheck: (u) => {
+        try {
+          const h = new URL(u).hostname.toLowerCase();
+          if (isOutOfScope(h)) return { ok: false, reason: `${h} is out of scope` };
+          return scopeTargets.allows(u);
+        } catch (_) {
+          return { ok: false, reason: 'invalid URL' };
+        }
+      },
+    });
+  } else {
+    return res.status(400).json({ ok: false, error: 'SCHEMA_OR_URL_REQUIRED', detail: 'Provide schema JSON or url' });
+  }
+
+  if (!result.ok) {
+    const code = result.error === 'SCHEMA_TOO_LARGE' ? 413 : (result.error === 'OUT_OF_SCOPE' || result.error === 'SSRF_BLOCKED' ? 403 : 400);
+    return res.status(code).json(result);
+  }
+
+  let persistedForScan = null;
+  if (scanId && /^[a-zA-Z0-9_-]{4,64}$/.test(scanId) && store.getScan(scanId)) {
+    try {
+      fs.writeFileSync(path.join(LOG_DIR, `${scanId}.schemas.json`), JSON.stringify({
+        extractedAt: new Date().toISOString(),
+        format: result.format,
+        title: result.title,
+        totalOperations: result.totalOperations,
+        bolaCandidateCount: result.bolaCandidateCount,
+        operations: result.operations,
+      }, null, 2), 'utf8');
+      persistedForScan = scanId;
+    } catch (_) {}
+  }
+  return res.json({ ...result, persistedForScan });
+}));
 
 app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
   const scanId = String(req.params.id || '');
