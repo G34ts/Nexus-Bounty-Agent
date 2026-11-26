@@ -5191,9 +5191,46 @@ function renderDrawerBody() {
     return { ...options, ports: [...ports].join(',') };
   }
 
+  function parseTargetHost(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return '';
+    try {
+      const u = /^https?:\/\//i.test(s) ? new URL(s) : new URL(`https://${s}`);
+      return u.hostname.replace(/\.+$/, '');
+    } catch (_) {
+      return s.replace(/^https?:\/\//i, '').split(/[/?#:]/)[0].replace(/\.+$/, '');
+    }
+  }
+
+  function filterSeedsForTargetHost(seeds, targetRaw) {
+    const list = Array.isArray(seeds) ? seeds : [];
+    const tHost = parseTargetHost(targetRaw);
+    const kept = [];
+    const dropped = [];
+    for (const raw of list) {
+      const u = String(raw || '').trim();
+      if (!u) continue;
+      if (u.includes('*')) { dropped.push(u); continue; }
+      const sHost = parseTargetHost(u);
+      if (!sHost || (tHost && sHost !== tHost && !sHost.endsWith(`.${tHost}`))) {
+        dropped.push(u);
+        continue;
+      }
+      kept.push(u);
+    }
+    return { kept, dropped };
+  }
+
   async function startScanFor(target) {
     try {
       const options = collectOptions();
+      if (Array.isArray(options.seedUrls) && options.seedUrls.length && target?.apex_domain) {
+        const filtered = filterSeedsForTargetHost(options.seedUrls, target.apex_domain);
+        options.seedUrls = filtered.kept;
+        if (filtered.dropped.length) {
+          toast(`Skipped ${filtered.dropped.length} seed URL${filtered.dropped.length === 1 ? '' : 's'} outside ${target.apex_domain} scope.`);
+        }
+      }
       await preflightFamilies(options.includeTags);
       const result = await api('/api/scan/start', {
         method: 'POST',
@@ -5265,6 +5302,13 @@ function renderDrawerBody() {
 
       let options = mergeSeeds(collectOptions(), seeds);
       options = mergePorts(options, port);
+      if (Array.isArray(options.seedUrls) && options.seedUrls.length && target?.apex_domain) {
+        const filtered = filterSeedsForTargetHost(options.seedUrls, target.apex_domain);
+        options.seedUrls = filtered.kept;
+        if (filtered.dropped.length) {
+          toast(`Skipped ${filtered.dropped.length} seed URL${filtered.dropped.length === 1 ? '' : 's'} outside ${target.apex_domain} scope.`);
+        }
+      }
 
       await preflightFamilies(options.includeTags);
 
@@ -5346,8 +5390,10 @@ function renderDrawerBody() {
     if (scan.target) setVal('target', scan.target);
     if ($('wildcard')) $('wildcard').checked = Boolean(scan.wildcard);
     if ($('scope-exact')) $('scope-exact').checked = Boolean(scan.scopeExact);
-    if ($('seed') && Array.isArray(scan.seedUrls) && scan.seedUrls.length) {
-      $('seed').value = scan.seedUrls.join('\n');
+    if ($('seed') && Array.isArray(scan.seedUrls)) {
+      const targetForSeeds = scan.target || ($('target') ? $('target').value.trim() : '');
+      const cleanSeeds = filterSeedsForTargetHost(scan.seedUrls, targetForSeeds).kept;
+      $('seed').value = cleanSeeds.join('\n');
     }
     setVal('rate', scan.rateLimit);
     setVal('max-endpoints', scan.maxEndpoints);

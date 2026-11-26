@@ -70,6 +70,8 @@ function registerArtexChatRoutes(app, {
       poeLevel: Number(f.poe_level) || 0,
       endpoint: f.endpoint || f.url ? (typeof artexUpstream.scrub === 'function' ? artexUpstream.scrub(String(f.endpoint || f.url), 300) : String(f.endpoint || f.url).slice(0, 300)) : null,
       summary: typeof artexUpstream.scrub === 'function' ? artexUpstream.scrub(String(f.summary || f.description || ''), 1200) : String(f.summary || f.description || '').slice(0, 1200),
+      evidence: f.evidence ? (typeof artexUpstream.scrub === 'function' ? artexUpstream.scrub(typeof f.evidence === 'string' ? f.evidence : JSON.stringify(f.evidence), 4000) : String(f.evidence).slice(0, 4000)) : null,
+      ts: f.ts || f.created_at || null,
     }));
   }
 

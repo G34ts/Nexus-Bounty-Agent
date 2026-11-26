@@ -4714,6 +4714,7 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
 }
 .artex-model-pill--fable { border-color: rgba(244, 114, 182, 0.55); background: rgba(244, 114, 182, 0.14); color: #f9a8d4; }
 .artex-model-pill--opus { border-color: rgba(255, 177, 94, 0.45); background: rgba(255, 177, 94, 0.12); color: #ffc88a; }
+.artex-model-pill--neon { border-color: rgba(34, 211, 238, 0.55); background: rgba(34, 211, 238, 0.13); color: #67e8f9; }
 .artex-model-pill--sonnet { border-color: rgba(88, 166, 255, 0.45); background: rgba(88, 166, 255, 0.12); color: #8cc5ff; }
 .artex-model-pill--haiku { border-color: rgba(53, 211, 154, 0.45); background: rgba(53, 211, 154, 0.12); color: #6ee7b7; }
 

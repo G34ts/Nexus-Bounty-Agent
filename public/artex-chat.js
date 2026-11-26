@@ -181,8 +181,9 @@
     const m = String(modelName || '').toLowerCase();
     if (m.includes('fable')) return 'artex-session-pill artex-model-pill--fable';
     if (m.includes('opus')) return 'artex-session-pill artex-model-pill--opus';
+    if (m.includes('neon')) return 'artex-session-pill artex-model-pill--neon';
     if (m.includes('sonnet')) return 'artex-session-pill artex-model-pill--sonnet';
-    if (m.includes('haiku')) return 'artex-session-pill artex-model-pill--haiku';
+    if (m.includes('flash') || m.includes('haiku')) return 'artex-session-pill artex-model-pill--haiku';
     return 'artex-session-pill';
   }
 
@@ -832,6 +833,25 @@
         sum.textContent = f.summary;
         card.appendChild(sum);
       }
+      if (f.evidence) {
+        let pocText = String(f.evidence);
+        try {
+          const parsed = JSON.parse(pocText);
+          if (parsed && typeof parsed === 'object' && parsed.poc) {
+            pocText = `${parsed.by ? `[${parsed.by}]\n` : ''}${parsed.poc}`;
+          }
+        } catch (_) { /* raw evidence string */ }
+        const det = document.createElement('details');
+        det.className = 'artex-finding-evidence';
+        const s = document.createElement('summary');
+        s.textContent = 'Evidence / PoC';
+        const pre = document.createElement('pre');
+        pre.className = 'artex-chat-msg-body';
+        pre.textContent = pocText;
+        det.appendChild(s);
+        det.appendChild(pre);
+        card.appendChild(det);
+      }
       host.appendChild(card);
     }
   }
@@ -1004,11 +1024,49 @@
     if (tabName === 'report' && !currentReportMd && activeTaskId()) {
       loadReport();
     }
+    if ((tabName === 'findings' || tabName === 'coverage' || tabName === 'overview') && activeTaskId()) {
+      refreshWorkspaceResults({ force: tabName === 'findings' || tabName === 'coverage' });
+    }
     if (tabName === 'graph' && activeTaskId()) {
       loadGraph();
     }
     if (tabName === 'broadcast' && activeTaskId()) {
       loadBroadcast();
+    }
+  }
+
+  let workspaceSyncInFlight = false;
+  let lastWorkspaceSyncAt = 0;
+
+  async function refreshWorkspaceResults({ force = false } = {}) {
+    const taskId = activeTaskId();
+    if (!taskId || workspaceSyncInFlight) return;
+    const now = Date.now();
+    if (!force && now - lastWorkspaceSyncAt < 6000) return;
+    workspaceSyncInFlight = true;
+    lastWorkspaceSyncAt = now;
+    try {
+      const res = await fetch(
+        `/api/artex/tasks/${encodeURIComponent(taskId)}/workspace?session=${encodeURIComponent(activeSession)}`,
+        { headers: nexusTokenHeader() },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) return;
+      if (Array.isArray(body.profiles) && body.profiles.length) currentProfiles = body.profiles;
+      if (Array.isArray(body.agents) && body.agents.length) currentAgents = body.agents;
+      if (Array.isArray(body.modelBreakdown)) currentModelBreakdown = body.modelBreakdown;
+      if (Array.isArray(body.findings)) renderFindings(body.findings);
+      if (body.coverage !== undefined) renderCoverage(body.coverage || null);
+      if (Array.isArray(body.approvals)) renderApprovals(body.approvals);
+      if (body.task || body.usage || body.outcome) {
+        renderTelemetry(body.task || undefined, body.usage || undefined, body.outcome || undefined);
+      }
+      renderOverview();
+      updateContinueBanner();
+    } catch (_) {
+      /* background sync: keep live stream undisturbed */
+    } finally {
+      workspaceSyncInFlight = false;
     }
   }
 
@@ -1763,6 +1821,9 @@
       const count = (body.activity || []).filter((a) => a.kind !== 'usage').length + (body.messages || []).length;
       setBadge(badge, body.mode === 'sse' ? 'live SSE' : 'live poll', 'ok');
       setStatus(`Streaming ARTEX task #${taskId} (${count} trace event(s) in ${activeSession}).`);
+      /* Hydrate Findings, Coverage & Model breakdown right after SSE connects so
+         those tabs never stay empty while live SSE is active. */
+      refreshWorkspaceResults({ force: true });
     });
 
     es.addEventListener('message', (ev) => {
@@ -1842,6 +1903,10 @@
       if (Array.isArray(payload.agents) && payload.agents.length) currentAgents = payload.agents;
       if (payload.total || payload.outcome) {
         renderTelemetry(undefined, payload.total || undefined, payload.outcome || undefined);
+        const reportedFindings = Number(payload.outcome && payload.outcome.findings && payload.outcome.findings.total) || 0;
+        if (reportedFindings !== currentFindings.length || activeTab === 'findings' || activeTab === 'coverage') {
+          refreshWorkspaceResults({ force: reportedFindings !== currentFindings.length });
+        }
       }
       if (Array.isArray(payload.sessions)) renderSessionsRail(payload.sessions);
       else renderSessionHeader();

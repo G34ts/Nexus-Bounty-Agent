@@ -34,6 +34,7 @@ config/research/proposals.json
 config/tools.json
 # assessment output for this install
 security-reports/
+backups/
 *.sqlite
 .DS_Store
 Thumbs.db

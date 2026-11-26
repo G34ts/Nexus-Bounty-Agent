@@ -347,6 +347,8 @@ const SAMPLE_YWH_JSON = {
     assert(merged.inScope.assets.some((a) => a.identifier === 'm.dana.id'), 'm.dana.id must remain in-scope');
     assert(merged.inScope.assets.some((a) => a.identifier === 'mgs-gw.dana.id'), 'mgs-gw.dana.id must remain in-scope');
     assert(merged.scanSettings.target === 'm.dana.id', `expected primary target m.dana.id, got ${merged.scanSettings.target}`);
+    assert(merged.scanSettings.seedUrls.includes('https://m.dana.id'), 'seedUrls must include primary host m.dana.id');
+    assert(!merged.scanSettings.seedUrls.some((u) => u.includes('mgs-gw.dana.id')), `sibling mgs-gw.dana.id must not be seeded under target m.dana.id: ${JSON.stringify(merged.scanSettings.seedUrls)}`);
     assert(merged.scanSettings.scopeExact === true && merged.scanSettings.wildcard === false, 'must force exact-host-only when parent wildcard is out-of-scope');
     assert(!merged.outOfScope.hosts.includes('*.dana.id'), '*.dana.id must NOT remain in outOfScope.hosts');
     assert(merged.outOfScope.shadowedWildcards.includes('*.dana.id'), '*.dana.id should be tracked in shadowedWildcards');
@@ -391,6 +393,101 @@ const SAMPLE_YWH_JSON = {
     assert(finalScopeJson.outOfScope.includes('*.gov') && finalScopeJson.outOfScope.includes('localhost'), 'protected defaults must stay');
     assert(scopeTargets.allowsHost('m.dana.id').ok === true, 'm.dana.id must be allowed by enforced scope-targets');
     assert(scopeTargets.allowsHost('other.dana.id').ok === false, 'other.dana.id must be denied by enforced scope-targets');
+  });
+
+  await test('handles YesWeHack mid-label globs (swiss-backup*.infomaniak.com) and schemeless paths (manager.infomaniak.com/v3/*) cleanly without invalid seeds', async () => {
+    const infoJson = {
+      title: 'Infomaniak Bug Bounty Program',
+      slug: 'infomaniak-bug-bounty-program',
+      bounty: true,
+      scopes: [
+        { scope: 'login.infomaniak.com', scope_type: 'web-application', bounty: true },
+        { scope: 'manager.infomaniak.com/v3/*', scope_type: 'web-application', bounty: true },
+        { scope: 'swiss-backup*.infomaniak.com', scope_type: 'web-application', bounty: true },
+        { scope: 'storage*.infomaniak.com', scope_type: 'web-application', bounty: true },
+        { scope: 'kdrive.infomaniak.com/app/*/preview/*', scope_type: 'web-application', bounty: true },
+        { scope: '*.infomaniak.com', scope_type: 'web-application', bounty: true },
+        { scope: 'www.swisstransfer.com', scope_type: 'web-application', bounty: true },
+      ],
+      out_of_scope: [],
+      rules: 'Respect scope and rate limits. Do not perform DoS.',
+    };
+
+    const parsed = intake.parseYesWeHackProgramJson(infoJson, 'https://yeswehack.com/programs/infomaniak-bug-bounty-program');
+    const { recommendation } = intake.buildDeterministicRecommendation({ structured: parsed });
+    const merged = intake.mergeRecommendations(recommendation, {
+      inScope: {
+        seedUrls: [
+          'https://swiss-backup*.infomaniak.com',
+          'https://storage*.infomaniak.com',
+          'https://login.infomaniak.com',
+          'https://manager.infomaniak.com/v3/*',
+        ],
+      },
+      /* Simulate LLM picking subdomain target even though *.infomaniak.com is in scope */
+      scanSettings: { target: 'login.infomaniak.com' },
+    });
+
+    assert(merged.scanSettings.target === 'infomaniak.com', `with *.infomaniak.com in scope and sibling seeds, target should promote to infomaniak.com, got ${merged.scanSettings.target}`);
+    assert(!merged.scanSettings.target.includes('*'), `target must never contain '*': ${merged.scanSettings.target}`);
+    assert(merged.scanSettings.seedUrls.every((u) => !u.includes('*')), `seedUrls must never contain '*': ${JSON.stringify(merged.scanSettings.seedUrls)}`);
+    assert(merged.scanSettings.seedUrls.includes('https://login.infomaniak.com'), 'concrete host seed must stay');
+    assert(merged.scanSettings.seedUrls.includes('https://manager.infomaniak.com/v3'), 'schemeless path glob should trim to concrete prefix seed');
+    assert(!merged.scanSettings.seedUrls.some((u) => u.includes('swisstransfer.com')), 'cross-apex host should not pollute infomaniak.com seedUrls');
+
+    /* Verify scope-targets classifies & matches mid-label globs and schemeless path globs accurately */
+    const applied = intake.applyProgramRecommendation({
+      recommendation: merged,
+      scopeTargets,
+      programPolicyModule: programPolicy,
+      scopeFilePath: path.join(tmpDir, 'scope-info.json'),
+    });
+    assert(applied.ok && applied.applied.scopeEnforced === true, 'Infomaniak scope should be enforced');
+    const sbEntry = applied.applied.importedEntries.find((e) => e.raw === 'swiss-backup*.infomaniak.com');
+    const stEntry = applied.applied.importedEntries.find((e) => e.raw === 'storage*.infomaniak.com');
+    assert(sbEntry && sbEntry.type === 'WILDCARD' && sbEntry.glob === 'swiss-backup*.infomaniak.com', 'mid-label glob must classify as WILDCARD with glob');
+    assert(stEntry && stEntry.type === 'WILDCARD' && stEntry.glob === 'storage*.infomaniak.com', 'second mid-label glob must not be deduplicated away');
+    assert(scopeTargets.hostMatches(sbEntry, 'swiss-backup01.infomaniak.com') === true, 'glob must match swiss-backup01.infomaniak.com');
+    assert(scopeTargets.hostMatches(sbEntry, 'evil.infomaniak.com') === false, 'glob must not match unrelated subdomain');
+    const mgrEntry = applied.applied.importedEntries.find((e) => e.raw === 'manager.infomaniak.com/v3/*');
+    assert(mgrEntry && mgrEntry.type === 'URL' && mgrEntry.host === 'manager.infomaniak.com' && mgrEntry.path === '/v3', 'schemeless URL glob must classify cleanly');
+    assert(scopeTargets.urlMatches(mgrEntry, 'https://manager.infomaniak.com/v3/accounts/1') === true, 'URL glob must match /v3/accounts/1');
+    assert(scopeTargets.urlMatches(mgrEntry, 'https://manager.infomaniak.com/v1/legacy') === false, 'URL glob must reject /v1/legacy');
+  });
+
+  await test('prevents SEED_OUT_OF_SCOPE when sibling subdomains exist without a parent *.domain wildcard (discrete subdomain program)', async () => {
+    const discreteJson = {
+      title: 'Infomaniak Discrete Subdomains',
+      slug: 'infomaniak-discrete',
+      bounty: true,
+      scopes: [
+        { scope: 'login.infomaniak.com', scope_type: 'web-application', bounty: true },
+        { scope: 'ksuite.infomaniak.com', scope_type: 'web-application', bounty: true },
+        { scope: 'shop.infomaniak.com', scope_type: 'web-application', bounty: true },
+        { scope: 'swiss-backup*.infomaniak.com', scope_type: 'web-application', bounty: true },
+        { scope: 'storage*.infomaniak.com', scope_type: 'web-application', bounty: true },
+        { scope: '*.kdrive.infomaniak.com', scope_type: 'web-application', bounty: true },
+      ],
+      out_of_scope: [],
+      rules: 'Respect scope and rate limits.',
+    };
+
+    const parsed = intake.parseYesWeHackProgramJson(discreteJson, 'https://yeswehack.com/programs/infomaniak-discrete');
+    const { recommendation } = intake.buildDeterministicRecommendation({ structured: parsed });
+    assert(recommendation.scanSettings.target === 'login.infomaniak.com', `must pick concrete in-scope host login.infomaniak.com (not unauthorized apex infomaniak.com), got ${recommendation.scanSettings.target}`);
+    assert(recommendation.scanSettings.seedUrls.includes('https://login.infomaniak.com'), 'login.infomaniak.com seed must stay');
+    assert(!recommendation.scanSettings.seedUrls.some((u) => u.includes('ksuite.infomaniak.com') || u.includes('shop.infomaniak.com')), `sibling subdomains must not leak into login.infomaniak.com seedUrls: ${JSON.stringify(recommendation.scanSettings.seedUrls)}`);
+
+    /* Even if LLM merges sibling seedUrls while target stays login.infomaniak.com, they are stripped */
+    const merged = intake.mergeRecommendations(recommendation, {
+      inScope: { seedUrls: ['https://login.infomaniak.com', 'https://ksuite.infomaniak.com', 'https://shop.infomaniak.com'] },
+      scanSettings: { target: 'login.infomaniak.com' },
+    });
+    assert(merged.scanSettings.target === 'login.infomaniak.com', 'target must stay login.infomaniak.com without *.infomaniak.com');
+    assert(merged.scanSettings.seedUrls.every((u) => {
+      const h = new URL(u).hostname;
+      return h === 'login.infomaniak.com' || h.endsWith('.login.infomaniak.com');
+    }), `every seed must pass validateDiscoveredHost against target: ${JSON.stringify(merged.scanSettings.seedUrls)}`);
   });
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
