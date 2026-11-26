@@ -17,7 +17,7 @@ const assert = require('node:assert');
 
 const net = require('node:net');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(__dirname, '..', 'lib', 'scope-firewall.js'), 'utf8');
 
 function grab(name) {
   const start = SRC.indexOf(`function ${name}(`);

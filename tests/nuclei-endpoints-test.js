@@ -14,7 +14,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(__dirname, '..', 'lib', 'endpoint-funnel.js'), 'utf8')
+  + '\n'
+  + fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
 
 function grab(name) {
   const start = SRC.indexOf(`function ${name}(`);
