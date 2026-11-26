@@ -5728,6 +5728,8 @@ function buildTargetProfilePayload({ scanId = '', target: targetInput = '', prog
       knownWafGaps: waf.summary(),
     },
     architecture: hasArch ? architecture : null,
+    operatorNotes: targetRecord.operator_notes ? String(targetRecord.operator_notes) : null,
+    operatorNotesUpdatedAt: targetRecord.operator_notes_updated_at || null,
     traits: targetTraits,
   };
 }
@@ -8478,6 +8480,38 @@ app.post('/api/plan/preview', (req, res) => {
 /* Deleting a target is the only destructive data operation the console offers.
    It removes the target's evidence, findings, scans and assets in one
    transaction, because `experiments` has no FK cascade. */
+app.get('/api/targets/:id/notes', (req, res) => {
+  const rec = store.getTargetNotes(Number(req.params.id));
+  if (!rec) return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+  return res.json({ ok: true, ...rec });
+});
+
+app.put('/api/targets/:id/notes', (req, res) => {
+  const targetId = Number(req.params.id);
+  const rawNotes = req.body && typeof req.body.notes === 'string' ? req.body.notes : '';
+  if (Buffer.byteLength(rawNotes, 'utf8') > 8192) {
+    return res.status(413).json({ ok: false, error: 'NOTES_TOO_LARGE', detail: 'Operator notes must be 8 KB or less.' });
+  }
+  try {
+    const saved = store.setTargetNotes(targetId, rawNotes);
+    if (!saved) return res.status(404).json({ ok: false, error: 'TARGET_NOT_FOUND' });
+    try {
+      store.audit('target.notes.update', {
+        targetId: saved.targetId,
+        apexDomain: saved.apexDomain,
+        bytes: Buffer.byteLength(saved.notes, 'utf8'),
+        redacted: saved.redacted,
+      });
+    } catch (_) {}
+    return res.json({ ok: true, ...saved });
+  } catch (err) {
+    if (err && err.code === 'NOTES_TOO_LARGE') {
+      return res.status(413).json({ ok: false, error: 'NOTES_TOO_LARGE', detail: err.message });
+    }
+    return res.status(400).json({ ok: false, error: 'NOTES_SAVE_FAILED', detail: String(err.message || err).slice(0, 200) });
+  }
+});
+
 app.delete('/api/targets/:id', (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
   if (targetId === null) return res.status(400).json({ ok: false, error: 'INVALID_TARGET_ID' });

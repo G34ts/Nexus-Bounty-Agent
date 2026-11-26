@@ -1283,6 +1283,16 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
             <div class="artex-preview" id="artex-preview">
               <div class="empty"><span>Pick a completed scan to see the headline, gaps and reportable count.</span></div>
             </div>
+            <details class="egress-adv" id="artex-scratchpad-box" style="margin-top:10px">
+              <summary>Target scratchpad (shared with ARTEX via MCP)</summary>
+              <p class="hint">Jot operator intuition once per target (test account IDs, CSRF headers, dead paths). Automatically shared via <code>nexus_target_profile</code> and redacted before saving. Never paste raw passwords or live session tokens.</p>
+              <textarea class="input" id="target-notes-input" rows="4" spellcheck="false" maxlength="8192"
+                        placeholder="e.g. Tenant header: X-Org-Id. Account A = user_101, Account B = user_202. /legacy/php is static mirror."></textarea>
+              <div class="artex-finding-top" style="margin-top:6px">
+                <button class="artex-pill-btn" id="btn-target-notes-save" type="button">Save scratchpad</button>
+                <span class="hint" id="target-notes-status">Select a scan to load target notes.</span>
+              </div>
+            </details>
           </div>
         </section>
       </div>

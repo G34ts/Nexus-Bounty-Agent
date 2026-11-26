@@ -1682,10 +1682,12 @@ const PAGES = {
       const current = select.value;
       select.replaceChildren(h('option', { value: '', text: scans.length ? 'Pick a scan' : 'No scans recorded' }));
       for (const scan of scans) {
-        select.append(h('option', {
+        const opt = h('option', {
           value: scan.id,
           text: `${scan.id} · ${scan.target || scan.target_id || 'target'} · ${scan.status || 'unknown'}`,
-        }));
+        });
+        if (scan.target_id) opt.dataset.targetId = String(scan.target_id);
+        select.append(opt);
       }
       if (current && scans.some((scan) => scan.id === current)) {
         select.value = current;
@@ -1694,8 +1696,61 @@ const PAGES = {
         if (latestDone) select.value = latestDone.id;
       }
       loadArtexPrograms().catch(() => {});
+      loadTargetScratchpad().catch(() => {});
     } catch (err) {
       select.replaceChildren(h('option', { value: '', text: `Scan list failed: ${err.message}` }));
+    }
+  }
+
+  function selectedArtexTargetId() {
+    const sel = $('artex-scan-select');
+    const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+    return opt && opt.dataset && opt.dataset.targetId ? Number(opt.dataset.targetId) : null;
+  }
+
+  async function loadTargetScratchpad() {
+    const input = $('target-notes-input');
+    const st = $('target-notes-status');
+    if (!input) return;
+    const tid = selectedArtexTargetId();
+    if (!tid) {
+      input.value = '';
+      if (st) st.textContent = 'Select a scan to load target notes.';
+      return;
+    }
+    try {
+      const body = await api(`/api/targets/${tid}/notes`);
+      input.value = body.notes || '';
+      if (st) {
+        st.textContent = body.updatedAt
+          ? `${body.apexDomain} · saved ${new Date(body.updatedAt).toLocaleString()}`
+          : `${body.apexDomain} · no notes saved yet`;
+      }
+    } catch (err) {
+      if (st) st.textContent = `Could not load notes: ${err.message}`;
+    }
+  }
+
+  async function saveTargetScratchpad() {
+    const input = $('target-notes-input');
+    const st = $('target-notes-status');
+    const tid = selectedArtexTargetId();
+    if (!tid || !input) {
+      toast('Pick a scan first to attach target notes.', true);
+      return;
+    }
+    try {
+      const body = await api(`/api/targets/${tid}/notes`, {
+        method: 'PUT',
+        body: JSON.stringify({ notes: input.value }),
+      });
+      input.value = body.notes || '';
+      if (st) {
+        st.textContent = `${body.apexDomain} · saved${body.redacted ? ' (secrets redacted)' : ''}`;
+      }
+      toast(body.redacted ? 'Scratchpad saved (detected secrets were redacted).' : 'Target scratchpad saved & shared with ARTEX.');
+    } catch (err) {
+      toast(`Scratchpad save failed: ${err.body?.detail || err.message}`, true);
     }
   }
 
@@ -7188,7 +7243,11 @@ function renderDrawerBody() {
   $('btn-artex-bundle')?.addEventListener('click', () => copyArtexBundle());
   $('btn-artex-handoff')?.addEventListener('click', () => handoffToArtex());
   $('artex-program-select')?.addEventListener('change', (e) => renderArtexProgramGuard(e.target.value));
-  $('artex-scan-select')?.addEventListener('change', () => loadArtexPrograms().catch(() => {}));
+  $('artex-scan-select')?.addEventListener('change', () => {
+    loadArtexPrograms().catch(() => {});
+    loadTargetScratchpad().catch(() => {});
+  });
+  $('btn-target-notes-save')?.addEventListener('click', () => { void saveTargetScratchpad(); });
   $('btn-artex-tasks')?.addEventListener('click', () => loadArtexTasks());
   $('btn-artex-reconcile')?.addEventListener('click', () => reconcileArtexTask());
   $('btn-artex-reconstruct')?.addEventListener('click', () => loadArtexReconstruct());

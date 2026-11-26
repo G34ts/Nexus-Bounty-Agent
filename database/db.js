@@ -240,8 +240,14 @@ try {
   if (!columns.includes('default_ports')) {
     db.exec("ALTER TABLE targets ADD COLUMN default_ports TEXT NOT NULL DEFAULT ''");
   }
+  if (!columns.includes('operator_notes')) {
+    db.exec("ALTER TABLE targets ADD COLUMN operator_notes TEXT NOT NULL DEFAULT ''");
+  }
+  if (!columns.includes('operator_notes_updated_at')) {
+    db.exec('ALTER TABLE targets ADD COLUMN operator_notes_updated_at TEXT');
+  }
 } catch (err) {
-  console.warn(`[db] could not add targets.default_ports: ${err.message}`);
+  console.warn(`[db] could not migrate targets columns: ${err.message}`);
 }
 
 /* A scan's options are the record of what the operator selected. Without them a
@@ -921,6 +927,38 @@ const api = {
 
   listTargets() {
     return q.listTargets.all();
+  },
+
+  getTargetNotes(id) {
+    const row = api.getTarget(Number(id));
+    if (!row) return null;
+    return {
+      targetId: row.id,
+      apexDomain: row.apex_domain,
+      notes: String(row.operator_notes || ''),
+      updatedAt: row.operator_notes_updated_at || null,
+    };
+  },
+
+  setTargetNotes(id, rawNotes = '') {
+    const row = api.getTarget(Number(id));
+    if (!row) return null;
+    const raw = String(rawNotes ?? '');
+    if (Buffer.byteLength(raw, 'utf8') > 8192) {
+      throw Object.assign(new Error('Target scratchpad notes exceed the 8 KB limit.'), { code: 'NOTES_TOO_LARGE' });
+    }
+    const redactor = require('../lib/redact');
+    const cleaned = redactor.scrub(raw);
+    const updatedAt = new Date().toISOString();
+    db.prepare('UPDATE targets SET operator_notes = ?, operator_notes_updated_at = ? WHERE id = ?')
+      .run(cleaned, updatedAt, Number(id));
+    return {
+      targetId: row.id,
+      apexDomain: row.apex_domain,
+      notes: cleaned,
+      updatedAt,
+      redacted: cleaned !== raw,
+    };
   },
 
   addFinding({
