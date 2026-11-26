@@ -5,6 +5,8 @@
  * Extracted from routes/artex-chat.js (Phase 3C).
  */
 
+const { createWatchdog } = require('../lib/artex-watchdog');
+
 function clampMs(raw, fallback, min, max) {
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
@@ -363,6 +365,19 @@ function registerArtexStreamRoutes(app, {
     let lastTaskStatus = snap.taskObj ? String(snap.taskObj.status || '') : '';
     let lastUsageEventAt = 0;
 
+    const watchdog = createWatchdog();
+    if (snap.usage) watchdog.recordUsage(snap.usage);
+    for (const act of snap.activity) watchdog.recordActivity(act);
+    let lastWatchdogJson = '';
+    const emitWatchdogIfChanged = (force = false) => {
+      const wd = watchdog.snapshot();
+      const j = JSON.stringify(wd);
+      if (force || j !== lastWatchdogJson) {
+        lastWatchdogJson = j;
+        sendEvent('watchdog', wd);
+      }
+    };
+
     const upstreamStream = await artexUpstream.openEventStream(taskId, { signal: upstreamController.signal });
     if (closed) {
       if (upstreamStream.cleanup) upstreamStream.cleanup();
@@ -384,6 +399,7 @@ function registerArtexStreamRoutes(app, {
       activity: snap.activity,
       usage: snap.usage,
       approvals: snap.approvals,
+      watchdog: watchdog.snapshot(),
       chatRoute: snap.msgRes.route || null,
       chatUnsupported: Boolean(snap.msgRes.unsupported),
       openUrl: snap.openUrl,
@@ -411,14 +427,19 @@ function registerArtexStreamRoutes(app, {
           for (const a of next.activity) {
             if (!seenActIds.has(a.id)) {
               seenActIds.add(a.id);
+              watchdog.recordActivity(a);
               sendEvent('activity', a);
             }
           }
           const usageJson = JSON.stringify(next.usage || null);
           if (usageJson !== lastUsageJson) {
             lastUsageJson = usageJson;
-            if (next.usage) sendEvent('usage', next.usage);
+            if (next.usage) {
+              watchdog.recordUsage(next.usage);
+              sendEvent('usage', next.usage);
+            }
           }
+          emitWatchdogIfChanged();
           const sessJson = JSON.stringify(next.sessions || []);
           if (sessJson !== lastSessionsJson) {
             lastSessionsJson = sessJson;
@@ -474,7 +495,9 @@ function registerArtexStreamRoutes(app, {
         const uJson = JSON.stringify(effUsage);
         if (effUsage && uJson !== lastUsageJson) {
           lastUsageJson = uJson;
+          watchdog.recordUsage(effUsage);
           sendEvent('usage', effUsage);
+          emitWatchdogIfChanged();
         }
         const profiles = profRes && profRes.ok ? sanitizeProfileList(profRes.data) : null;
         const agents = agentsRes && agentsRes.ok ? sanitizeAgentList(agentsRes.data) : null;
@@ -545,10 +568,14 @@ function registerArtexStreamRoutes(app, {
             if (item.event === 'usage') {
               lastUsageEventAt = Date.now();
               lastUsageJson = JSON.stringify(item.data);
+              watchdog.recordUsage(item.data);
+            } else if (item.event === 'usage_delta') {
+              watchdog.recordUsageDelta(item.data);
             } else if (item.event === 'message' && item.data && item.data.id) {
               seenMsgIds.add(item.data.id);
             } else if (item.event === 'activity' && item.data && item.data.id) {
               seenActIds.add(item.data.id);
+              watchdog.recordActivity(item.data);
               if (item.data.seq && !item.data.hasDetail && (
                 item.data.kind === 'result'
                 || item.data.kind === 'text'
@@ -558,6 +585,9 @@ function registerArtexStreamRoutes(app, {
               }
             }
             sendEvent(item.event, item.data);
+            if (item.event === 'usage' || item.event === 'usage_delta' || item.event === 'activity') {
+              emitWatchdogIfChanged();
+            }
           }
         }
       }

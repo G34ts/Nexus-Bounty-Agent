@@ -785,6 +785,31 @@ function registerArtexChatRoutes(app, {
     }
     return res.json({ ok: true, taskId, llmProfileIds: ids, llmRotate: rotate, data: upd.data || null });
   }));
+
+  /* Phase 4.2: Direct Pause / Resume / Stop task control (protected by X-Nexus-Token). */
+  app.post('/api/artex/tasks/:id/control', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    const action = String((req.body && req.body.action) || '').trim().toLowerCase();
+    if (!['pause', 'resume', 'stop'].includes(action)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_ACTION', detail: 'action must be pause, resume, or stop' });
+    }
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const ctrl = await artexUpstream.controlTask(taskId, action);
+    try {
+      store.audit('artex.control', { taskId, action, ok: Boolean(ctrl.ok), status: ctrl.status || 0 });
+    } catch (_) {}
+    if (!ctrl.ok) {
+      return res.status(ctrl.status >= 400 ? ctrl.status : 502).json({
+        ok: false,
+        error: ctrl.error || 'CONTROL_FAILED',
+        detail: ctrl.detail || `Could not ${action} ARTEX task #${taskId}`,
+      });
+    }
+    return res.json({ ok: true, taskId, action, data: ctrl.data || null });
+  }));
 }
 
 module.exports = { registerArtexChatRoutes };

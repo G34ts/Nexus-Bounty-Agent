@@ -1895,6 +1895,7 @@
         const fallbackSess = sessions.find((s) => s.id === 'plan') || sessions[0];
         activeSession = fallbackSess ? fallbackSess.id : 'plan';
       }
+      if (body.watchdog) renderWatchdog(body.watchdog);
       renderTelemetry(body.task || null, body.usage || null, body.outcome || null);
       renderApprovals(body.approvals || []);
       renderSessionsRail(sessions);
@@ -1968,6 +1969,11 @@
       if (!act.session || act.session === activeSession) {
         upsertEntry(`act:${act.id || Date.now()}`, act);
       }
+    });
+
+    es.addEventListener('watchdog', (ev) => {
+      const wd = safeParse(ev.data);
+      if (wd) renderWatchdog(wd);
     });
 
     es.addEventListener('usage', (ev) => {
@@ -2137,6 +2143,7 @@
       renderFindings(body.findings || []);
       renderCoverage(body.coverage || null);
       renderApprovals(body.approvals || []);
+      if (body.watchdog) renderWatchdog(body.watchdog);
       renderTelemetry(body.task || null, body.usage || null, body.outcome || null);
       renderSessionsRail(body.sessions || []);
       renderEntries(body.messages || [], body.activity || []);
@@ -2440,6 +2447,58 @@
     }
   }
 
+  function renderWatchdog(wd) {
+    const el = byId('artex-stat-burn');
+    if (!el) return;
+    if (!wd || typeof wd !== 'object') {
+      el.textContent = '—';
+      el.style.color = '';
+      return;
+    }
+    const rate = Number(wd.tokensPerMin) || 0;
+    const rateTxt = rate >= 1000 ? `${(rate / 1000).toFixed(1)}k tok/m` : (rate > 0 ? `${rate} tok/m` : 'idle');
+    const stalled = Array.isArray(wd.stalledWorkers) ? wd.stalledWorkers : [];
+    if (stalled.length) {
+      el.textContent = `STALLED (${stalled.length}) · ${rateTxt}`;
+      el.style.color = 'var(--warn, #f5b942)';
+      el.title = stalled.map((w) => `${w.session}: ${w.toolCalls} tool calls without progress`).join('\n');
+    } else {
+      el.textContent = wd.budgetPct ? `${rateTxt} · ${wd.budgetPct}%` : rateTxt;
+      el.style.color = '';
+      el.title = 'Rolling token burn rate & worker stall watchdog';
+    }
+  }
+
+  async function controlArtexTask(action, btn = null) {
+    const taskId = activeTaskId();
+    if (!taskId) return setStatus('Enter an ARTEX task id first.', true);
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = `${action}…`;
+    }
+    try {
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+        body: JSON.stringify({ action }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        setStatus(`Task ${action} failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
+        return;
+      }
+      setStatus(`ARTEX task #${taskId}: ${action} accepted.`);
+    } catch (err) {
+      setStatus(`Task ${action} error: ${err.message}`, true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
   async function syncLearningsToNexus() {
     const taskId = activeTaskId();
     const btn = byId('btn-artex-learn');
@@ -2510,9 +2569,13 @@
     const contBtn = byId('btn-artex-continue');
     const bannerContBtn = byId('btn-artex-banner-continue');
     const bannerFollowBtn = byId('btn-artex-banner-followup');
+    const ctrlPauseBtn = byId('btn-artex-ctrl-pause');
+    const ctrlResumeBtn = byId('btn-artex-ctrl-resume');
     if (contBtn) contBtn.addEventListener('click', () => continueTaskDirectly({ btn: contBtn }));
     if (bannerContBtn) bannerContBtn.addEventListener('click', () => continueTaskDirectly({ btn: bannerContBtn }));
     if (bannerFollowBtn) bannerFollowBtn.addEventListener('click', () => continueTaskDirectly({ asFollowUp: true, btn: bannerFollowBtn }));
+    if (ctrlPauseBtn) ctrlPauseBtn.addEventListener('click', () => controlArtexTask('pause', ctrlPauseBtn));
+    if (ctrlResumeBtn) ctrlResumeBtn.addEventListener('click', () => controlArtexTask('resume', ctrlResumeBtn));
     if (sendBtn) sendBtn.addEventListener('click', () => sendPrompt());
     if (clearBtn) clearBtn.addEventListener('click', () => clearChat());
     if (copyBtn) copyBtn.addEventListener('click', () => copyText(input ? input.value.trim() : '', 'prompt'));
