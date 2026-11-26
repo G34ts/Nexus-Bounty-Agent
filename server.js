@@ -77,6 +77,7 @@ const proxyPool = require('./lib/proxy-pool');
 const egressProfiles = require('./lib/egress-profiles');
 const surfaceDiff = require('./lib/surface-diff');
 const schemaMine = require('./lib/schema-mine');
+const reportPresets = require('./lib/report-presets');
 const scopeTargets = require('./lib/scope-targets');
 const scopePresets = require('./lib/scope-presets');
 const cveCatalog = require('./lib/cve-catalog');
@@ -9261,30 +9262,41 @@ app.get('/api/scans/:id/candidates.md', asyncRoute(async (req, res) => {
   sendAttachment(res, markdown, `nexus-${scan.id}-candidates.md`, 'text/markdown');
 }));
 
+app.get('/api/report/cvss', (req, res) => {
+  const vector = String(req.query.vector || '').trim();
+  const scored = reportPresets.scoreCvss31(vector);
+  if (!scored.ok) return res.status(400).json(scored);
+  return res.json(scored);
+});
+
 app.get('/api/scans/:id/writeup.md', asyncRoute(async (req, res) => {
   const ctx = await writeupContext(req);
   if (ctx.error) return res.status(ctx.status || 400).json({ ok: false, error: ctx.error, detail: ctx.detail });
-  const markdown = writeupExport.renderMarkdown(ctx.data, { program: ctx.program });
+  const platform = String(req.query.platform || '').trim().toLowerCase();
+  const markdown = writeupExport.renderMarkdown(ctx.data, { program: ctx.program, platform });
   store.audit('report.export', {
     scanId: req.params.id,
     format: 'writeup.md',
     program: ctx.program?.slug || null,
+    platform: platform || null,
     bytes: Buffer.byteLength(markdown),
   });
-  sendAttachment(res, markdown, `nexus-${req.params.id}-writeup.md`, 'text/markdown');
+  sendAttachment(res, markdown, `nexus-${req.params.id}${platform ? `-${platform}` : ''}-writeup.md`, 'text/markdown');
 }));
 
 app.get('/api/scans/:id/writeup.html', asyncRoute(async (req, res) => {
   const ctx = await writeupContext(req);
   if (ctx.error) return res.status(ctx.status || 400).json({ ok: false, error: ctx.error, detail: ctx.detail });
-  const html = writeupExport.renderHtml(ctx.data, { program: ctx.program });
+  const platform = String(req.query.platform || '').trim().toLowerCase();
+  const html = writeupExport.renderHtml(ctx.data, { program: ctx.program, platform });
   store.audit('report.export', {
     scanId: req.params.id,
     format: 'writeup.html',
     program: ctx.program?.slug || null,
+    platform: platform || null,
     bytes: Buffer.byteLength(html),
   });
-  sendAttachment(res, html, `nexus-${req.params.id}-writeup.html`, 'text/html');
+  sendAttachment(res, html, `nexus-${req.params.id}${platform ? `-${platform}` : ''}-writeup.html`, 'text/html');
 }));
 
 /* PPTX export removed: no bounty platform or client workflow consumes a slide

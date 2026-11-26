@@ -5931,11 +5931,17 @@ function renderDrawerBody() {
 
   function reportScanId() { return $('report-scan')?.value || ''; }
   function reportProgramSlug() { return $('report-program')?.value || ''; }
+  function reportPlatformPreset() { return $('report-platform')?.value || ''; }
 
   function updateReportLinks() {
     const id = reportScanId();
     const slug = reportProgramSlug();
-    const suffix = slug ? `?program=${encodeURIComponent(slug)}` : '';
+    const platform = reportPlatformPreset();
+    const params = new URLSearchParams();
+    if (slug) params.set('program', slug);
+    if (platform) params.set('platform', platform);
+    const qs = params.toString();
+    const suffix = qs ? `?${qs}` : '';
     const setLink = (elementId, href) => {
       const link = $(elementId);
       if (!link) return;
@@ -6656,6 +6662,7 @@ function renderDrawerBody() {
   if ($('report-scan')) $('report-scan').addEventListener('change', () => renderReportPreview());
   if ($('coverage-target-scope')) $('coverage-target-scope').addEventListener('change', () => { void renderCoverageLedger(); });
   if ($('report-program')) $('report-program').addEventListener('change', () => renderReportPreview());
+  if ($('report-platform')) $('report-platform').addEventListener('change', () => updateReportLinks());
   if ($('script-search')) {
     $('script-search').addEventListener('input', (event) => {
       state.script.query = event.target.value || '';

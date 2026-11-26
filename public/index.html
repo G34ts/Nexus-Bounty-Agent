@@ -2067,6 +2067,16 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
                 <option value="">Generic HackerOne format</option>
               </select>
             </div>
+            <div class="field field--tight">
+              <label for="report-platform">Platform export preset</label>
+              <select class="input" id="report-platform">
+                <option value="">Standard (program default)</option>
+                <option value="yeswehack">YesWeHack (CVSS 3.1 + CWE)</option>
+                <option value="hackerone">HackerOne (CVSS 3.1 + CWE)</option>
+                <option value="bugcrowd">Bugcrowd (VRT / CVSS 3.1 + CWE)</option>
+                <option value="intigriti">Intigriti (CVSS 3.1 + CWE)</option>
+              </select>
+            </div>
             <div class="report-actions">
               <a class="btn ghost block" id="report-md-link" href="#" aria-disabled="true">Export writeup (.md)</a>
               <a class="btn ghost block" id="report-html-link" href="#" aria-disabled="true">Export writeup (.html)</a>
