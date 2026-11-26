@@ -6815,6 +6815,14 @@ require('./routes/egress-profiles').registerEgressProfileRoutes(app, {
   asyncRoute,
 });
 
+require('./routes/auth-matrix').registerAuthMatrixRoutes(app, {
+  scopeTargets,
+  assertPublicHost,
+  isOutOfScope,
+  store,
+  asyncRoute,
+});
+
 app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
