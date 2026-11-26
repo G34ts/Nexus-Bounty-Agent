@@ -1873,10 +1873,23 @@ const PAGES = {
     if (!scanId) return toast('Pick a scan first.', true);
     if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: 'Loading coverage…' })));
     try {
-      const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}/coverage`);
+      const [res, diffRes] = await Promise.all([
+        fetch(`/api/scans/${encodeURIComponent(scanId)}/coverage`),
+        fetch(`/api/scans/${encodeURIComponent(scanId)}/surface-diff`).catch(() => null),
+      ]);
       const body = await res.json();
       if (!body.ok) throw new Error(body.detail || body.error || 'coverage failed');
       renderArtexPreview(body);
+      if (diffRes && diffRes.ok && host) {
+        const diff = await diffRes.json().catch(() => null);
+        if (diff && diff.ok && diff.summary) {
+          host.append(h('p', {
+            class: 'hint',
+            style: 'margin-top:8px',
+            text: `Deploy delta: ${diff.summary}`,
+          }));
+        }
+      }
     } catch (err) {
       if (host) host.replaceChildren(h('div', { class: 'empty' }, h('span', { text: `Coverage failed: ${err.message}` })));
     }

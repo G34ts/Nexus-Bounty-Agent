@@ -75,6 +75,7 @@ const kbIndex = require('./lib/kb-index');
 const cveRef = require('./lib/cve-reference');
 const proxyPool = require('./lib/proxy-pool');
 const egressProfiles = require('./lib/egress-profiles');
+const surfaceDiff = require('./lib/surface-diff');
 const scopeTargets = require('./lib/scope-targets');
 const scopePresets = require('./lib/scope-presets');
 const cveCatalog = require('./lib/cve-catalog');
@@ -6323,6 +6324,31 @@ const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next
 
 /* -------------------- Nexus -> ARTEX handoff & reconciliation ------------ */
 
+function computeScanSurfaceDiff(scan, { previousScanId = '', limit = 100 } = {}) {
+  if (!scan) return null;
+  let prevScan = null;
+  if (previousScanId) {
+    const candidate = store.getScan(String(previousScanId));
+    if (candidate && Number(candidate.target_id) === Number(scan.target_id)) prevScan = candidate;
+  } else {
+    const recentScans = typeof store.listScans === 'function' ? (store.listScans(200) || []) : [];
+    prevScan = surfaceDiff.findPreviousScanForTarget(recentScans, scan);
+  }
+  const currentSurface = surfaceDiff.loadScanSurfaceArtifacts(scan.id, LOG_DIR);
+  const previousSurface = prevScan ? surfaceDiff.loadScanSurfaceArtifacts(prevScan.id, LOG_DIR) : null;
+  return surfaceDiff.diffSurfaces(currentSurface, previousSurface, { limit });
+}
+
+app.get('/api/scans/:id/surface-diff', (req, res) => {
+  const scan = store.getScan(String(req.params.id || ''));
+  if (!scan) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+  const diff = computeScanSurfaceDiff(scan, {
+    previousScanId: typeof req.query.previousScanId === 'string' ? req.query.previousScanId.trim() : '',
+    limit: Number(req.query.limit) || 100,
+  });
+  return res.json({ ok: true, scanId: scan.id, ...diff });
+});
+
 app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
   const scanId = String(req.params.id || '');
   const scan = store.getScan(scanId);
@@ -6335,11 +6361,15 @@ app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
   const profile = buildTargetProfilePayload({ scanId, programSlug: requestedProgram });
   const activeProgram = profile ? profile.program : null;
   const focus = String(req.query.focus || (activeProgram && activeProgram.artexFocus) || 'gaps');
+  const surfaceDelta = focus === 'new-deploy'
+    ? computeScanSurfaceDiff(scan, { previousScanId: typeof req.query.previousScanId === 'string' ? req.query.previousScanId.trim() : '' })
+    : null;
   const bundle = artexClient.buildHandoffBundle({
     scan,
     target,
     coverage,
     surface,
+    surfaceDelta,
     candidates,
     scope: profile ? profile.scope : null,
     program: activeProgram,
@@ -6356,7 +6386,7 @@ app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
 
 app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
   const defaultTimeout = Number(process.env.ARTEX_TASK_TIMEOUT_SECONDS) || 14400;
-  const { scanId, focus = '', goal = '', pushAssets = true, timeoutSeconds, programSlug = '', programConstraints = '', llmProfileIds = null, llmRotate = null } = req.body || {};
+  const { scanId, focus = '', goal = '', pushAssets = true, timeoutSeconds, programSlug = '', programConstraints = '', llmProfileIds = null, llmRotate = null, previousScanId = '' } = req.body || {};
   if (!scanId || typeof scanId !== 'string') {
     return res.status(400).json({ ok: false, error: 'INVALID_SCAN_ID' });
   }
@@ -6380,12 +6410,16 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
 
   const explicitNote = typeof programConstraints === 'string' ? programConstraints.trim().slice(0, 1400) : '';
   const resolvedProgramNote = explicitNote || buildProgramConstraintsNote(activeProgram);
+  const surfaceDelta = effectiveFocus === 'new-deploy'
+    ? computeScanSurfaceDiff(scan, { previousScanId: typeof previousScanId === 'string' ? previousScanId.trim() : '' })
+    : null;
 
   const bundle = artexClient.buildHandoffBundle({
     scan,
     target,
     coverage,
     surface,
+    surfaceDelta,
     candidates,
     scope: profile ? profile.scope : null,
     program: activeProgram,
