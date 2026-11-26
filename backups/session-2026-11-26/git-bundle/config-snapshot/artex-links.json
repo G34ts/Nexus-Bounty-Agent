@@ -1,0 +1,44 @@
+{
+  "links": [
+    {
+      "scanId": "scan_mwx3679a_ddfdb5",
+      "taskId": "14",
+      "taskName": "Nexus: infomaniak.com (auth-bola)",
+      "target": "infomaniak.com",
+      "focus": "auth-bola",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-26T05:27:02.312Z"
+    },
+    {
+      "scanId": "scan_mwx3679a_ddfdb5",
+      "taskId": "13",
+      "taskName": "Nexus: infomaniak.com (auth-bola)",
+      "target": "infomaniak.com",
+      "focus": "auth-bola",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-26T05:26:57.259Z"
+    },
+    {
+      "scanId": "scan_mwvqpz1a_3dbfcd",
+      "taskId": "12",
+      "taskName": "Nexus: m.dana.id (auth-bola)",
+      "target": "m.dana.id",
+      "focus": "auth-bola",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-25T07:35:03.790Z"
+    },
+    {
+      "scanId": "scan_mwsq08yf_982407",
+      "taskId": "11",
+      "taskName": "Nexus: sumba-cuan.store (gaps)",
+      "target": "sumba-cuan.store",
+      "focus": "gaps",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-25T02:07:45.800Z"
+    }
+  ]
+}

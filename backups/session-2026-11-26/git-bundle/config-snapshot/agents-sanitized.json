@@ -1,0 +1,58 @@
+﻿[
+    {
+        "key":  "goals",
+        "name":  "Goal Decomposer",
+        "role":  "goals",
+        "enabled":  true,
+        "llmProfileId":  "16"
+    },
+    {
+        "key":  "planner",
+        "name":  "Planner",
+        "role":  "planner",
+        "enabled":  true,
+        "llmProfileId":  "15"
+    },
+    {
+        "key":  "mainagent",
+        "name":  "Main",
+        "role":  "main",
+        "enabled":  true,
+        "llmProfileId":  "15"
+    },
+    {
+        "key":  "worker",
+        "name":  "Worker",
+        "role":  "worker",
+        "enabled":  true,
+        "llmProfileId":  "14"
+    },
+    {
+        "key":  "auto",
+        "name":  "Auto",
+        "role":  "assistant",
+        "enabled":  true,
+        "llmProfileId":  "16"
+    },
+    {
+        "key":  "pentest",
+        "name":  "Penetration Testing",
+        "role":  "assistant",
+        "enabled":  true,
+        "llmProfileId":  "14"
+    },
+    {
+        "key":  "reporter",
+        "name":  "Report writer",
+        "role":  "assistant",
+        "enabled":  true,
+        "llmProfileId":  "16"
+    },
+    {
+        "key":  "retester",
+        "name":  "Vulnerability Retest",
+        "role":  "assistant",
+        "enabled":  true,
+        "llmProfileId":  "14"
+    }
+]

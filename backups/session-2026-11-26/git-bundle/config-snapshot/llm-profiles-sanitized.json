@@ -1,0 +1,58 @@
+﻿[
+    {
+        "id":  "10",
+        "name":  "Claude Platform - Opus 5.5",
+        "model":  "Opus 5.5",
+        "format":  "openai",
+        "isDefault":  false,
+        "priority":  10
+    },
+    {
+        "id":  "11",
+        "name":  "Claude Platform - Sonnet 5.5",
+        "model":  "Sonnet-5.5",
+        "format":  "openai",
+        "isDefault":  false,
+        "priority":  20
+    },
+    {
+        "id":  "12",
+        "name":  "Claude Platform - Haiku 5.5",
+        "model":  "Haiku-5.5",
+        "format":  "openai",
+        "isDefault":  false,
+        "priority":  30
+    },
+    {
+        "id":  "13",
+        "name":  "Claude Platform - Fable 5.1 (Complex Only)",
+        "model":  "Fable-5.1",
+        "format":  "openai",
+        "isDefault":  false,
+        "priority":  0
+    },
+    {
+        "id":  "14",
+        "name":  "Claude Platform - Gemini 4 Neon",
+        "model":  "Gemini 4 Neon",
+        "format":  "openai",
+        "isDefault":  true,
+        "priority":  0
+    },
+    {
+        "id":  "15",
+        "name":  "Claude Platform - Opus 1M",
+        "model":  "opus[1m]",
+        "format":  "openai",
+        "isDefault":  false,
+        "priority":  0
+    },
+    {
+        "id":  "16",
+        "name":  "Claude Platform - Gemini 3.8 Flash",
+        "model":  "Gemini 3.8 Flash",
+        "format":  "openai",
+        "isDefault":  false,
+        "priority":  0
+    }
+]
