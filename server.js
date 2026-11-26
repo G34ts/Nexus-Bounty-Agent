@@ -6823,6 +6823,8 @@ require('./routes/auth-matrix').registerAuthMatrixRoutes(app, {
   asyncRoute,
 });
 
+require('./routes/oob-inbox').registerOobInboxRoutes(app, { store });
+
 app.get('/api/health', (req, res) => {
   res.json({
     ok: true,
