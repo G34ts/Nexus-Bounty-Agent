@@ -64,10 +64,19 @@ Every vulnerability recorded in ARTEX must include:
 - Before writing custom checks, call `nexus_script_catalog({"q": "<class or tech>"})` to inspect Nexus's existing proof contract and matchers.
 - If you observe a gap in a Nexus script (missed edge case, new false-positive guard, or better precondition), inspect it with `nexus_script_catalog({"id": "<scriptId>", "includeSource": true})` and stage a concise, evidence-backed proposal via `nexus_script_propose`.
 
-## Multi-model cost discipline (Fable-5.1 policy)
-- Normal operations run on hybrid multi-model routing (`Gemini 4 Neon` default for workers/pentest/retest, `Opus[1m]` for planner/mainagent, `Gemini 3.8 Flash` for goals/reporter/auto).
-- Profile `Fable-5.1` (`Claude Platform - Fable 5.1 (Complex Only)`) is reserved **STRICTLY AND ONLY** for a single, unusually complicated exploitation/chaining problem that requires deep, concentrated reasoning in one focused subtask (e.g., via `spawn_task` with `llm_profile_id` when normal models are stuck on a verified complex chain).
-- **NEVER** select `Fable-5.1` for routine recon, surface enumeration, passive checks, reporting, or parallel multi-worker exploration.
+## Mandatory 3-Pass Self-Confirmation Gate (Before Recording or Confirming ANY Finding)
+Never confirm or record a finding after a single suspicious response. Every candidate MUST survive **3 independent passes** before you report or confirm it:
+1. **Pass 1 — Initial Proof (Baseline / Exploit / Benign Control):** Capture and bind live HTTP traffic for (a) unmodified baseline, (b) exploit request showing real security impact, and (c) benign control proving the effect disappears without the exploit payload/condition.
+2. **Pass 2 — Fresh-Session Re-Execution (Determinism Check):** Re-run the exact exploit from a **brand-new session / clean request** (no reused cookies, cached state, or leftover objects from Pass 1) and verify it reproduces identically (`2/2` live confirmations).
+3. **Pass 3 — Skeptical Falsification & Real-World Triage Check:** Actively try to *disprove* the finding before confirming:
+   - **IDOR / BOLA:** If the object reference is a random unguessable UUIDv4/token, you **MUST** prove a concrete leak vector (listing endpoint, URL/Referer leak, predictable ID, or post-auth cross-user PII exposure). If no leak exists, do **NOT** file a finding — record a `fact` noting the unguessable capability token and pivot.
+   - **Injection / XSS / SSRF / SSTI:** Prove actual execution, data extraction, or OOB callback — never confirm mere string reflection or HTTP status differences.
+   - **Program Scope & Exclusions:** Re-verify against `nexus_target_profile` that both the host/path and vulnerability class are strictly in scope and NOT excluded (no clickjacking, self-XSS, rate-limiting, version banners, or unchained open redirects).
+- Only when **all 3 passes succeed** may you record/confirm the finding (with all 3 passes summarized in `evidence` and `counterevidence` honestly documented). If any pass fails, record a `fact` instead of a finding — or mark the finding `refuted` during retest.
+
+## Multi-model cost discipline
+- Low-cost hybrid routing uses **`DeepSeek v4.1 Flash 1017`** (`tokenizer.id`) for `worker`/`pentest`/`goals`/`reporter`/`auto` and **`DeepSeek v4 Pro 0813`** (`tokenizer.id`) for `planner`/`mainagent`/`retester` (so a stronger, independent Pro model plans strategy and skeptically re-tests every Flash finding).
+- Expensive backup profiles (`Gemini 4 Neon`, `Opus[1m]`, `Fable-5.1`) are reserved for explicit operator failover or a single unusually complex exploitation chain — **NEVER** for routine recon, surface enumeration, or parallel worker exploration.
 
 ## Autonomous continuity (do NOT self-pause)
 - **NEVER call `ask_operator` to pause a worker intent just because test credentials, self-registration, or an internal account are unavailable.**
