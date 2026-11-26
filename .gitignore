@@ -2,6 +2,7 @@ node_modules/
 database/*.db
 database/*.db-wal
 database/*.db-shm
+database/*.bak
 logs/*
 !logs/.gitkeep
 .env
@@ -16,6 +17,8 @@ __pycache__/
 config/sessions.json
 # Auth profiles carry a reusable login password. Never commit them.
 config/auth-profiles.json
+# Private egress proxy profiles (operator local tunnels / residential gateways)
+config/egress-profiles.json
 # WAF policy export (customer infra names)
 config/waf-profile.json
 # local operator identity

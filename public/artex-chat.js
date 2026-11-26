@@ -2197,6 +2197,28 @@
     }
   }
 
+  function populateArtexProxyProfiles(profiles, selectedId = null) {
+    const sel = byId('artex-proxy-profile');
+    if (!sel) return;
+    const list = Array.isArray(profiles) ? profiles : [];
+    const prev = selectedId || sel.value;
+    sel.innerHTML = '';
+    if (!list.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No private profiles';
+      sel.appendChild(opt);
+      return;
+    }
+    for (const p of list) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = `${p.name} (${p.displayUrl})`;
+      sel.appendChild(opt);
+    }
+    if (prev && list.some((p) => p.id === prev)) sel.value = prev;
+  }
+
   async function refreshProxyState() {
     const el = byId('artex-proxy-state');
     if (!el) return;
@@ -2207,6 +2229,9 @@
         el.textContent = 'unavailable';
         return;
       }
+      if (Array.isArray(body.profiles)) {
+        populateArtexProxyProfiles(body.profiles, body.state?.profileId || null);
+      }
       if (!body.configured) {
         el.textContent = `ARTEX unwired (${body.pool?.live || 0} Nexus exit(s) cached)`;
         return;
@@ -2214,15 +2239,20 @@
       const st = body.state || {};
       const masked = body.artex ? body.artex.globalProxySet : Boolean(st.lastProxy);
       if (masked) {
+        const cls = st.egressClass || (st.lastMode === 'profile' ? 'private' : (st.lastMode === 'manual' ? 'manual' : 'public'));
+        const prefix = cls === 'private'
+          ? `PRIVATE (auth-safe)${st.profileName ? ` · ${st.profileName}` : ''}`
+          : (cls === 'manual' ? 'MANUAL' : 'PUBLIC (recon only)');
         const parts = [
-          st.lastIp ? `masked · ${st.lastIp}` : 'masked (ARTEX global_proxy active)',
+          prefix,
+          st.lastIp ? st.lastIp : (st.lastProxy || 'active'),
           st.lastMs ? `${st.lastMs}ms` : '',
           st.autoRotate ? `timer ${st.intervalMin}m${st.nonInterrupting !== false ? ' (safe)' : ''}` : '',
         ].filter(Boolean);
         el.textContent = parts.join(' · ');
         el.style.color = 'var(--ok, #35d39a)';
       } else {
-        el.textContent = `direct (unmasked · ${body.pool?.live || 0} proven exit(s) ready)`;
+        el.textContent = `DIRECT (unmasked · ${body.pool?.live || 0} proven exit(s) ready)`;
         el.style.color = 'var(--warn, #f5b942)';
       }
       const sel = byId('artex-proxy-interval');
@@ -2241,22 +2271,28 @@
     }
   }
 
-  async function syncArtexProxyAction({ mode = 'auto', rotate = false, autoRotate = undefined, timerOnly = false, btn = null }) {
+  async function syncArtexProxyAction({ mode = 'auto', profileId = '', rotate = false, autoRotate = undefined, timerOnly = false, btn = null }) {
     const el = byId('artex-proxy-state');
     const sel = byId('artex-proxy-interval');
     const safeCb = byId('artex-proxy-safe');
     const intervalMin = sel ? Number(sel.value) : 15;
     const nonInterrupting = safeCb ? Boolean(safeCb.checked) : true;
-    const effectiveAutoRotate = autoRotate !== undefined ? autoRotate : (mode === 'off' ? false : intervalMin > 0);
+    const effectiveAutoRotate = autoRotate !== undefined ? autoRotate : ((mode === 'off' || mode === 'profile') ? false : intervalMin > 0);
+    if (mode === 'profile' && !profileId) {
+      setStatus('Select or create a private egress profile in Console → Egress first.', true);
+      return;
+    }
     const orig = btn ? btn.textContent : '';
     if (btn) {
       btn.disabled = true;
-      btn.textContent = mode === 'off' ? 'Clearing…' : (rotate ? 'Rotating…' : 'Proving…');
+      btn.textContent = mode === 'off' ? 'Clearing…' : (mode === 'profile' ? 'Applying…' : (rotate ? 'Rotating…' : 'Proving…'));
     }
     if (el && !timerOnly) {
       el.textContent = mode === 'off'
         ? 'Clearing ARTEX proxy…'
-        : 'Scraping & verifying live exits for ARTEX (5–15s)…';
+        : (mode === 'profile'
+          ? 'Verifying & pushing private egress profile to ARTEX…'
+          : 'Scraping & verifying live exits for ARTEX (5–15s)…');
       el.style.color = '';
     }
     try {
@@ -2265,6 +2301,7 @@
         headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
         body: JSON.stringify({
           mode,
+          profileId: mode === 'profile' ? profileId : undefined,
           rotate,
           autoRotate: effectiveAutoRotate,
           intervalMin: intervalMin > 0 ? intervalMin : 15,
@@ -2288,6 +2325,8 @@
           : 'IP auto-rotation timer disabled (current proxy unchanged).');
       } else if (mode === 'off') {
         setStatus('ARTEX global proxy cleared (direct egress).');
+      } else if (mode === 'profile') {
+        setStatus(`ARTEX set to PRIVATE (auth-safe) profile ${body.profileName || body.profileId} (${body.proxy}${body.ip ? ` · ${body.ip}` : ''}). Public auto-rotation disabled.`);
       } else {
         setStatus(`ARTEX masked via ${body.proxy}${body.ip ? ` (egress ${body.ip}` : ''}${body.ms ? `, ${body.ms} ms)` : (body.ip ? ')' : '')}${body.state?.autoRotate ? ` · auto-rotating every ${body.state.intervalMin}m${body.state.nonInterrupting ? ' (non-interrupting)' : ''}` : ''}.`);
       }
@@ -2355,6 +2394,8 @@
     const proxyAutoBtn = byId('btn-artex-proxy-auto');
     const proxyRotateBtn = byId('btn-artex-proxy-rotate');
     const proxyOffBtn = byId('btn-artex-proxy-off');
+    const proxyPrivateBtn = byId('btn-artex-proxy-private');
+    const proxyProfileSel = byId('artex-proxy-profile');
     const bridgeRefreshBtn = byId('btn-artex-refresh');
     const input = byId('artex-chat-input');
     const recTask = byId('artex-task-id');
@@ -2384,6 +2425,17 @@
     if (proxyAutoBtn) proxyAutoBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'auto', btn: proxyAutoBtn }));
     if (proxyRotateBtn) proxyRotateBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'auto', rotate: true, btn: proxyRotateBtn }));
     if (proxyOffBtn) proxyOffBtn.addEventListener('click', () => syncArtexProxyAction({ mode: 'off', autoRotate: false, btn: proxyOffBtn }));
+    if (proxyPrivateBtn) {
+      proxyPrivateBtn.addEventListener('click', () => syncArtexProxyAction({
+        mode: 'profile',
+        profileId: proxyProfileSel ? proxyProfileSel.value : '',
+        autoRotate: false,
+        btn: proxyPrivateBtn,
+      }));
+    }
+    window.addEventListener('nexus:egress-profiles-updated', (ev) => {
+      if (Array.isArray(ev?.detail)) populateArtexProxyProfiles(ev.detail);
+    });
     const proxyIntSel = byId('artex-proxy-interval');
     const proxySafeCb = byId('artex-proxy-safe');
     if (proxyIntSel) proxyIntSel.addEventListener('change', () => syncArtexProxyAction({ timerOnly: true }));

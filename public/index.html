@@ -246,20 +246,24 @@
                     <div class="egress-row">
                       <select class="input" id="proxy-mode">
                         <option value="off">Direct (no proxy)</option>
-                        <option value="auto">Auto — scrape + verify pool</option>
+                        <option value="auto">Auto — public pool (recon only)</option>
+                        <option value="profile">Private profile (auth-safe)</option>
                         <option value="manual">Manual — one proxy</option>
                       </select>
                       <button class="btn ghost sm" id="btn-proxy-pool" type="button" title="Scrape and verify a proxy pool now">Test pool</button>
                     </div>
                     <input class="input" id="proxy" type="text" autocomplete="off" spellcheck="false"
                            placeholder="http://127.0.0.1:8080 or socks5://127.0.0.1:9050" />
-                    <div class="egress-live" id="proxy-status">Direct: the target sees this host's address.</div>
+                    <select class="input" id="proxy-profile-select" hidden aria-label="Private egress profile">
+                      <option value="">No private profiles saved — add one under Advanced</option>
+                    </select>
+                    <div class="egress-live" id="proxy-status">DIRECT: the target sees this host's address.</div>
                     <label class="checkline checkline--compact" for="proxy-sync-artex">
                       <input type="checkbox" id="proxy-sync-artex" checked />
                       <span>Auto-sync proven proxy to ARTEX</span>
                     </label>
                     <details class="egress-adv">
-                      <summary>Advanced</summary>
+                      <summary>Advanced &amp; private exits</summary>
                       <div class="grid-2">
                         <div class="field field--tight">
                           <label for="proxy-want">Exits to prove</label>
@@ -270,7 +274,24 @@
                           <span>Force re-scrape</span>
                         </label>
                       </div>
-                      <p class="hint">Auto mode scrapes six public lists, fetches a control URL through each candidate and keeps only those that answer with a real egress IP, fastest first. An empty pool fails the scan rather than continuing direct. A public proxy sees every request and response through it: fine for recon, not for authenticated traffic.</p>
+                      <p class="hint">Auto mode scrapes public lists for unauthenticated recon and blocks cookies/Authorization/roles (422). For authenticated scans, save a private VPN/SSH/Tor/Burp exit below.</p>
+                      <div class="field field--tight">
+                        <label for="ep-name">Private exit name</label>
+                        <input class="input" id="ep-name" type="text" placeholder="SG WireGuard SOCKS5" autocomplete="off" />
+                      </div>
+                      <div class="field field--tight">
+                        <label for="ep-url">Private exit URL (no inline password)</label>
+                        <input class="input" id="ep-url" type="text" placeholder="socks5://127.0.0.1:1080" autocomplete="off" spellcheck="false" />
+                      </div>
+                      <div class="field field--tight">
+                        <label for="ep-authenv">Auth env var (optional, user:pass in env)</label>
+                        <input class="input" id="ep-authenv" type="text" placeholder="NEXUS_EGRESS_SG_AUTH" autocomplete="off" spellcheck="false" />
+                      </div>
+                      <div class="egress-row">
+                        <button class="btn primary sm" id="btn-ep-save" type="button">Save profile</button>
+                        <button class="btn ghost sm" id="btn-ep-test" type="button">Test selected</button>
+                        <button class="btn ghost sm" id="btn-ep-delete" type="button">Delete</button>
+                      </div>
                     </details>
                   </div>
 
@@ -955,6 +976,13 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <button class="btn primary sm" id="btn-artex-proxy-auto" type="button">Auto-mask ARTEX</button>
               <button class="btn sm" id="btn-artex-proxy-rotate" type="button">Rotate IP</button>
               <button class="btn ghost sm" id="btn-artex-proxy-off" type="button">Direct (off)</button>
+            </div>
+            <div class="artex-proxy-timer-row">
+              <label for="artex-proxy-profile">Private exit</label>
+              <select class="input artex-proxy-select" id="artex-proxy-profile" aria-label="Private egress profile for ARTEX">
+                <option value="">No private profiles</option>
+              </select>
+              <button class="btn sm" id="btn-artex-proxy-private" type="button">Use private</button>
             </div>
             <div class="artex-proxy-timer-row">
               <label for="artex-proxy-interval">Rotate timer</label>

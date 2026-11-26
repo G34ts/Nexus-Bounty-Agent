@@ -5126,7 +5126,8 @@ function renderDrawerBody() {
       maxEndpoints: num('max-endpoints'),
       scriptBudget: num('script-budget'),
       proxyMode: $('proxy-mode')?.value || 'off',
-      proxy: $('proxy')?.value.trim() || undefined,
+      proxy: $('proxy-mode')?.value === 'profile' ? undefined : ($('proxy')?.value.trim() || undefined),
+      proxyProfileId: $('proxy-mode')?.value === 'profile' ? ($('proxy-profile-select')?.value || undefined) : undefined,
       proxyWant: num('proxy-want'),
       proxyRefresh: Boolean($('proxy-refresh')?.checked),
       syncArtex: $('proxy-sync-artex') ? Boolean($('proxy-sync-artex').checked) : true,
@@ -6337,25 +6338,154 @@ function renderDrawerBody() {
     host.textContent = text;
   }
 
+  let cachedEgressProfiles = [];
+
   function syncProxyMode() {
     const mode = $('proxy-mode')?.value || 'off';
     const input = $('proxy');
+    const profileSel = $('proxy-profile-select');
     if (input) {
+      input.hidden = mode === 'profile';
       input.disabled = mode === 'auto';
       input.placeholder = mode === 'auto'
         ? 'auto — a proven public exit is chosen at scan start'
         : 'http://127.0.0.1:8080 or socks5://127.0.0.1:9050';
       if (mode === 'auto') input.value = '';
     }
-    if (mode === 'off') renderProxyStatus('', 'Direct: the target sees this host\'s address.');
-    else if (mode === 'auto') renderProxyStatus('', 'Auto: a public pool is scraped and verified at scan start.');
-    else renderProxyStatus('warn', 'Manual: press Test to prove this exit before scanning.');
+    if (profileSel) {
+      profileSel.hidden = mode !== 'profile';
+    }
+    if (mode === 'off') {
+      renderProxyStatus('', 'DIRECT: the target sees this host\'s address.');
+    } else if (mode === 'auto') {
+      renderProxyStatus('', 'PUBLIC (recon only): public pool scraped at scan start; cookies/Authorization/roles blocked (422).');
+    } else if (mode === 'profile') {
+      const selected = cachedEgressProfiles.find((p) => p.id === (profileSel?.value || ''));
+      if (selected) {
+        const last = selected.lastCheck && selected.lastCheck.ok
+          ? ` · last check ${selected.lastCheck.ip || 'ok'} (${selected.lastCheck.ms ?? '?'} ms)`
+          : '';
+        renderProxyStatus('ok', `PRIVATE (auth-safe): ${selected.name} (${selected.displayUrl})${last}`);
+      } else {
+        renderProxyStatus('warn', 'PRIVATE (auth-safe): add a private profile under Advanced & private exits.');
+      }
+    } else {
+      renderProxyStatus('warn', 'MANUAL: press Test to prove this exit before scanning.');
+    }
+  }
+
+  function renderEgressProfileSelect(profiles) {
+    cachedEgressProfiles = Array.isArray(profiles) ? profiles : [];
+    const sel = $('proxy-profile-select');
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = '';
+    if (!cachedEgressProfiles.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No private profiles saved — add one under Advanced';
+      sel.appendChild(opt);
+    } else {
+      for (const p of cachedEgressProfiles) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = `${p.name} (${p.displayUrl})${p.hasAuth ? ' [auth]' : ''}`;
+        sel.appendChild(opt);
+      }
+      if (prev && cachedEgressProfiles.some((p) => p.id === prev)) sel.value = prev;
+    }
+    syncProxyMode();
+    try { window.dispatchEvent(new CustomEvent('nexus:egress-profiles-updated', { detail: cachedEgressProfiles })); } catch (_) {}
+  }
+
+  async function loadEgressProfiles() {
+    try {
+      const data = await api('/api/egress/profiles');
+      if (data && data.ok) renderEgressProfileSelect(data.profiles || []);
+    } catch (_) { /* optional */ }
   }
 
   if ($('proxy-mode')) {
     $('proxy-mode').addEventListener('change', syncProxyMode);
     syncProxyMode();
   }
+  if ($('proxy-profile-select')) {
+    $('proxy-profile-select').addEventListener('change', syncProxyMode);
+  }
+
+  if ($('btn-ep-save')) {
+    $('btn-ep-save').addEventListener('click', async () => {
+      const name = ($('ep-name')?.value || '').trim();
+      const url = ($('ep-url')?.value || '').trim();
+      const authEnv = ($('ep-authenv')?.value || '').trim();
+      if (!name || !url) {
+        toast('Enter both a private exit name and proxy URL (e.g. socks5://127.0.0.1:1080).', true);
+        return;
+      }
+      try {
+        const saved = await api('/api/egress/profiles', {
+          method: 'POST',
+          body: JSON.stringify({ name, url, authEnv: authEnv || undefined }),
+        });
+        toast(`Saved private egress profile "${saved.profile.name}".`);
+        if ($('ep-name')) $('ep-name').value = '';
+        if ($('ep-url')) $('ep-url').value = '';
+        if ($('ep-authenv')) $('ep-authenv').value = '';
+        await loadEgressProfiles();
+        if ($('proxy-profile-select')) $('proxy-profile-select').value = saved.profile.id;
+        if ($('proxy-mode')) $('proxy-mode').value = 'profile';
+        syncProxyMode();
+      } catch (err) {
+        toast(`${err.body?.error || 'error'}: ${err.body?.detail || err.message}`, true);
+      }
+    });
+  }
+
+  if ($('btn-ep-test')) {
+    $('btn-ep-test').addEventListener('click', async (event) => {
+      const id = $('proxy-profile-select')?.value || '';
+      if (!id) {
+        toast('Select a private egress profile first.', true);
+        return;
+      }
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      const orig = btn.textContent;
+      btn.textContent = 'Testing…';
+      try {
+        const syncArtex = Boolean($('proxy-sync-artex')?.checked);
+        const res = await api(`/api/egress/profiles/${encodeURIComponent(id)}/test`, {
+          method: 'POST',
+          body: JSON.stringify({ syncArtex }),
+        });
+        toast(`Private exit verified (${res.ip || 'ok'}, ${res.ms ?? '?'} ms)${res.artexSync?.ok ? ' & synced to ARTEX' : ''}.`);
+        await loadEgressProfiles();
+      } catch (err) {
+        toast(`Private exit test failed: ${err.body?.detail || err.body?.error || err.message}`, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
+  }
+
+  if ($('btn-ep-delete')) {
+    $('btn-ep-delete').addEventListener('click', async () => {
+      const id = $('proxy-profile-select')?.value || '';
+      if (!id) {
+        toast('Select a private egress profile to delete.', true);
+        return;
+      }
+      try {
+        await api(`/api/egress/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        toast('Removed private egress profile.');
+        await loadEgressProfiles();
+      } catch (err) {
+        toast(`Delete failed: ${err.body?.detail || err.message}`, true);
+      }
+    });
+  }
+  loadEgressProfiles();
 
   if ($('btn-proxy-pool')) {
     $('btn-proxy-pool').addEventListener('click', async (event) => {

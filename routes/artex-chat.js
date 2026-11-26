@@ -28,11 +28,15 @@ function registerArtexChatRoutes(app, {
   artexUpstream,
   artexClient,
   proxyPool = null,
+  egressProfiles = null,
   scriptProposals = null,
   store,
   asyncRoute,
   buildBundleForScan,
   makeScopeGateForTarget = null,
+  scopeTargets = null,
+  assertPublicHost = null,
+  isOutOfScope = null,
 }) {
   function sanitizeProfileList(data) {
     const arr = Array.isArray(data) ? data : (data && data.profiles) || [];
@@ -960,6 +964,16 @@ function registerArtexChatRoutes(app, {
 
   /* -------------------------------------------- Automated ARTEX egress proxy */
   const ALLOWED_NOISE = new Set(['off', 'quiet', 'balanced', 'aggressive']);
+  function displayProxySafe(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    try {
+      const u = new URL(s);
+      return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ''}`;
+    } catch (_) {
+      return s.replace(/\/\/[^/@\s]+@/, '//');
+    }
+  }
   const proxySyncState = {
     autoRotate: false,
     nonInterrupting: true,
@@ -970,6 +984,9 @@ function registerArtexChatRoutes(app, {
     deferredReason: null,
     lastSyncedAt: null,
     lastMode: 'off',
+    egressClass: 'direct',
+    profileId: null,
+    profileName: null,
     lastProxy: '',
     lastIp: '',
     lastMs: null,
@@ -1081,6 +1098,9 @@ function registerArtexChatRoutes(app, {
       deferredReason: proxySyncState.deferredReason,
       lastSyncedAt: proxySyncState.lastSyncedAt,
       lastMode: proxySyncState.lastMode,
+      egressClass: proxySyncState.egressClass || 'direct',
+      profileId: proxySyncState.profileId || null,
+      profileName: proxySyncState.profileName || null,
       lastProxy: proxySyncState.lastProxy || null,
       lastIp: proxySyncState.lastIp || null,
       lastMs: proxySyncState.lastMs,
@@ -1091,6 +1111,7 @@ function registerArtexChatRoutes(app, {
   async function syncArtexProxy({
     mode = 'auto',
     proxy = '',
+    profileId = '',
     ip = '',
     ms = null,
     refresh = false,
@@ -1122,6 +1143,7 @@ function registerArtexChatRoutes(app, {
       return {
         ok: true,
         mode: proxySyncState.lastMode,
+        egressClass: proxySyncState.egressClass,
         proxy: proxySyncState.lastProxy,
         ip: proxySyncState.lastIp,
         ms: proxySyncState.lastMs,
@@ -1139,21 +1161,67 @@ function registerArtexChatRoutes(app, {
         return { ok: false, status: upd.status >= 400 ? upd.status : 502, error: upd.error, detail: upd.detail };
       }
       proxySyncState.lastMode = 'off';
+      proxySyncState.egressClass = 'direct';
+      proxySyncState.profileId = null;
+      proxySyncState.profileName = null;
       proxySyncState.lastProxy = '';
       proxySyncState.lastIp = '';
       proxySyncState.lastMs = null;
       proxySyncState.lastError = null;
       proxySyncState.lastSyncedAt = new Date().toISOString();
       try { store.audit('artex.proxy.clear', { ok: true }); } catch (_) {}
-      return { ok: true, mode: 'off', proxy: '', ip: '', ms: null, state: proxyStateSummary() };
+      return { ok: true, mode: 'off', egressClass: 'direct', proxy: '', ip: '', ms: null, state: proxyStateSummary() };
     }
 
     let chosenProxy = '';
+    let chosenDisplay = '';
     let chosenIp = String(ip || '');
     let chosenMs = ms !== null && ms !== undefined ? Number(ms) : null;
     let poolLive = 0;
+    let egressClass = 'public';
+    let chosenProfileId = null;
+    let chosenProfileName = null;
 
-    if (normMode === 'manual') {
+    if (normMode === 'profile') {
+      if (!egressProfiles) {
+        return { ok: false, status: 500, error: 'EGRESS_PROFILES_UNAVAILABLE', detail: 'egressProfiles module is not attached' };
+      }
+      const pid = String(profileId || '').trim();
+      if (!pid) {
+        return { ok: false, status: 400, error: 'PROFILE_ID_REQUIRED', detail: 'profileId is required when mode=profile' };
+      }
+      const resolved = egressProfiles.resolveProxyUrl(pid);
+      if (!resolved.ok) {
+        const code = resolved.error === 'PROFILE_NOT_FOUND' ? 404 : 400;
+        proxySyncState.lastError = resolved.detail || resolved.error;
+        return { ok: false, status: code, error: resolved.error, detail: resolved.detail };
+      }
+      if (!skipCheck && proxyPool) {
+        const chk = await proxyPool.check(resolved.proxyUrl, { timeoutMs: Math.min(Number(timeoutMs) || 8000, 15000) });
+        try { egressProfiles.recordCheck(resolved.profile.id, chk); } catch (_) {}
+        if (!chk.ok) {
+          proxySyncState.lastError = chk.error || 'private profile check failed';
+          return {
+            ok: false,
+            status: 502,
+            error: 'PROXY_CHECK_FAILED',
+            detail: chk.error || 'Private egress profile did not pass connectivity check; ARTEX was NOT switched to direct.',
+          };
+        }
+        chosenIp = chk.ip || chosenIp;
+        chosenMs = chk.ms ?? chosenMs;
+      } else if (!chosenIp && resolved.profile.lastCheck && resolved.profile.lastCheck.ok) {
+        chosenIp = resolved.profile.lastCheck.ip || '';
+        chosenMs = resolved.profile.lastCheck.ms ?? chosenMs;
+      }
+      chosenProxy = resolved.proxyUrl;
+      chosenDisplay = resolved.displayUrl || displayProxySafe(resolved.proxyUrl);
+      egressClass = 'private';
+      chosenProfileId = resolved.profile.id;
+      chosenProfileName = resolved.profile.name;
+      /* Private tunnels never run public pool auto-rotation */
+      stopAutoRotate();
+    } else if (normMode === 'manual') {
       const trimmed = String(proxy || '').trim();
       if (!trimmed) {
         return { ok: false, status: 400, error: 'NO_PROXY', detail: 'proxy is required in manual mode' };
@@ -1171,6 +1239,8 @@ function registerArtexChatRoutes(app, {
         chosenMs = chk.ms ?? chosenMs;
       }
       chosenProxy = trimmed;
+      chosenDisplay = displayProxySafe(trimmed);
+      egressClass = 'manual';
       poolLive = proxyPool ? proxyPool.summary().live : 1;
     } else if (normMode === 'auto') {
       if (!proxyPool) {
@@ -1233,10 +1303,12 @@ function registerArtexChatRoutes(app, {
 
       proxySyncState.cursor = picked.idx;
       chosenProxy = picked.proxy;
+      chosenDisplay = displayProxySafe(picked.proxy);
       chosenIp = picked.ip || '';
       chosenMs = picked.ms ?? null;
+      egressClass = 'public';
     } else {
-      return { ok: false, status: 400, error: 'BAD_MODE', detail: 'mode must be auto, manual, or off' };
+      return { ok: false, status: 400, error: 'BAD_MODE', detail: 'mode must be auto, profile, manual, or off' };
     }
 
     const patch = { global_proxy: chosenProxy };
@@ -1248,13 +1320,18 @@ function registerArtexChatRoutes(app, {
     }
 
     proxySyncState.lastMode = normMode;
-    proxySyncState.lastProxy = chosenProxy;
+    proxySyncState.egressClass = egressClass;
+    proxySyncState.profileId = chosenProfileId;
+    proxySyncState.profileName = chosenProfileName;
+    proxySyncState.lastProxy = chosenDisplay || displayProxySafe(chosenProxy);
     proxySyncState.lastIp = chosenIp;
     proxySyncState.lastMs = chosenMs;
     proxySyncState.lastError = null;
     proxySyncState.lastSyncedAt = new Date().toISOString();
 
-    if (autoRotate !== undefined) {
+    if (normMode === 'profile') {
+      stopAutoRotate();
+    } else if (autoRotate !== undefined) {
       if (autoRotate) {
         startAutoRotateTimer(intervalMin, nonInterrupting !== undefined ? nonInterrupting : proxySyncState.nonInterrupting);
       } else {
@@ -1268,7 +1345,10 @@ function registerArtexChatRoutes(app, {
     try {
       store.audit('artex.proxy.sync', {
         mode: normMode,
-        proxy: chosenProxy,
+        egressClass,
+        profileId: chosenProfileId,
+        profileName: chosenProfileName,
+        proxy: proxySyncState.lastProxy,
         ip: chosenIp,
         ms: chosenMs,
         autoRotate: proxySyncState.autoRotate,
@@ -1278,11 +1358,16 @@ function registerArtexChatRoutes(app, {
     return {
       ok: true,
       mode: normMode,
-      proxy: chosenProxy,
+      egressClass,
+      profileId: chosenProfileId,
+      profileName: chosenProfileName,
+      proxy: proxySyncState.lastProxy,
       ip: chosenIp,
       ms: chosenMs,
       poolLive,
-      warning: 'a public proxy sees every request and response through it — keep off for sensitive authenticated sessions',
+      warning: egressClass === 'private'
+        ? null
+        : 'a public proxy sees every request and response through it — keep off for sensitive authenticated sessions',
       state: proxyStateSummary(),
     };
   }
@@ -1291,6 +1376,7 @@ function registerArtexChatRoutes(app, {
 
   app.get('/api/artex/proxy', asyncRoute(async (req, res) => {
     const pool = proxyPool ? proxyPool.summary() : { candidates: 0, live: 0, fresh: false };
+    const profiles = egressProfiles ? egressProfiles.list() : [];
     let artex = null;
     if (artexUpstream.configured()) {
       const s = await artexUpstream.getSettings();
@@ -1304,7 +1390,9 @@ function registerArtexChatRoutes(app, {
     return res.json({
       ok: true,
       configured: artexUpstream.configured(),
+      egressClass: proxySyncState.egressClass || 'direct',
       pool,
+      profiles,
       artex,
       state: proxyStateSummary(),
     });
@@ -1315,6 +1403,7 @@ function registerArtexChatRoutes(app, {
     const result = await syncArtexProxy({
       mode: body.mode || 'auto',
       proxy: body.proxy || '',
+      profileId: body.profileId || '',
       ip: body.ip || '',
       ms: body.ms,
       refresh: body.refresh === true,

@@ -74,6 +74,7 @@ const cveFeed = require('./lib/cve');
 const kbIndex = require('./lib/kb-index');
 const cveRef = require('./lib/cve-reference');
 const proxyPool = require('./lib/proxy-pool');
+const egressProfiles = require('./lib/egress-profiles');
 const scopeTargets = require('./lib/scope-targets');
 const scopePresets = require('./lib/scope-presets');
 const cveCatalog = require('./lib/cve-catalog');
@@ -2239,14 +2240,28 @@ function normaliseScanOptions(raw) {
   if (proxy === null) errors.push('proxy: http(s):// or socks5://host:port');
   else options.proxy = proxy;
 
-  /* Egress mode. 'auto' is the scrape-and-verify pool; it is never silently
-     downgraded to direct, because a scan that leaves from the operator's own
-     address after the proxy pool empties is the failure the proxy exists to
-     prevent. */
+  /* Egress mode. 'auto' is the scrape-and-verify public pool; 'profile' is a saved
+     private egress profile (auth-safe). Auto never silently downgrades to direct,
+     and authenticated scans (cookies / Authorization / roles) are refused over
+     untrusted public proxies (422 PUBLIC_PROXY_AUTH_BLOCKED). */
   const proxyMode = String(body.proxyMode ?? DEFAULT_SCAN_OPTIONS.proxyMode).toLowerCase();
-  if (!['off', 'manual', 'auto'].includes(proxyMode)) errors.push('proxyMode: off, manual or auto');
+  if (!['off', 'manual', 'auto', 'profile'].includes(proxyMode)) errors.push('proxyMode: off, manual, auto or profile');
   else options.proxyMode = proxyMode;
   if (proxyMode === 'manual' && !options.proxy) errors.push('proxyMode=manual needs proxy');
+  if (proxyMode === 'profile') {
+    const pid = String(body.proxyProfileId || '').trim();
+    if (!pid) {
+      errors.push('proxyMode=profile needs proxyProfileId');
+    } else {
+      const resolved = egressProfiles.resolveProxyUrl(pid);
+      if (!resolved.ok) errors.push(`proxyProfileId: ${resolved.detail || resolved.error}`);
+      else {
+        options.proxyProfileId = resolved.profile.id;
+        options.proxyProfileName = resolved.profile.name;
+        options.proxy = resolved.proxyUrl;
+      }
+    }
+  }
   options.proxyWant = bounded(body.proxyWant, DEFAULT_SCAN_OPTIONS.proxyWant, 1, 25) ?? DEFAULT_SCAN_OPTIONS.proxyWant;
   options.proxyRefresh = body.proxyRefresh === true;
   options.syncArtex = body.syncArtex !== false;
@@ -3146,6 +3161,12 @@ async function runPipeline(scan, target) {
   };
 
   if (options.proxyMode === 'auto') {
+    if (egressProfiles.hasAuthenticatedTraffic(options)) {
+      const message = 'PUBLIC_PROXY_AUTH_BLOCKED: refusing to send authenticated cookies, Authorization headers, or roles through a public proxy pool';
+      broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'nexus', data: `[nexus] ${message}` });
+      try { store.addEvents(scan.id, 'nexus', [{ stream: 'stderr', line: `[nexus] ${message}` }]); } catch (_) {}
+      throw new Error(message);
+    }
     /* Scrape + verify a public pool, then use its first proven exit as
        options.proxy. Everything downstream (proxyArgsFor, the probe stage, the
        library stage) already speaks one proxy string, so the pool resolves to
@@ -3180,6 +3201,23 @@ async function runPipeline(scan, target) {
       }).then((syncRes) => {
         if (syncRes && syncRes.ok) {
           const sLine = `[nexus] synced ARTEX global_proxy -> ${proxyLabel(chosen.proxy)}${chosen.ip ? ` (egress ${chosen.ip})` : ''}`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'nexus', raw: false, data: sLine, ts: new Date().toISOString() });
+        }
+      }).catch(() => {});
+    }
+  } else if (options.proxyMode === 'profile' && options.proxy) {
+    const pName = options.proxyProfileName || options.proxyProfileId || 'private';
+    const line = `[nexus] private egress profile · ${pName} (${proxyLabel(options.proxy)})`;
+    broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'nexus', raw: false, data: line, ts: new Date().toISOString() });
+    try { store.addEvents(scan.id, 'nexus', [{ stream: 'operator', line }]); } catch (_) {}
+    if (artexUpstream.configured() && typeof app.locals.syncArtexProxy === 'function' && options.syncArtex !== false && options.proxyProfileId) {
+      app.locals.syncArtexProxy({
+        mode: 'profile',
+        profileId: options.proxyProfileId,
+        skipCheck: true,
+      }).then((syncRes) => {
+        if (syncRes && syncRes.ok) {
+          const sLine = `[nexus] synced ARTEX private egress -> ${pName} (${proxyLabel(options.proxy)})`;
           broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'nexus', raw: false, data: sLine, ts: new Date().toISOString() });
         }
       }).catch(() => {});
@@ -6619,7 +6657,11 @@ require('./routes/artex-chat').registerArtexChatRoutes(app, {
   artexUpstream,
   artexClient,
   proxyPool,
+  egressProfiles,
   scriptProposals,
+  scopeTargets,
+  assertPublicHost,
+  isOutOfScope,
   store,
   asyncRoute,
   buildBundleForScan: async (scanId, focus = 'gaps') => {
@@ -6662,6 +6704,13 @@ require('./routes/program-intake').registerProgramIntakeRoutes(app, {
   programPolicy,
   store,
   assertPublicHost,
+  asyncRoute,
+});
+
+require('./routes/egress-profiles').registerEgressProfileRoutes(app, {
+  egressProfiles,
+  proxyPool,
+  store,
   asyncRoute,
 });
 
@@ -6775,6 +6824,14 @@ app.post(
     const { options, errors } = normaliseScanOptions(rawOptions);
     if (errors.length) {
       return res.status(400).json({ ok: false, error: 'INVALID_OPTIONS', detail: errors.join('; '), errors });
+    }
+    if (options.proxyMode === 'auto' && egressProfiles.hasAuthenticatedTraffic(options)) {
+      store.audit('scan.rejected', { code: 'PUBLIC_PROXY_AUTH_BLOCKED', proxyMode: 'auto' });
+      return res.status(422).json({
+        ok: false,
+        error: 'PUBLIC_PROXY_AUTH_BLOCKED',
+        detail: 'Refusing to send authenticated cookies, Authorization headers, or role sessions through an untrusted public proxy pool. Select a Private egress profile or Direct egress.',
+      });
     }
 
     if (targetId !== undefined) {

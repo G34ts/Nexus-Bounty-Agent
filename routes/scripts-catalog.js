@@ -110,6 +110,15 @@ function registerScriptsCatalogRoutes(app, {
       persist: body.persist !== false,
     };
 
+    const reqProxyMode = String(body.proxyMode || '').toLowerCase();
+    if (reqProxyMode === 'auto' && require('../lib/egress-profiles').hasAuthenticatedTraffic(options)) {
+      return res.status(422).json({
+        ok: false,
+        error: 'PUBLIC_PROXY_AUTH_BLOCKED',
+        detail: 'Refusing to send authenticated cookies, Authorization headers, or roles through a public proxy pool. Use a Private egress profile or Direct egress.',
+      });
+    }
+
     const started = await startScriptRun({
       template,
       target: targetUrl.toString(),
