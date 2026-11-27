@@ -1,0 +1,330 @@
+{
+  "version": 1,
+  "name": "GRW Trading FZE - Open Bug Bounty Program",
+  "slug": "grw-trading-fze-open-bug-bounty-program",
+  "generatedAt": "2026-11-25T15:46:49.638Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "*.grwtrading.com",
+        "type": "OTHER"
+      },
+      {
+        "host": "*.dropxl.com",
+        "type": "WILDCARD"
+      }
+    ],
+    "references": [
+      "yeswehack.com"
+    ],
+    "primaryAsset": "dropxl.com",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [
+    {
+      "id": "social",
+      "label": "No social engineering"
+    }
+  ],
+  "exclusions": [
+    {
+      "id": "clickjacking",
+      "label": "Clickjacking without a sensitive action"
+    },
+    {
+      "id": "csrf",
+      "label": "CSRF on unauthenticated or low-impact forms"
+    },
+    {
+      "id": "version_disclosure",
+      "label": "Version disclosure, banners or descriptive errors"
+    },
+    {
+      "id": "open_redirect",
+      "label": "Open redirect without additional impact"
+    },
+    {
+      "id": "csv_injection",
+      "label": "CSV injection"
+    },
+    {
+      "id": "rate_limit",
+      "label": "Rate-limiting reports"
+    },
+    {
+      "id": "tls",
+      "label": "SSL/TLS configuration"
+    },
+    {
+      "id": "email_auth",
+      "label": "SPF / DKIM / DMARC"
+    },
+    {
+      "id": "tabnabbing",
+      "label": "Tabnabbing"
+    },
+    {
+      "id": "content_spoofing",
+      "label": "Content spoofing / text injection"
+    },
+    {
+      "id": "self_xss",
+      "label": "Self-XSS"
+    },
+    {
+      "id": "dos",
+      "label": "Denial of service"
+    },
+    {
+      "id": "social",
+      "label": "Social engineering"
+    },
+    {
+      "id": "physical",
+      "label": "Physical attacks"
+    },
+    {
+      "id": "subdomain_takeover",
+      "label": "Subdomain takeover"
+    },
+    {
+      "id": "broken_links",
+      "label": "Broken links / link hijacking"
+    }
+  ],
+  "report": {
+    "sections": [
+      "Remediation"
+    ],
+    "videoRequired": false,
+    "cvss": true,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 20,
+      "maxEndpoints": 40,
+      "timeoutMinutes": 60,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos",
+      "includeTags": "access-control,cookies,cors,csp",
+      "libraryClasses": [
+        "Access control",
+        "API",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jndi,bypass_403,jwt,graphql,xss,nosqli,proto,crlf,cors,cloud_meta",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "api-verbose-errors",
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "csrf-token-absent",
+      "directory-listing",
+      "family-open-redirect",
+      "oauth-redirect",
+      "open-redirect",
+      "open-redirect-param-scan",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "security-headers",
+      "tls-certificate-audit"
+    ],
+    "reportGate": {
+      "excludedClasses": [
+        "broken_links",
+        "clickjacking",
+        "content_spoofing",
+        "csrf",
+        "csv_injection",
+        "dos",
+        "email_auth",
+        "open_redirect",
+        "physical",
+        "rate_limit",
+        "self_xss",
+        "social",
+        "subdomain_takeover",
+        "tabnabbing",
+        "tls",
+        "version_disclosure"
+      ],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Remediation"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "cors-misconfig",
+      "host-header-injection",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "source-map-exposure",
+      "secret-in-js",
+      "api-key-leak",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "xss-reflect",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "403-bypass",
+      "api-auth-missing",
+      "bfla-method-version",
+      "idor-numeric",
+      "mass-assignment",
+      "jwt-none",
+      "jwt-alg-confusion",
+      "cve-inventory"
+    ],
+    "libraryCount": 28
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: grwtrading.com. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Remediation.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [],
+  "platform": "yeswehack",
+  "sourceUrl": "https://yeswehack.com/programs/grw-trading-fze-bug-bounty-program",
+  "outOfScope": {
+    "hosts": [],
+    "shadowedWildcards": [],
+    "paths": [],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "clickjacking",
+      "csrf",
+      "version_disclosure",
+      "open_redirect",
+      "csv_injection",
+      "rate_limit",
+      "tls",
+      "email_auth",
+      "tabnabbing",
+      "content_spoofing",
+      "self_xss",
+      "physical",
+      "subdomain_takeover",
+      "broken_links"
+    ],
+    "notes": [
+      "All domains or subdomains not listed in the above list of 'Scopes'",
+      "Broken Link/Social media Hijacking",
+      "Tabnabbing",
+      "Missing cookie flags",
+      "Content/Text injections",
+      "Clickjacking/UI redressing",
+      "Denial of Service (DoS) attacks",
+      "Recently disclosed CVEs (less than 30 days sinces patch release)",
+      "CVEs without exploitable vulnerabilities and PoC",
+      "Open ports or services without exploitable vulnerabilities and PoC",
+      "Social engineering of staff or contractors",
+      "Presence of autocomplete attribute on web forms",
+      "Vulnerabilities affecting outdated browsers or platforms",
+      "Self-XSS or XSS that cannot be used to impact other users",
+      "Any hypothetical flaw or best practices without exploitable vulnerabilities and PoC",
+      "SSL/TLS issues (e.g. expired certificates, best practices)",
+      "Unexploitable vulnerabilities (e.g. Self-XSS, XSS or Open Redirect through HTTP headers...)",
+      "Reports with attack scenarios requiring MITM or physical access to victim's device",
+      "Missing security-related HTTP headers which do not lead directly to an exploitable vulnerability and PoC",
+      "Low severity Cross-Site Request Forgery (CSRF) (e.g. Unauthenticated / Logout / Login / Products cart updates...)",
+      "Invalid or missing email security records (e.g. SPF, DKIM, DMARC)",
+      "Session management issues (e.g. lack of expiration, no logout on password change, concurrent sessions)",
+      "Disclosure of information without exploitable vulnerabilities and PoC (e.g. stack traces, path disclosure, directory listings, software versions, IP disclosure, 3rd party secrets, EXIF Metadata, Origin IP)",
+      "CSV injection",
+      "Malicious file upload (e.g. EICAR files, .EXE)",
+      "HTTP Strict Transport Security Header (HSTS)",
+      "Subdomain takeover without a full exploitable vulnerability and PoC or not applicable to the scope",
+      "Blind SSRF without exploitable vulnerabilities and PoC (e.g. DNS & HTTP pingback, Wordpress XMLRPC)",
+      "Lack or bypass of rate-limiting, brute-forcing or captcha issues",
+      "User enumeration (e.g. email, alias, GUID, phone number, common CMS endpoints)"
+    ]
+  },
+  "artexSettings": {
+    "focus": "auth-bola",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "Program prohibitions: No social engineering",
+      "Excluded vulnerability classes (do not report): clickjacking, csrf, version_disclosure, open_redirect, csv_injection, rate_limit, tls, email_auth, tabnabbing, content_spoofing, self_xss, dos, social, physical, subdomain_takeover, broken_links",
+      "Required program headers: User-Agent: -BugBounty-grw-trading-fze-31337"
+    ],
+    "goalAddendum": "Program: GRW Trading FZE - Open Bug Bounty Program (yeswehack). Program prohibitions: No social engineering | Excluded vulnerability classes (do not report): clickjacking, csrf, version_disclosure, open_redirect, csv_injection, rate_limit, tls, email_auth, tabnabbing, content_spoofing, self_xss, dos, social, physical, subdomain_takeover, broken_links | Required program headers: User-Agent: -BugBounty-grw-trading-fze-31337 | Rate ceiling: stay at or below 20 req/s."
+  }
+}

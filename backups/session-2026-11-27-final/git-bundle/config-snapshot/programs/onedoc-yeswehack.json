@@ -1,0 +1,398 @@
+{
+  "version": 1,
+  "name": "OneDoc (YesWeHack)",
+  "slug": "onedoc-yeswehack",
+  "generatedAt": "2026-11-27T02:29:17.892Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "https://www.onedoc.ch",
+        "type": "URL"
+      },
+      {
+        "host": "https://pro.onedoc.ch",
+        "type": "URL"
+      },
+      {
+        "host": "https://api.onedoc.ch",
+        "type": "URL"
+      },
+      {
+        "host": "https://telehealth.onedoc.ch",
+        "type": "URL"
+      },
+      {
+        "host": "www.onedoc.ch",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "pro.onedoc.ch",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "api.onedoc.ch",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "telehealth.onedoc.ch",
+        "type": "DOMAIN"
+      }
+    ],
+    "references": [
+      "yeswehack.com"
+    ],
+    "primaryAsset": "www.onedoc.ch",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [
+    {
+      "id": "social",
+      "label": "No social engineering"
+    }
+  ],
+  "exclusions": [
+    {
+      "id": "clickjacking",
+      "label": "Clickjacking without a sensitive action"
+    },
+    {
+      "id": "csrf",
+      "label": "CSRF on unauthenticated or low-impact forms"
+    },
+    {
+      "id": "version_disclosure",
+      "label": "Version disclosure, banners or descriptive errors"
+    },
+    {
+      "id": "open_redirect",
+      "label": "Open redirect without additional impact"
+    },
+    {
+      "id": "csv_injection",
+      "label": "CSV injection"
+    },
+    {
+      "id": "rate_limit",
+      "label": "Rate-limiting reports"
+    },
+    {
+      "id": "tls",
+      "label": "SSL/TLS configuration"
+    },
+    {
+      "id": "email_auth",
+      "label": "SPF / DKIM / DMARC"
+    },
+    {
+      "id": "tabnabbing",
+      "label": "Tabnabbing"
+    },
+    {
+      "id": "content_spoofing",
+      "label": "Content spoofing / text injection"
+    },
+    {
+      "id": "self_xss",
+      "label": "Self-XSS"
+    },
+    {
+      "id": "dos",
+      "label": "Denial of service"
+    },
+    {
+      "id": "social",
+      "label": "Social engineering"
+    },
+    {
+      "id": "physical",
+      "label": "Physical attacks"
+    },
+    {
+      "id": "subdomain_takeover",
+      "label": "Subdomain takeover"
+    },
+    {
+      "id": "broken_links",
+      "label": "Broken links / link hijacking"
+    }
+  ],
+  "report": {
+    "sections": [
+      "Remediation"
+    ],
+    "videoRequired": false,
+    "cvss": true,
+    "safeHarbor": false,
+    "disclosureRestricted": true,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 5,
+      "maxEndpoints": 40,
+      "timeoutMinutes": 60,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos,bruteforce",
+      "includeTags": "access-control,api,recon",
+      "libraryClasses": [
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jwt,bypass_403",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "api-key-leak",
+      "api-verbose-errors",
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "cookie-attribute-audit",
+      "csp-weakness-audit",
+      "csrf-token-absent",
+      "default-creds",
+      "directory-listing",
+      "family-graphql",
+      "family-open-redirect",
+      "family-xss",
+      "graphql-bola",
+      "graphql-field-suggestions",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "host-header-injection",
+      "oauth-redirect",
+      "open-redirect",
+      "open-redirect-param-scan",
+      "prototype-pollution",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "security-headers",
+      "sri-missing",
+      "stored-xss-review",
+      "tls-certificate-audit",
+      "upload-stored-xss",
+      "xss-reflect"
+    ],
+    "reportGate": {
+      "excludedClasses": [
+        "broken_links",
+        "clickjacking",
+        "content_spoofing",
+        "csrf",
+        "csv_injection",
+        "dos",
+        "email_auth",
+        "open_redirect",
+        "physical",
+        "rate_limit",
+        "self_xss",
+        "social",
+        "subdomain_takeover",
+        "tabnabbing",
+        "tls",
+        "version_disclosure"
+      ],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Remediation"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "cors-misconfig",
+      "exposed-files",
+      "source-map-exposure",
+      "secret-in-js",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "nextjs-middleware-bypass",
+      "403-bypass",
+      "api-auth-missing",
+      "bfla-method-version",
+      "idor-numeric",
+      "mass-assignment",
+      "jwt-none",
+      "jwt-alg-confusion",
+      "cve-inventory"
+    ],
+    "libraryCount": 22
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: the in-scope asset. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Remediation.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [
+    "No hostname was found in the text; paste the scope list as well as the rules."
+  ],
+  "platform": "yeswehack",
+  "sourceUrl": "https://yeswehack.com/programs/onedoc-sa-bug-bounty-program",
+  "outOfScope": {
+    "hosts": [],
+    "shadowedWildcards": [],
+    "paths": [],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "clickjacking",
+      "csrf",
+      "version_disclosure",
+      "open_redirect",
+      "csv_injection",
+      "rate_limit",
+      "tls",
+      "email_auth",
+      "tabnabbing",
+      "content_spoofing",
+      "self_xss",
+      "physical",
+      "subdomain_takeover",
+      "broken_links",
+      "security_headers",
+      "cookie_flags",
+      "directory_listing",
+      "graphql_introspection",
+      "user_enumeration",
+      "session_management",
+      "weak_password_policy",
+      "public_api_keys",
+      "malicious_file_upload",
+      "blind_ssrf_no_poc",
+      "info_disclosure_no_poc",
+      "mitm_physical_access",
+      "open_ports_no_poc",
+      "spam_notifications"
+    ],
+    "notes": [
+      "All domains or subdomains not listed in the above list of 'Scopes'",
+      "Broken Link/Social media Hijacking",
+      "Tabnabbing",
+      "Missing cookie flags",
+      "Content/Text injections",
+      "Clickjacking/UI redressing",
+      "Denial of Service (DoS) attacks",
+      "Recently disclosed CVEs (less than 15 days sinces patch release)",
+      "CVEs without exploitable vulnerabilities and PoC",
+      "Open ports or services without exploitable vulnerabilities and PoC",
+      "Social engineering of staff or contractors",
+      "Presence of autocomplete attribute on web forms",
+      "Vulnerabilities affecting outdated browsers or platforms",
+      "Self-XSS or XSS that cannot be used to impact other users",
+      "Any hypothetical flaw or best practices without exploitable vulnerabilities and PoC",
+      "SSL/TLS issues (e.g. expired certificates, best practices)",
+      "Unexploitable vulnerabilities (e.g. Self-XSS, XSS or Open Redirect through HTTP headers...)",
+      "Reports with attack scenarios requiring MITM or physical access to victim's device",
+      "Missing security-related HTTP headers which do not lead directly to an exploitable vulnerability and PoC",
+      "Low severity Cross-Site Request Forgery (CSRF) (e.g. Unauthenticated / Logout / Login / Products cart updates...)",
+      "Invalid or missing email security records (e.g. SPF, DKIM, DMARC)",
+      "Session management issues (e.g. lack of expiration, no logout on password change, concurrent sessions)",
+      "Disclosure of information without exploitable vulnerabilities and PoC (e.g. stack traces, path disclosure, directory listings, software versions, IP disclosure, 3rd party secrets, EXIF Metadata, Origin IP)",
+      "CSV injection",
+      "Malicious file upload (e.g. EICAR files, .EXE)",
+      "HTTP Strict Transport Security Header (HSTS)",
+      "Subdomain takeover without a full exploitable vulnerability and PoC or not applicable to the scope",
+      "Blind SSRF without exploitable vulnerabilities and PoC (e.g. DNS & HTTP pingback, Wordpress XMLRPC)",
+      "Lack or bypass of rate-limiting, brute-forcing or captcha issues",
+      "User enumeration (e.g. email, alias, GUID, phone number, common CMS endpoints)",
+      "STRICT: all domains/subdomains NOT explicitly listed (www/pro/api/telehealth.onedoc.ch) are OUT OF SCOPE. Do NOT put '*.onedoc.ch' in scope and do NOT treat it as a wildcard.",
+      "Non-qualifying unless fully exploitable WITH PoC: open redirect, CSRF, SSRF, subdomain takeover, exposed secrets, missing headers, info disclosure, open ports/services, CVEs.",
+      "Recently disclosed CVEs (<15 days since patch release) are out of scope.",
+      "GraphQL introspection enabled is explicitly non-qualifying (recon only, never reported).",
+      "Blind SSRF (DNS/HTTP pingback, Wordpress XMLRPC) is non-qualifying.",
+      "Public/misconfigured third-party API keys (Google Maps, Firebase, analytics) are non-qualifying.",
+      "Testing must use fake doctor 'Dr Bug Bounty' only — using a real doctor is STRICTLY FORBIDDEN.",
+      "No data leakage, manipulation or destruction; do not copy files; redact/obfuscate PII in PoCs.",
+      "Only trigger notifications to email/phone you own and fewer than 30 total.",
+      "No vulnerability disclosure of any kind."
+    ]
+  },
+  "artexSettings": {
+    "focus": "auth-bola",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "Program prohibitions: No social engineering",
+      "Excluded vulnerability classes (do not report): clickjacking, csrf, version_disclosure, open_redirect, csv_injection, rate_limit, tls, email_auth, tabnabbing, content_spoofing, self_xss, dos, social, physical, subdomain_takeover, broken_links",
+      "Required program headers: User-Agent: -BugBounty-onedoc-31337",
+      "Rate ceiling: stay at or below 5 req/s.",
+      "STRICTLY OUT OF SCOPE: any host/subdomain other than www.onedoc.ch, pro.onedoc.ch, api.onedoc.ch, telehealth.onedoc.ch (do NOT expand to *.onedoc.ch).",
+      "Use ONLY the fake doctor account 'Dr Bug Bounty'. Using a real doctor or real patient data is forbidden.",
+      "Never use compromised accounts for post-auth testing (not eligible).",
+      "Hard rate ceiling 5 req/s; no automated hammering; no DoS/degradation.",
+      "Do NOT create, modify or delete any data; do NOT copy files; verify secret validity only, do not use it.",
+      "Do NOT report: clickjacking, low-severity CSRF, version/path/directory disclosure, open redirect (unexploitable), CSV injection, rate-limit/brute-force/captcha, TLS/HSTS/email-auth, tabnabbing, self-XSS, content/text injection, missing headers, session managem",
+      "Redact/obfuscate all PII in screenshots and responses.",
+      "Do not trigger notifications to anyone but your own contacts, and max 30 notifications.",
+      "No social engineering, no physical/MITM-dependent scenarios, no public disclosure."
+    ],
+    "goalAddendum": "OneDoc YesWeHack program: focus on auth bypass, IDOR/BOLA, BFLA/privilege escalation, business-logic abuse and non-blind SSRF/LFI on api.onedoc.ch and the post-login pro/telehealth flows. Use only fake doctor 'Dr Bug Bounty', never real clinicians, never compromised accounts. Stay <=5 req/s, make no data changes, redact PII, and only report fully exploitable issues with clear PoC — exclude all listed non-qualifying classes (clickjacking, low-sev CSRF, open redirect/SSRF without PoC, headers/TLS/version/directory disclosure, rate-limit/brute-force, GraphQL introspection, public API keys, recently patched CVEs, etc.)."
+  }
+}

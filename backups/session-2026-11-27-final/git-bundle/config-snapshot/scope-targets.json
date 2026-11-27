@@ -1,0 +1,56 @@
+{
+ "schema": 1,
+ "source": "yeswehack:onedoc",
+ "importedAt": "2026-11-27T02:39:19.154Z",
+ "enforced": true,
+ "entries": [
+  {
+   "raw": "https://www.onedoc.ch",
+   "type": "URL",
+   "scannable": true,
+   "scheme": "https",
+   "host": "www.onedoc.ch",
+   "path": "",
+   "wildcard": false,
+   "bounty": true,
+   "severity": null,
+   "instruction": "HIGH"
+  },
+  {
+   "raw": "https://pro.onedoc.ch",
+   "type": "URL",
+   "scannable": true,
+   "scheme": "https",
+   "host": "pro.onedoc.ch",
+   "path": "",
+   "wildcard": false,
+   "bounty": true,
+   "severity": null,
+   "instruction": "HIGH"
+  },
+  {
+   "raw": "https://api.onedoc.ch",
+   "type": "URL",
+   "scannable": true,
+   "scheme": "https",
+   "host": "api.onedoc.ch",
+   "path": "",
+   "wildcard": false,
+   "bounty": true,
+   "severity": null,
+   "instruction": "CRITICAL"
+  },
+  {
+   "raw": "https://telehealth.onedoc.ch",
+   "type": "URL",
+   "scannable": true,
+   "scheme": "https",
+   "host": "telehealth.onedoc.ch",
+   "path": "",
+   "wildcard": false,
+   "bounty": true,
+   "severity": null,
+   "instruction": "HIGH"
+  }
+ ]
+}

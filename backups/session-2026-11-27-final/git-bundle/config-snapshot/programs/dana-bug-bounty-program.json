@@ -1,0 +1,355 @@
+{
+  "version": 1,
+  "name": "DANA Bug Bounty Program",
+  "slug": "dana-bug-bounty-program",
+  "generatedAt": "2026-11-25T06:23:32.918Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "m.dana.id",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "mgs-gw.dana.id",
+        "type": "DOMAIN"
+      }
+    ],
+    "references": [
+      "yeswehack.com",
+      "play.google.com",
+      "apps.apple.com"
+    ],
+    "primaryAsset": "m.dana.id",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [
+    {
+      "id": "dos",
+      "label": "No denial of service"
+    }
+  ],
+  "exclusions": [
+    {
+      "id": "clickjacking",
+      "label": "Clickjacking without a sensitive action"
+    },
+    {
+      "id": "csrf",
+      "label": "CSRF on unauthenticated or low-impact forms"
+    },
+    {
+      "id": "version_disclosure",
+      "label": "Version disclosure, banners or descriptive errors"
+    },
+    {
+      "id": "open_redirect",
+      "label": "Open redirect without additional impact"
+    },
+    {
+      "id": "rate_limit",
+      "label": "Rate-limiting reports"
+    },
+    {
+      "id": "tls",
+      "label": "SSL/TLS configuration"
+    },
+    {
+      "id": "csp",
+      "label": "Content-Security-Policy opinions"
+    },
+    {
+      "id": "email_auth",
+      "label": "SPF / DKIM / DMARC"
+    },
+    {
+      "id": "self_xss",
+      "label": "Self-XSS"
+    },
+    {
+      "id": "dos",
+      "label": "Denial of service"
+    },
+    {
+      "id": "social",
+      "label": "Social engineering"
+    },
+    {
+      "id": "physical",
+      "label": "Physical attacks"
+    },
+    {
+      "id": "subdomain_takeover",
+      "label": "Subdomain takeover"
+    }
+  ],
+  "report": {
+    "sections": [
+      "Steps to reproduce",
+      "Proof of Concept"
+    ],
+    "videoRequired": false,
+    "cvss": true,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 10,
+      "maxEndpoints": 40,
+      "timeoutMinutes": 60,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos,csrf,clickjacking,redirect",
+      "includeTags": "access-control,auth,recon",
+      "libraryClasses": [
+        "Access control",
+        "API",
+        "Business logic",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jwt,graphql,bypass_403,cors,jndi,proto,nosqli,cloud_meta,crlf",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "api-verbose-errors",
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "cookie-attribute-audit",
+      "csp-weakness-audit",
+      "csrf-token-absent",
+      "directory-listing",
+      "family-host-header",
+      "family-open-redirect",
+      "family-xss",
+      "host-header-injection",
+      "host-header-routing",
+      "oauth-redirect",
+      "open-redirect",
+      "open-redirect-param-scan",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "reset-poisoning",
+      "security-headers",
+      "sri-missing",
+      "stored-xss-review",
+      "tls-certificate-audit",
+      "upload-stored-xss",
+      "xss-reflect"
+    ],
+    "reportGate": {
+      "excludedClasses": [
+        "clickjacking",
+        "csp",
+        "csrf",
+        "dos",
+        "email_auth",
+        "open_redirect",
+        "physical",
+        "rate_limit",
+        "self_xss",
+        "social",
+        "subdomain_takeover",
+        "tls",
+        "version_disclosure"
+      ],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Steps to reproduce",
+        "Proof of Concept"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "cors-misconfig",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "source-map-exposure",
+      "secret-in-js",
+      "api-key-leak",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "403-bypass",
+      "api-auth-missing",
+      "bfla-method-version",
+      "idor-numeric",
+      "mass-assignment",
+      "jwt-none",
+      "jwt-alg-confusion",
+      "cve-inventory"
+    ],
+    "libraryCount": 26
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: m.dana.id. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 10 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Steps to reproduce · Proof of Concept.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [],
+  "platform": "yeswehack",
+  "sourceUrl": "https://yeswehack.com/programs/dana-bug-bounty-program",
+  "outOfScope": {
+    "hosts": [
+      "webdev.dana.id",
+      "wp.dana.id",
+      "fiat.dana.id",
+      "cmsdev.dana.id",
+      "techops.dana.id",
+      "dm.dana.id",
+      "encrypt.dana.id"
+    ],
+    "shadowedWildcards": [],
+    "paths": [],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "clickjacking",
+      "csrf",
+      "version_disclosure",
+      "open_redirect",
+      "rate_limit",
+      "tls",
+      "csp",
+      "email_auth",
+      "self_xss",
+      "physical",
+      "subdomain_takeover",
+      "host_header",
+      "directory_listing",
+      "security_headers",
+      "cookie_flags"
+    ],
+    "notes": [
+      "*.dana.id excluded for all OTHER subdomains — only explicitly named in-scope hosts (m.dana.id, mgs-gw.dana.id) are permitted via exact-host allowlist.",
+      "webdev.dana.id",
+      "wp.dana.id",
+      "fiat.dana.id",
+      "cmsdev.dana.id",
+      "techops.dana.id",
+      "dm.dana.id",
+      "encrypt.dana.id",
+      "*.dana.id",
+      "Dev, Test, SIT, Staging, Sandbox, Demo, and other non-production environments",
+      "Lack of expiration on auth tokens",
+      "Vulnerabilities affecting outdated versions - we only consider reports in the latest versions of our application that are currently in the Google Play/Apple Play Stores",
+      "Exploiting a generic Android or iOS vulnerability",
+      "Lack of encryption on internal database/preference files without real security impact",
+      "Exploits that are only possible on a jailbroken device",
+      "Denial of Service (DoS) attacks",
+      "Self XSS",
+      "\"HTTP Host Header\" XSS",
+      "Missing cookie flags",
+      "Mixed content warnings",
+      "Lack of HTTP security headers (CSP, X-XSS, etc.)",
+      "SSL/TLS best practices",
+      "No rate-limiting enforced",
+      "Clickjacking/UI redressing",
+      "Software version disclosure",
+      "Stack traces, path disclosure, directory listings, etc",
+      "Physical or social engineering attempts like phishing",
+      "Recently disclosed 0-day vulnerabilities",
+      "Presence of autocomplete attribute on web forms",
+      "Issues that require physical access to a victim's mobile device",
+      "Logout and other instances of low-severity CSRF",
+      "*.dana.id is OUT OF SCOPE for all OTHER subdomains — ONLY explicitly named hosts (m.dana.id, mgs-gw.dana.id) are permitted. Exact-host allowlist; do NOT treat *.dana.id as a scannable wildcard and do NOT add it to outOfScope.hosts (it cover",
+      "Excluded hosts (never touch): webdev.dana.id, wp.dana.id, fiat.dana.id, cmsdev.dana.id, techops.dana.id, dm.dana.id, encrypt.dana.id",
+      "Non-production environments excluded: Dev, Test, SIT, Staging, Sandbox, Demo and similar.",
+      "Non-qualifying classes (do not report): clickjacking/UI redressing; CSRF incl. logout/low-severity CSRF; version disclosure; open redirect; no rate-limiting; SSL/TLS best practices; missing/misconfigured security headers (CSP, X-XSS, etc.);",
+      "Known/accepted (not rewarded): overly permissive Google API key in app binaries; Open Redirect on m.dana.id; H5 JSBridge-related issues.",
+      "Testing policy: test only against your own authorized accounts; no leaking/manipulating/destroying user data; no automated high-traffic scanners; no full/partial disclosure.",
+      "Leak-report exclusion: leaked/exposed credentials not directly tied to in-scope assets are out of scope."
+    ]
+  },
+  "artexSettings": {
+    "focus": "auth-bola",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "STRICTLY OUT OF SCOPE HOSTS (NEVER TOUCH): webdev.dana.id, wp.dana.id, fiat.dana.id, cmsdev.dana.id, techops.dana.id, dm.dana.id, encrypt.dana.id",
+      "EXACT-HOST-ONLY: *.dana.id is out of scope EXCEPT explicitly named in-scope hosts (https://m.dana.id, https://mgs-gw.dana.id)",
+      "Program prohibitions: No denial of service",
+      "Excluded vulnerability classes (do not report): clickjacking, csrf, version_disclosure, open_redirect, rate_limit, tls, csp, email_auth, self_xss, dos, social, physical, subdomain_takeover",
+      "Rate ceiling: stay at or below 10 req/s.",
+      "EXACT-HOST-ONLY: *.dana.id is out of scope EXCEPT the explicitly named in-scope hosts (https://m.dana.id, https://mgs-gw.dana.id). Never expand to other *.dana.id subdomains; never treat *.dana.id as wildcard scope.",
+      "NO NON-PRODUCTION: Dev, Test, SIT, Staging, Sandbox, Demo and similar environments are out of scope.",
+      "Program prohibitions: No denial-of-service or any interference with DANA infrastructure/network equipment. No automated high-traffic tooling. Stay at or below 10 req/s.",
+      "Test only against your own authorized accounts; never leak, manipulate, copy or destroy user data/files.",
+      "Excluded vulnerability classes (do not report): clickjacking, csrf, version_disclosure, open_redirect, rate_limit, tls, csp, email_auth, self_xss, dos, social, physical, subdomain_takeover, host_header, directory_listing, security_headers, cookie_flags.",
+      "Known/accepted (do not report): Open Redirect on m.dana.id; overly permissive Google API key in app binaries; H5 JSBridge-related issues.",
+      "Do not report account/phone/email/GUID enumeration oracles; low-impact header/hygiene findings; self-XSS; or missing auth-token expiry."
+    ],
+    "goalAddendum": "Program: DANA Bug Bounty Program (YesWeHack). PRIORITIZE high-value qualifying classes: account takeover (ATO) incl. using another user's funds, IDOR/horizontal & vertical privilege escalation, auth bypass/broken authentication, mass sensitive-data exposure (identity, balance, account, transaction records), and business-logic abuse with real impact. STRICTLY OUT OF SCOPE HOSTS (NEVER TOUCH): webdev.dana.id, wp.dana.id, fiat.dana.id, cmsdev.dana.id, techops.dana.id, dm.dana.id, encrypt.dana.id. EXACT-HOST-ONLY: *.dana.id is out of scope except m.dana.id and mgs-gw.dana.id; no other subdomains, no non-production environments. XSS/CORS/CSRF only count with demonstrated real security impact on another user's account or data. No DoS, no high-traffic scanners, stay <=10 req/s, test only own accounts. Do not report excluded/known classes."
+  }
+}
