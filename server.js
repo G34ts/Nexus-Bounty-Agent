@@ -380,7 +380,7 @@ const {
   DOMAIN_RE, LABEL_RE, TLD_RE, HOST_RE,
   validateDomain, parseScanTarget, inApexScope, isOutOfScope,
   cidrContains, isBlockedAddress, assertPublicHost, vetTarget,
-  validateDiscoveredHost, katanaScopeRegex,
+  validateDiscoveredHost, rewriteLabAlias, katanaScopeRegex,
 } = require('./lib/scope-firewall').createScopeFirewall({ currentScope, scopeTargets, store });
 
 
@@ -922,7 +922,7 @@ function runStage(scan, stage, cmd, args, options = {}) {
 }
 
 const {
-  STAGE_TIME_SHARE, STAGE_MIN_MS, stripAnsi, parseDnsxRecord, parseNucleiStats,
+  STAGE_TIME_SHARE, STAGE_MIN_MS, stripAnsi, parseDnsxRecord, readLines, parseNucleiStats,
   endpointScore, normaliseEndpoint, isStaticEndpoint, rankNucleiEndpoints,
   endpointSelectionStats, countNucleiTemplates, fitEndpointsToBudget,
   planStageTimeout, humanDuration, stageTimeInfo,

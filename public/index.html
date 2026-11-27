@@ -1080,6 +1080,18 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
             </div>
           </div>
 
+          <div class="artex-hint-bar" id="artex-hint-bar" aria-label="Drop live operator hint">
+            <span class="artex-hint-tag">Hint</span>
+            <input class="input artex-hint-input" id="artex-hint-input" type="text" maxlength="1200" placeholder="Drop a live steering hint onto the board (e.g. 'Check order UUID in etickets cart API') — Enter to send…" autocomplete="off" />
+            <label class="checkline checkline--compact artex-hint-scope" for="artex-hint-active-only" title="Send only to the currently selected worker intent instead of the full exploration board">
+              <input type="checkbox" id="artex-hint-active-only" />
+              <span>Active worker only</span>
+            </label>
+            <button class="btn sm primary" id="btn-artex-drop-hint" type="button">Drop hint</button>
+            <button class="btn ghost sm" id="btn-artex-playbooks" type="button" title="Generate $0-token concrete attack playbooks & A→B chains from your scan surface to drop as live hints">Playbooks ($0)</button>
+          </div>
+          <div class="artex-playbooks-tray" id="artex-playbooks-tray" hidden></div>
+
           <!-- TAB 1: SESSIONS (ARTEX split-pane live terminal) -->
           <div class="artex-ws-panel" id="artex-panel-sessions" data-artex-panel="sessions">
             <div class="artex-split">
@@ -1102,6 +1114,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
                   <div class="artex-session-head-left">
                     <strong id="artex-active-session-title">Planner · situational analysis</strong>
                     <span class="artex-session-pill" id="artex-active-session-model">multi-model</span>
+                    <button class="artex-pill-btn" id="btn-artex-ctrl-conclude" type="button" title="Give active workers a 90s conclude phase to flush confirmed facts & findings before pausing">Flush &amp; pause (90s)</button>
                     <button class="artex-pill-btn" id="btn-artex-ctrl-pause" type="button" title="Pause running ARTEX task immediately">Pause</button>
                     <button class="artex-pill-btn" id="btn-artex-ctrl-resume" type="button" title="Resume paused ARTEX task">Resume</button>
                   </div>

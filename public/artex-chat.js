@@ -1558,46 +1558,180 @@
 
   function renderWatchdog(wd) {
     const el = byId('artex-stat-burn');
+    const concludeBtn = byId('btn-artex-ctrl-conclude');
     if (!el) return;
     if (!wd || typeof wd !== 'object') {
       el.textContent = '—';
       el.style.color = '';
+      if (concludeBtn) concludeBtn.classList.remove('artex-pill-btn--warn');
       return;
     }
     const rate = Number(wd.tokensPerMin) || 0;
     const rateTxt = rate >= 1000 ? `${(rate / 1000).toFixed(1)}k tok/m` : (rate > 0 ? `${rate} tok/m` : 'idle');
     const stalled = Array.isArray(wd.stalledWorkers) ? wd.stalledWorkers : [];
-    if (stalled.length) {
+    if (wd.concluding) {
+      el.textContent = `FLUSHING (${wd.concludeRemainingSec || 90}s) · ${rateTxt}`;
+      el.style.color = '#38bdf8';
+      el.title = 'Workers are in their conclude/flush grace window before pausing';
+      if (concludeBtn) concludeBtn.classList.remove('artex-pill-btn--warn');
+    } else if (stalled.length) {
       el.textContent = `STALLED (${stalled.length}) · ${rateTxt}`;
       el.style.color = 'var(--warn, #f5b942)';
       el.title = stalled.map((w) => `${w.session}: ${w.toolCalls} tool calls without progress`).join('\n');
+      if (concludeBtn) concludeBtn.classList.add('artex-pill-btn--warn');
     } else {
       el.textContent = wd.budgetPct ? `${rateTxt} · ${wd.budgetPct}%` : rateTxt;
       el.style.color = '';
       el.title = 'Rolling token burn rate & worker stall watchdog';
+      if (concludeBtn) concludeBtn.classList.remove('artex-pill-btn--warn');
     }
   }
 
-  async function controlArtexTask(action, btn = null) {
+  async function dropLiveHint(overrideText = null) {
+    const taskId = activeTaskId();
+    const input = byId('artex-hint-input');
+    const activeOnly = byId('artex-hint-active-only');
+    const btn = byId('btn-artex-drop-hint');
+    if (!taskId) return setStatus('Enter an ARTEX task id before dropping a hint.', true);
+    const text = overrideText !== null ? String(overrideText).trim() : (input ? String(input.value || '').trim() : '');
+    if (!text) return setStatus('Type a short steering hint first.', true);
+    const targetSession = (activeOnly && activeOnly.checked && /^intent:\d+$/i.test(activeSession)) ? activeSession : '';
+    const orig = btn ? btn.textContent : 'Drop hint';
+    if (btn && overrideText === null) { btn.disabled = true; btn.textContent = 'Dropping…'; }
+    try {
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/hints`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+        body: JSON.stringify({ text, session: targetSession }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        setStatus(`Drop hint failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
+        return false;
+      }
+      if (input && overrideText === null) input.value = '';
+      appendLocalMessage({
+        role: 'operator',
+        content: `[HINT -> ${body.deliveredVia || 'board'}] ${body.hint || text}`,
+        at: new Date().toISOString(),
+      });
+      setStatus(`Hint injected on task #${taskId} (${body.deliveredVia || 'board'}).`);
+      if (activeTab === 'graph') loadGraph({ force: true });
+      if (activeTab === 'broadcast') loadBroadcast(1, { force: true });
+      return true;
+    } catch (err) {
+      setStatus(`Drop hint error: ${err.message}`, true);
+      return false;
+    } finally {
+      if (btn && overrideText === null) { btn.disabled = false; btn.textContent = orig; }
+    }
+  }
+
+  async function togglePlaybooksTray() {
+    const tray = byId('artex-playbooks-tray');
+    const btn = byId('btn-artex-playbooks');
+    if (!tray) return;
+    if (!tray.hidden && tray.childElementCount > 0) {
+      tray.hidden = true;
+      return;
+    }
+    const scanId = activeScanId();
+    const taskId = activeTaskId();
+    const qs = new URLSearchParams();
+    if (scanId) qs.set('scanId', scanId);
+    if (taskId) qs.set('taskId', taskId);
+    const orig = btn ? btn.textContent : 'Playbooks ($0)';
+    if (btn) { btn.disabled = true; btn.textContent = 'Building…'; }
+    try {
+      const res = await fetch(`/api/artex/playbooks?${qs.toString()}`, { headers: nexusTokenHeader() });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        setStatus(`Playbooks error: ${body.detail || body.error || `HTTP ${res.status}`}`, true);
+        return;
+      }
+      tray.textContent = '';
+      const list = Array.isArray(body.playbooks) ? body.playbooks : [];
+      if (!list.length) {
+        const empty = document.createElement('div');
+        empty.className = 'artex-chat-empty';
+        empty.textContent = 'No playbooks generated for this scan yet.';
+        tray.appendChild(empty);
+      } else {
+        for (const pb of list) {
+          const card = document.createElement('div');
+          card.className = 'artex-pb-card';
+          const head = document.createElement('div');
+          head.className = 'artex-pb-head';
+          const badge = document.createElement('span');
+          badge.className = `badge ${pb.priority === 'high' ? 'warn' : 'neutral'}`;
+          badge.textContent = (pb.category || 'playbook').toUpperCase();
+          head.appendChild(badge);
+          const title = document.createElement('div');
+          title.className = 'artex-pb-title';
+          title.textContent = pb.title || 'Playbook';
+          const why = document.createElement('p');
+          why.className = 'artex-pb-why';
+          why.textContent = pb.why || '';
+          const hintPre = document.createElement('p');
+          hintPre.className = 'artex-pb-hint';
+          hintPre.textContent = pb.hint || '';
+          const actions = document.createElement('div');
+          actions.className = 'artex-pb-actions';
+          const dropBtn = document.createElement('button');
+          dropBtn.className = 'artex-pill-btn';
+          dropBtn.type = 'button';
+          dropBtn.textContent = 'Drop as hint';
+          dropBtn.addEventListener('click', async () => {
+            dropBtn.disabled = true;
+            dropBtn.textContent = 'Sent…';
+            const ok = await dropLiveHint(pb.hint);
+            dropBtn.textContent = ok ? 'Dropped ✓' : 'Drop as hint';
+            dropBtn.disabled = false;
+          });
+          const cpBtn = document.createElement('button');
+          cpBtn.className = 'artex-pill-btn';
+          cpBtn.type = 'button';
+          cpBtn.textContent = 'Copy';
+          cpBtn.addEventListener('click', () => copyText(pb.hint, 'playbook hint'));
+          actions.appendChild(dropBtn);
+          actions.appendChild(cpBtn);
+          card.appendChild(head);
+          card.appendChild(title);
+          card.appendChild(why);
+          card.appendChild(hintPre);
+          card.appendChild(actions);
+          tray.appendChild(card);
+        }
+      }
+      tray.hidden = false;
+      setStatus(`Generated ${list.length} $0-token playbook(s) for ${body.target || 'scan'} (${body.excludedClassesCount || 0} program exclusions respected).`);
+    } catch (err) {
+      setStatus(`Playbooks error: ${err.message}`, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+  }
+
+  async function controlArtexTask(action, btn = null, extra = {}) {
     const taskId = activeTaskId();
     if (!taskId) return setStatus('Enter an ARTEX task id first.', true);
     const orig = btn ? btn.textContent : '';
     if (btn) {
       btn.disabled = true;
-      btn.textContent = `${action}…`;
+      btn.textContent = action === 'conclude' ? 'Flushing…' : `${action}…`;
     }
     try {
       const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/control`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...extra }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.ok) {
         setStatus(`Task ${action} failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
         return;
       }
-      setStatus(`ARTEX task #${taskId}: ${action} accepted.`);
+      setStatus(body.detail || `ARTEX task #${taskId}: ${action} accepted.`);
     } catch (err) {
       setStatus(`Task ${action} error: ${err.message}`, true);
     } finally {
@@ -1678,13 +1812,28 @@
     const contBtn = byId('btn-artex-continue');
     const bannerContBtn = byId('btn-artex-banner-continue');
     const bannerFollowBtn = byId('btn-artex-banner-followup');
+    const ctrlConcludeBtn = byId('btn-artex-ctrl-conclude');
     const ctrlPauseBtn = byId('btn-artex-ctrl-pause');
     const ctrlResumeBtn = byId('btn-artex-ctrl-resume');
+    const dropHintBtn = byId('btn-artex-drop-hint');
+    const playbooksBtn = byId('btn-artex-playbooks');
+    const hintInput = byId('artex-hint-input');
     if (contBtn) contBtn.addEventListener('click', () => continueTaskDirectly({ btn: contBtn }));
     if (bannerContBtn) bannerContBtn.addEventListener('click', () => continueTaskDirectly({ btn: bannerContBtn }));
     if (bannerFollowBtn) bannerFollowBtn.addEventListener('click', () => continueTaskDirectly({ asFollowUp: true, btn: bannerFollowBtn }));
+    if (ctrlConcludeBtn) ctrlConcludeBtn.addEventListener('click', () => controlArtexTask('conclude', ctrlConcludeBtn, { graceSeconds: 90, autoPause: true }));
     if (ctrlPauseBtn) ctrlPauseBtn.addEventListener('click', () => controlArtexTask('pause', ctrlPauseBtn));
     if (ctrlResumeBtn) ctrlResumeBtn.addEventListener('click', () => controlArtexTask('resume', ctrlResumeBtn));
+    if (dropHintBtn) dropHintBtn.addEventListener('click', () => dropLiveHint());
+    if (playbooksBtn) playbooksBtn.addEventListener('click', () => togglePlaybooksTray());
+    if (hintInput) {
+      hintInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          dropLiveHint();
+        }
+      });
+    }
     if (sendBtn) sendBtn.addEventListener('click', () => sendPrompt());
     if (clearBtn) clearBtn.addEventListener('click', () => clearChat());
     if (copyBtn) copyBtn.addEventListener('click', () => copyText(input ? input.value.trim() : '', 'prompt'));

@@ -9,6 +9,8 @@
  */
 
 const artexFeedback = require('../lib/artex-feedback');
+const { buildConcludePrompt, DEFAULT_CONCLUDE_GRACE_MS } = require('../lib/artex-watchdog');
+const { generatePlaybooks } = require('../lib/attack-playbooks');
 const { createStreamHelpers, registerArtexStreamRoutes } = require('./artex-stream');
 const { registerArtexProxyRoutes } = require('./artex-proxy');
 const { registerArtexPromoteRoutes } = require('./artex-promote');
@@ -141,6 +143,29 @@ function registerArtexChatRoutes(app, {
       snippet,
       conflicts: reconciliation ? reconciliation.counts.conflicts : null,
     });
+  }));
+
+  /* Zero-token deterministic Attack Playbooks & A->B Chain Hypotheses derived
+     from a scan's mined surface & active program exclusions, ready to inject
+     into ARTEX as one-click live Hints so low-cost models stay laser-focused. */
+  app.get('/api/artex/playbooks', asyncRoute(async (req, res) => {
+    let scanId = String(req.query.scanId || '').trim();
+    const taskId = String(req.query.taskId || '').trim();
+    if (!scanId && taskId) {
+      const link = artexClient.readLinks().find((row) => String(row.taskId) === taskId);
+      if (link && link.scanId) scanId = String(link.scanId);
+    }
+    if (!scanId && store && typeof store.listScans === 'function') {
+      const recent = store.listScans(1);
+      if (recent && recent[0] && recent[0].id) scanId = String(recent[0].id);
+    }
+    if (!scanId) {
+      return res.status(400).json({ ok: false, error: 'SCAN_ID_REQUIRED', detail: 'Select a completed scan first.' });
+    }
+    const bundle = await buildBundleForScan(scanId, 'auth-bola');
+    if (!bundle) return res.status(404).json({ ok: false, error: 'SCAN_NOT_FOUND' });
+    const generated = generatePlaybooks(bundle);
+    return res.json({ ok: true, taskId: taskId || null, ...generated });
   }));
 
   /* Read task status, chat transcript, activity, sessions, token usage, and pending approvals. */
@@ -786,17 +811,107 @@ function registerArtexChatRoutes(app, {
     return res.json({ ok: true, taskId, llmProfileIds: ids, llmRotate: rotate, data: upd.data || null });
   }));
 
-  /* Phase 4.2: Direct Pause / Resume / Stop task control (protected by X-Nexus-Token). */
+  const concludeTimers = new Map();
+
+  function cancelConcludeTimer(taskId) {
+    const t = concludeTimers.get(String(taskId));
+    if (t) {
+      clearTimeout(t);
+      concludeTimers.delete(String(taskId));
+    }
+  }
+
+  /* Phase 4.2 + Cairn conclude-flush: Pause / Resume / Stop / Conclude task control (protected by X-Nexus-Token). */
   app.post('/api/artex/tasks/:id/control', asyncRoute(async (req, res) => {
     const taskId = String(req.params.id || '').trim();
     if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
-    const action = String((req.body && req.body.action) || '').trim().toLowerCase();
-    if (!['pause', 'resume', 'stop'].includes(action)) {
-      return res.status(400).json({ ok: false, error: 'INVALID_ACTION', detail: 'action must be pause, resume, or stop' });
+    const body = req.body || {};
+    const action = String(body.action || '').trim().toLowerCase();
+    if (!['pause', 'resume', 'stop', 'conclude'].includes(action)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_ACTION', detail: 'action must be pause, resume, stop, or conclude' });
     }
     if (!artexUpstream.configured()) {
       return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
     }
+
+    if (action === 'conclude') {
+      const graceSeconds = Math.max(5, Math.min(300, Math.round(Number(body.graceSeconds) || (DEFAULT_CONCLUDE_GRACE_MS / 1000))));
+      const autoPause = body.autoPause !== false;
+      const reason = String(body.reason || 'operator_conclude').slice(0, 120);
+      const stalledWorkers = Array.isArray(body.stalledWorkers) ? body.stalledWorkers.slice(0, 10) : [];
+      const prompt = buildConcludePrompt({ stalledWorkers, reason, graceSeconds });
+
+      const flushedSessions = [];
+      let delivered = false;
+      let lastErr = null;
+
+      /* Send directly to any running worker intents first so active sessions flush before pausing */
+      try {
+        const intentsRes = typeof artexUpstream.taskIntents === 'function' ? await artexUpstream.taskIntents(taskId) : { ok: false };
+        const intents = intentsRes.ok
+          ? (Array.isArray(intentsRes.data) ? intentsRes.data : (intentsRes.data && (intentsRes.data.intents || intentsRes.data.items)) || [])
+          : [];
+        const runningIntents = intents.filter((it) => ['running', 'in_progress', 'claimed'].includes(String(it.state || '').toLowerCase())).slice(0, 4);
+        for (const it of runningIntents) {
+          if (typeof artexUpstream.sendIntentMessage === 'function' && it.id !== undefined) {
+            const r = await artexUpstream.sendIntentMessage(taskId, it.id, prompt);
+            if (r.ok) {
+              delivered = true;
+              flushedSessions.push(`intent:${it.id}`);
+            } else {
+              lastErr = r;
+            }
+          }
+        }
+      } catch (_) { /* best effort */ }
+
+      if (!delivered && typeof artexUpstream.sendTaskMessage === 'function') {
+        const msgRes = await artexUpstream.sendTaskMessage(taskId, prompt);
+        if (msgRes.ok) {
+          delivered = true;
+          flushedSessions.push('board');
+        } else {
+          lastErr = msgRes;
+        }
+      }
+
+      if (!delivered) {
+        return res.status(lastErr && lastErr.status >= 400 ? lastErr.status : 502).json({
+          ok: false,
+          error: (lastErr && lastErr.error) || 'CONCLUDE_FAILED',
+          detail: (lastErr && lastErr.detail) || `Could not send conclude flush prompt to task #${taskId}`,
+        });
+      }
+
+      cancelConcludeTimer(taskId);
+      if (autoPause) {
+        const timer = setTimeout(async () => {
+          concludeTimers.delete(taskId);
+          try {
+            await artexUpstream.controlTask(taskId, 'pause');
+            try { store.audit('artex.conclude.paused', { taskId, graceSeconds }); } catch (_) {}
+          } catch (_) { /* best effort */ }
+        }, graceSeconds * 1000);
+        if (timer.unref) timer.unref();
+        concludeTimers.set(taskId, timer);
+      }
+
+      try {
+        store.audit('artex.conclude', { taskId, graceSeconds, autoPause, flushedSessions });
+      } catch (_) {}
+
+      return res.json({
+        ok: true,
+        taskId,
+        action: 'conclude',
+        graceSeconds,
+        autoPause,
+        flushedSessions,
+        detail: `Sent ${graceSeconds}s conclude/flush wrap-up to ${flushedSessions.join(', ')}${autoPause ? ` — task will auto-pause in ${graceSeconds}s` : ''}.`,
+      });
+    }
+
+    cancelConcludeTimer(taskId);
     const ctrl = await artexUpstream.controlTask(taskId, action);
     try {
       store.audit('artex.control', { taskId, action, ok: Boolean(ctrl.ok), status: ctrl.status || 0 });
@@ -809,6 +924,51 @@ function registerArtexChatRoutes(app, {
       });
     }
     return res.json({ ok: true, taskId, action, data: ctrl.data || null });
+  }));
+
+  /* Live operator Hint injection onto the ARTEX exploration board (or active worker intent). */
+  app.post('/api/artex/tasks/:id/hints', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    const body = req.body || {};
+    const rawText = String(body.text || body.hint || '').trim();
+    if (!rawText) {
+      return res.status(400).json({ ok: false, error: 'EMPTY_HINT', detail: 'Hint text is required' });
+    }
+    if (rawText.length > 1500) {
+      return res.status(400).json({ ok: false, error: 'HINT_TOO_LONG', detail: 'Hint must be 1500 characters or fewer' });
+    }
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const session = String(body.session || '').trim().slice(0, 80);
+    const asConstraint = Boolean(body.asConstraint);
+    const scrubbed = typeof artexUpstream.scrub === 'function' ? artexUpstream.scrub(rawText, 1500) : rawText;
+    const dropped = await artexUpstream.dropTaskHint(taskId, { text: scrubbed, session, asConstraint });
+    try {
+      store.audit('artex.hint', {
+        taskId,
+        session: session || 'board',
+        length: scrubbed.length,
+        deliveredVia: dropped.deliveredVia || null,
+        ok: Boolean(dropped.ok),
+      });
+    } catch (_) {}
+    if (!dropped.ok) {
+      return res.status(dropped.status >= 400 ? dropped.status : 502).json({
+        ok: false,
+        error: dropped.error || 'HINT_FAILED',
+        detail: dropped.detail || `Could not drop hint on task #${taskId}`,
+      });
+    }
+    return res.json({
+      ok: true,
+      taskId,
+      session: session || 'board',
+      deliveredVia: dropped.deliveredVia || 'board-chat',
+      hint: scrubbed,
+      detail: `Hint delivered via ${dropped.deliveredVia || 'board-chat'}.`,
+    });
   }));
 }
 

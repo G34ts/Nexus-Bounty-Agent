@@ -27,7 +27,7 @@ const DB = path.join(TMP, 'wd.db');
 const LOGS = path.join(TMP, 'logs');
 fs.mkdirSync(LOGS, { recursive: true });
 
-const { createWatchdog } = require('../lib/artex-watchdog');
+const { createWatchdog, buildConcludePrompt } = require('../lib/artex-watchdog');
 
 let passed = 0;
 const failures = [];
@@ -133,10 +133,22 @@ function readSseUntil(port, pathname, headers = {}, stopFn = () => false, timeou
   const s2 = wd.snapshot();
   check('flags stalled worker after threshold consecutive tool_use calls',
     s2.status === 'stalled'
+    && s2.recommendedAction === 'conclude'
     && s2.stalledWorkers.length === 1
     && s2.stalledWorkers[0].session === 'intent:7'
     && s2.stalledWorkers[0].toolCalls === 4,
   );
+
+  const sConclude = wd.markConcluding(t0 + 60_000, 90_000);
+  const cPrompt = buildConcludePrompt({ stalledWorkers: s2.stalledWorkers, graceSeconds: 90 });
+  check('supports Cairn-style 90s conclude grace window & flush prompt',
+    sConclude.status === 'concluding'
+    && sConclude.concluding === true
+    && sConclude.concludeRemainingSec === 90
+    && /CONCLUDE \/ FLUSH PHASE/i.test(cPrompt)
+    && cPrompt.includes('intent:7'),
+  );
+  wd.clearConcluding();
 
   wd.recordActivity({ session: 'intent:7', kind: 'result', content: 'Found BOLA' });
   const s3 = wd.snapshot();
@@ -146,6 +158,8 @@ function readSseUntil(port, pathname, headers = {}, stopFn = () => false, timeou
 
   /* -------------------------------------------- 2. Live HTTP + SSE tests */
   const controlCalls = [];
+  const intentMsgs = [];
+  const chatMsgs = [];
   const fakeArtex = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
@@ -157,6 +171,24 @@ function readSseUntil(port, pathname, headers = {}, stopFn = () => false, timeou
         controlCalls.push(parsed);
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ ok: true, status: parsed?.action === 'pause' ? 'paused' : 'running' }));
+      }
+      if (req.method === 'GET' && u.pathname === '/api/exploration/intents') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ intents: [{ id: 9, state: 'running', summary: 'test BOLA' }] }));
+      }
+      if (req.method === 'POST' && u.pathname === '/api/tasks/42/intents/9/messages') {
+        let parsed = null;
+        try { parsed = JSON.parse(body); } catch (_) {}
+        intentMsgs.push(parsed);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true }));
+      }
+      if (req.method === 'POST' && (u.pathname === '/api/tasks/42/messages' || u.pathname === '/api/chat')) {
+        let parsed = null;
+        try { parsed = JSON.parse(body); } catch (_) {}
+        chatMsgs.push({ path: u.pathname, body: parsed });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, messages: [] }));
       }
       if (req.method === 'GET' && u.pathname === '/api/tasks/42') {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -223,6 +255,38 @@ function readSseUntil(port, pathname, headers = {}, stopFn = () => false, timeou
     const paused = await reqJson(nexusPort, 'POST', '/api/artex/tasks/42/control', { action: 'pause' }, authHdr);
     check('POST /api/artex/tasks/:id/control forwards pause cleanly to ARTEX',
       paused.status === 200 && paused.json?.ok === true && controlCalls.some((c) => c && c.action === 'pause'),
+    );
+
+    const concluded = await reqJson(nexusPort, 'POST', '/api/artex/tasks/42/control', { action: 'conclude', graceSeconds: 15, autoPause: false }, authHdr);
+    check('POST /api/artex/tasks/:id/control action=conclude flushes active intent before pause',
+      concluded.status === 200
+      && concluded.json?.ok === true
+      && concluded.json?.graceSeconds === 15
+      && Array.isArray(concluded.json?.flushedSessions)
+      && concluded.json.flushedSessions.includes('intent:9')
+      && intentMsgs.some((m) => String(m?.message || '').includes('CONCLUDE / FLUSH PHASE')),
+    );
+
+    const unauthHint = await reqJson(nexusPort, 'POST', '/api/artex/tasks/42/hints', { text: 'check order header' });
+    check('POST /api/artex/tasks/:id/hints enforces X-Nexus-Token (401)', unauthHint.status === 401);
+
+    const emptyHint = await reqJson(nexusPort, 'POST', '/api/artex/tasks/42/hints', { text: '   ' }, authHdr);
+    check('POST /api/artex/tasks/:id/hints rejects empty hint (400)', emptyHint.status === 400 && emptyHint.json?.error === 'EMPTY_HINT');
+
+    const workerHint = await reqJson(nexusPort, 'POST', '/api/artex/tasks/42/hints', { text: 'Test order header without cookie', session: 'intent:9' }, authHdr);
+    check('POST /api/artex/tasks/:id/hints delivers targeted hint to active worker intent',
+      workerHint.status === 200
+      && workerHint.json?.ok === true
+      && workerHint.json?.deliveredVia === 'intent:9'
+      && intentMsgs.some((m) => String(m?.message || '').includes('[OPERATOR HINT] Test order header without cookie')),
+    );
+
+    const boardHint = await reqJson(nexusPort, 'POST', '/api/artex/tasks/42/hints', { text: 'Focus on manager.infomaniak.com/v3/proxy' }, authHdr);
+    check('POST /api/artex/tasks/:id/hints delivers board-wide hint via task chat',
+      boardHint.status === 200
+      && boardHint.json?.ok === true
+      && boardHint.json?.deliveredVia === 'board-chat'
+      && chatMsgs.some((m) => String(m?.body?.message || '').includes('[OPERATOR HINT] Focus on manager.infomaniak.com/v3/proxy')),
     );
 
     const sse = await readSseUntil(

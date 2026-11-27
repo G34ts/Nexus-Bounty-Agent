@@ -5054,6 +5054,56 @@ button.cve-lib-row:focus-visible { outline: 2px solid var(--pink); outline-offse
   cursor: pointer;
 }
 .artex-pill-btn:hover { background: rgba(255, 255, 255, 0.1); }
+.artex-pill-btn--warn { border-color: rgba(245, 185, 66, 0.55); color: #f5b942; background: rgba(245, 185, 66, 0.12); }
+.artex-hint-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 10px;
+  padding: 7px 10px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.06);
+}
+.artex-hint-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #38bdf8;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.12);
+}
+.artex-hint-input { flex: 1 1 260px; min-width: 180px; }
+.artex-hint-scope { white-space: nowrap; font-size: 11.5px; color: var(--ink-2); }
+.artex-playbooks-tray {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+}
+.artex-pb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.025);
+  min-width: 0;
+}
+.artex-pb-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+.artex-pb-title { font-size: 12px; font-weight: 600; color: var(--ink); }
+.artex-pb-why { margin: 0; font-size: 11px; line-height: 1.4; color: var(--ink-2); }
+.artex-pb-hint { margin: 0; font-size: 10.5px; line-height: 1.4; color: var(--ink-3); font-family: var(--mono); word-break: break-word; }
+.artex-pb-actions { display: flex; gap: 6px; margin-top: auto; padding-top: 4px; }
 .artex-report-pre {
   margin: 0;
   padding: 12px;

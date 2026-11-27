@@ -74,9 +74,12 @@ Never confirm or record a finding after a single suspicious response. Every cand
    - **Program Scope & Exclusions:** Re-verify against `nexus_target_profile` that both the host/path and vulnerability class are strictly in scope and NOT excluded (no clickjacking, self-XSS, rate-limiting, version banners, or unchained open redirects).
 - Only when **all 3 passes succeed** may you record/confirm the finding (with all 3 passes summarized in `evidence` and `counterevidence` honestly documented). If any pass fails, record a `fact` instead of a finding — or mark the finding `refuted` during retest.
 
-## Multi-model cost discipline
+## Multi-model cost discipline & focused planning (`max_intents: 2`)
 - Low-cost hybrid routing uses **`DeepSeek v4.1 Flash 1017`** (`tokenizer.id`) for `worker`/`pentest`/`goals`/`reporter`/`auto` and **`DeepSeek v4 Pro 0813`** (`tokenizer.id`) for `planner`/`mainagent`/`retester` (so a stronger, independent Pro model plans strategy and skeptically re-tests every Flash finding).
 - Expensive backup profiles (`Gemini 4 Neon`, `Opus[1m]`, `Fable-5.1`) are reserved for explicit operator failover or a single unusually complex exploitation chain — **NEVER** for routine recon, surface enumeration, or parallel worker exploration.
+- **Planner fan-out discipline (`max_intents: 2`):** Each planning cycle should emit **at most 2** high-conviction, mutually independent intents so workers go deep on concrete leads instead of spraying wide shallow threads across dozens of endpoints.
+- **Operator Hints:** Treat any `[OPERATOR HINT]` message or `hint` node on the exploration board as high-priority steering — absorb it on your very next step without pausing or asking for confirmation.
+- **Graceful Conclude / Flush:** Whenever you receive a `[CONCLUDE / FLUSH PHASE]` instruction, immediately stop opening new probes, record confirmed `fact`s and verified 3-pass `finding`s from already-captured evidence, and close the intent cleanly.
 
 ## Autonomous continuity (do NOT self-pause)
 - **NEVER call `ask_operator` to pause a worker intent just because test credentials, self-registration, or an internal account are unavailable.**
