@@ -93,6 +93,11 @@ const scriptRegistry = require('./lib/scripts/registry');
 const scriptProposals = require('./lib/script-proposals');
 const scriptEngine = require('./lib/scripts/engine');
 const scriptRoles = require('./lib/scripts/roles');
+const { runGauStage } = require('./lib/gau-stage');
+const { runJsluiceEnricher } = require('./lib/jsluice-enricher');
+const { runTrufflehogStage } = require('./lib/trufflehog-stage');
+const oobInbox = require('./lib/oob-inbox');
+const { createInteractshPoller } = require('./lib/interactsh-poller');
 
 // Every audit write goes through the same masking engine as the terminal and
 // the findings table - rejected input is exactly where credentials show up.
@@ -391,9 +396,15 @@ const {
 /** scanId -> { child, pid, stage, startedAt, status, killed, lines, buffers } */
 const activeScans = new Map();
 const {
-  TOOLCHAIN, toolCache, toolConfig, resolveTool, discoverTool,
-  toolIdentity, toolReport, killTree,
+  TOOLCHAIN, OPTIONAL_TOOLCHAIN, toolCache, toolConfig, resolveTool, discoverTool,
+  toolIdentity, toolReport, optionalToolReport, killTree,
 } = require('./lib/toolchain').createToolchain({ ROOT });
+const interactshPoller = createInteractshPoller({
+  resolveTool,
+  oobInbox,
+  killTree,
+  audit: (action, detail) => { try { store.audit(action, detail); } catch (_) {} },
+});
 
 
 /* ========================================================================== *
@@ -1221,6 +1232,10 @@ function normaliseScanOptions(raw) {
   options.netHarvest = body.netHarvest === true;
   options.netHarvestAuto = body.netHarvestAuto !== false;
   options.jsMine = body.jsMine !== false;
+  options.gauStage = body.gauStage !== false;
+  options.jsluiceEnrich = body.jsluiceEnrich !== false;
+  options.trufflehogStage = body.trufflehogStage !== false;
+  options.trufflehogOnlyVerified = body.trufflehogOnlyVerified !== false;
 
   /* Out-of-band listener controls. A domain is validated as a bare hostname -
      a scheme or a path here would produce a callback URL the target cannot
@@ -1539,7 +1554,7 @@ async function checkEgress(proxy) {
 async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, deadline = null) {
   const MINE_MAX_SCRIPTS = Math.max(1, Math.min(40, Number(options.jsMineScripts) || 12));
   const MAX_BODY_BYTES = 6_000_000;
-  const result = { paths: [], scripts: 0, pages: 0, bundles: 0, maps: 0, cached: 0, bytes: 0, requests: 0 };
+  const result = { paths: [], capturedBundles: [], scripts: 0, pages: 0, bundles: 0, maps: 0, cached: 0, bytes: 0, requests: 0 };
 
   /* No crawl values means nothing to fetch. Running anyway produced the
      misleading "no script fetched (ERR_INVALID_URL)" line - the error came from
@@ -1827,6 +1842,9 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
       if (!bundle.text) continue;
       result.bundles += 1;
       result.scripts += 1;
+      if (result.capturedBundles.length < 40) {
+        result.capturedBundles.push({ url: bundle.url, text: bundle.text.slice(0, 2_000_000) });
+      }
       let bundleRoutes = absorb(bundle.text, bundle.url);
       const manifestRoutes = jsMine.nextManifestRoutes(bundle.text, bundle.url).routes;
       for (const r of manifestRoutes) {
@@ -1850,7 +1868,11 @@ async function mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, d
         } else if (map.text && jsMine.looksLikeMap(map.text)) {
           result.maps += 1;
           const { contents } = jsMine.sourcesFromMap(map.text);
-          const mapRoutes = absorb(contents.join('\n'), map.url);
+          const joinedSources = contents.join('\n');
+          if (joinedSources && result.capturedBundles.length < 40) {
+            result.capturedBundles.push({ url: map.url, text: joinedSources.slice(0, 2_000_000) });
+          }
+          const mapRoutes = absorb(joinedSources, map.url);
           bundleRoutes = bundleRoutes.concat(mapRoutes);
           if (cache) cache.save(map.url, { etag: map.etag, lastModified: map.lastModified, routes: mapRoutes });
         }
@@ -2720,6 +2742,7 @@ async function runPipeline(scan, target) {
     if (options.jsMine !== false) {
       try {
         const mined = await mineJsEndpoints(scan, live, apex, exactHost, options, allowUrl, deadline);
+        scan._capturedBundles = Array.isArray(mined.capturedBundles) ? mined.capturedBundles : [];
         scan.jsIntel = mined.intel || null;
         scan.jsMined = {
           paths: mined.paths,
@@ -2784,6 +2807,157 @@ async function runPipeline(scan, target) {
       }
     }
 
+    /* ---- Phase 1A: Passive Historical URL Mining (lc/gau, 0 target reqs) ---- */
+    const gauMockSafe = process.env.NEXUS_ALLOW_MOCK_TOOLS !== '1' || Boolean(process.env.NEXUS_BIN_GAU);
+    if (options.gauStage !== false && gauMockSafe && !scan.killed) {
+      const gauTool = resolveTool('gau');
+      if (gauTool.ok) {
+        try {
+          const liveHostsForGau = [...new Set(live.map((row) => {
+            try { return new URL(row.url).hostname.toLowerCase(); } catch (_) { return ''; }
+          }).filter(Boolean))];
+          const gauRes = await runGauStage({
+            tool: gauTool,
+            hosts: liveHostsForGau.length ? liveHostsForGau : [apex],
+            apex,
+            exactHost,
+            wildcard,
+            allowUrl,
+            validateDiscoveredHost,
+            outFile: path.join(LOG_DIR, `${scan.id}.gau.txt`),
+            timeoutMs: Math.min(45_000, Math.max(10_000, Math.round((deadline - Date.now()) * 0.12))),
+            killTree,
+          });
+          let added = 0;
+          for (const url of gauRes.urls || []) {
+            if (!endpoints.includes(url)) {
+              endpoints.push(url);
+              emitAsset('endpoint', url);
+              added += 1;
+            }
+          }
+          const gauLine = `[nexus] gau (passive) · ${added} new endpoint(s) (${gauRes.accepted} in-scope, ${gauRes.rejected} dropped by scope firewall)`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'jsmine', raw: false, data: gauLine, ts: new Date().toISOString() });
+          try { store.addEvents(scan.id, 'jsmine', [{ stream: 'operator', line: gauLine }]); } catch (_) {}
+        } catch (err) {
+          broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'jsmine', data: `gau skipped · ${String(err.message || err).slice(0, 140)}` });
+        }
+      }
+    }
+
+    /* ---- Phase 1B: Offline AST JS Enricher (BishopFox/jsluice, 0 target reqs) ---- */
+    const capturedBundles = Array.isArray(scan._capturedBundles) ? scan._capturedBundles : [];
+    const jsluicePoints = [];
+    if (options.jsluiceEnrich !== false && capturedBundles.length && !scan.killed) {
+      const jsluiceTool = resolveTool('jsluice');
+      if (jsluiceTool.ok) {
+        try {
+          const jlRes = await runJsluiceEnricher({
+            tool: jsluiceTool,
+            bundles: capturedBundles,
+            apex,
+            exactHost,
+            allowUrl,
+            validateDiscoveredHost,
+            killTree,
+          });
+          let added = 0;
+          for (const url of jlRes.endpoints || []) {
+            if (!endpoints.includes(url)) {
+              endpoints.push(url);
+              emitAsset('endpoint', url);
+              added += 1;
+            }
+          }
+          if (Array.isArray(jlRes.points) && jlRes.points.length) {
+            jsluicePoints.push(...jlRes.points);
+          }
+          const jlLine = `[nexus] jsluice (offline AST) · ${jlRes.bundlesAnalyzed} bundle(s) · ${added} new endpoint(s) · ${jsluicePoints.length} param point(s) · ${(jlRes.secrets || []).length} candidate secret(s)`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'jsmine', raw: false, data: jlLine, ts: new Date().toISOString() });
+          try { store.addEvents(scan.id, 'jsmine', [{ stream: 'operator', line: jlLine }]); } catch (_) {}
+        } catch (err) {
+          broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'jsmine', data: `jsluice skipped · ${String(err.message || err).slice(0, 140)}` });
+        }
+      }
+    }
+
+    /* ---- Phase 2: Verified Secret Scan (trufflesecurity/trufflehog, offline JS) ---- */
+    if (options.trufflehogStage !== false && capturedBundles.length && !scan.killed) {
+      const thogTool = resolveTool('trufflehog');
+      if (thogTool.ok) {
+        try {
+          const activeExclusions = Array.isArray(options.excludedClasses) ? options.excludedClasses : [];
+          const thRes = await runTrufflehogStage({
+            tool: thogTool,
+            bundles: capturedBundles,
+            onlyVerified: options.trufflehogOnlyVerified !== false,
+            excludedClasses: activeExclusions,
+            killTree,
+          });
+          let storedCount = 0;
+          for (const f of thRes.findings || []) {
+            try {
+              store.addFinding({
+                targetId: target.id,
+                scanId: scan.id,
+                severity: f.severity,
+                title: f.title,
+                endpoint: f.endpoint,
+                rawProof: f.rawProof,
+                templateId: f.templateId,
+                tags: f.tags,
+                matcher: f.matcher,
+                confidence: f.confidence,
+              });
+              storedCount += 1;
+              scan.counts.findings = (scan.counts.findings || 0) + 1;
+              broadcast(scan.id, {
+                type: 'finding',
+                scanId: scan.id,
+                data: {
+                  severity: f.severity,
+                  title: f.title,
+                  endpoint: f.endpoint,
+                  templateId: f.templateId,
+                  families: ['secret'],
+                },
+                ts: new Date().toISOString(),
+              });
+            } catch (_) { /* ignore individual store error */ }
+          }
+          const thLine = thRes.skipped
+            ? `[nexus] trufflehog · skipped · ${thRes.skipped}`
+            : `[nexus] trufflehog · scanned ${thRes.bundlesScanned} cached JS bundle(s) · ${storedCount} verified secret finding(s) (redacted)`;
+          broadcast(scan.id, { type: 'log', scanId: scan.id, stage: 'jsmine', raw: false, data: thLine, ts: new Date().toISOString() });
+          try { store.addEvents(scan.id, 'jsmine', [{ stream: 'operator', line: thLine }]); } catch (_) {}
+        } catch (err) {
+          broadcast(scan.id, { type: 'warn', scanId: scan.id, stage: 'jsmine', data: `trufflehog skipped · ${String(err.message || err).slice(0, 140)}` });
+        }
+      }
+    }
+    delete scan._capturedBundles;
+
+    if (jsluicePoints.length) {
+      const existingPoints = Array.isArray(scan.surface && scan.surface.points) ? scan.surface.points : [];
+      const mergedPoints = [...existingPoints, ...jsluicePoints];
+      const mergedUrls = [...new Set(mergedPoints.map((p) => p.url).filter(Boolean))];
+      const counts = {
+        query: mergedPoints.filter((p) => p.in === 'query').length,
+        bodyJson: mergedPoints.filter((p) => p.in === 'body_json').length,
+        bodyForm: mergedPoints.filter((p) => p.in === 'body_form').length,
+        graphql: mergedPoints.filter((p) => p.in === 'graphql').length,
+        pathIds: mergedPoints.filter((p) => p.in === 'path').length,
+      };
+      scan.surface = { points: mergedPoints, urls: mergedUrls, extraUrls: [], counts };
+      try {
+        fs.writeFileSync(
+          path.join(LOG_DIR, `${scan.id}.surface.json`),
+          JSON.stringify({ scanId: scan.id, counts, points: mergedPoints }, null, 1),
+          'utf8',
+        );
+      } catch (_) {}
+    }
+
     /* Headless network harvest: when the *injectable* surface is thin, open the
            live pages in a real browser and mine the XHR/fetch bodies, forms and
            GraphQL variables the HTML never links.
@@ -2831,14 +3005,17 @@ async function runPipeline(scan, target) {
                   if (!endpoints.includes(url) && allowUrl(url)) endpoints.push(url);
                 }
                 if (mined.points && mined.points.length) {
+                  const prevPts = Array.isArray(scan.surface && scan.surface.points) ? scan.surface.points : [];
+                  const combinedPts = prevPts.length ? [...prevPts, ...mined.points] : mined.points;
+                  const combinedUrls = [...new Set([...(mined.urls || []), ...prevPts.map((p) => p.url).filter(Boolean)])];
                   try {
                     fs.writeFileSync(
                       path.join(LOG_DIR, `${scan.id}.surface.json`),
-                      JSON.stringify({ scanId: scan.id, counts: mined.counts, points: mined.points }, null, 1),
+                      JSON.stringify({ scanId: scan.id, counts: mined.counts, points: combinedPts }, null, 1),
                       'utf8',
                     );
                   } catch (_) { /* the artifact is a convenience, not a dependency */ }
-                  scan.surface = mined;
+                  scan.surface = { ...mined, points: combinedPts, urls: combinedUrls };
                 }
                 const c = mined.counts || {};
                 const surfaceLine = `[nexus] injectable surface · ${mined.points?.length || 0} point(s) on ${mined.urls?.length || 0} URL(s)`
@@ -5746,7 +5923,8 @@ require('./routes/auth-matrix').registerAuthMatrixRoutes(app, {
   asyncRoute,
 });
 
-require('./routes/oob-inbox').registerOobInboxRoutes(app, { store });
+require('./routes/oob-inbox').registerOobInboxRoutes(app, { store, interactshPoller });
+require('./routes/bounty-radar').registerBountyRadarRoutes(app, { store, asyncRoute });
 
 app.get('/api/health', (req, res) => {
   res.json({
@@ -5757,6 +5935,7 @@ app.get('/api/health', (req, res) => {
     bind: `${BIND}:${PORT}`,
     database: { driver: store.driver, note: store.driverNote || null, path: store.path },
     tools: toolReport(),
+    optionalTools: optionalToolReport(),
     activeScans: [...activeScans.values()]
       .filter((s) => s.status === 'running')
       .map((s) => ({ scanId: s.id, target: s.apex, stage: s.stage, pid: s.pid, uptimeMs: Date.now() - s.startedAt })),
@@ -8629,6 +8808,7 @@ server.on('error', (err) => {
 
 function shutdown(signal) {
   console.log(`\n[shutdown] ${signal} - terminating ${activeScans.size} tracked scan(s)`);
+  try { interactshPoller.stop(); } catch (_) {}
   for (const scan of activeScans.values()) {
     if (scan.pid) killTree(scan.pid);
     if (scan.status === 'running') store.finishScan(scan.id, 'killed', scan.stage, `signal:${signal}`);

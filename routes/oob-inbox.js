@@ -18,7 +18,7 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(ba, bb);
 }
 
-function registerOobInboxRoutes(app, { store }) {
+function registerOobInboxRoutes(app, { store, interactshPoller = null }) {
   app.get('/api/oob/events', (req, res) => {
     const scanId = typeof req.query.scanId === 'string' ? req.query.scanId.trim() : '';
     const correlatedOnly = req.query.correlatedOnly === 'true' || req.query.correlatedOnly === '1';
@@ -26,13 +26,47 @@ function registerOobInboxRoutes(app, { store }) {
     return res.json({
       ok: true,
       summary: oobInbox.summary(),
+      poller: interactshPoller ? interactshPoller.status() : null,
       events: oobInbox.listEvents({ scanId, correlatedOnly, limit }),
       tokens: oobInbox.listTokens({ scanId, limit }),
     });
   });
 
+  app.get('/api/oob/poller/status', (req, res) => {
+    if (!interactshPoller) {
+      return res.json({ ok: true, running: false, binaryAvailable: false, binaryDetail: 'poller not configured' });
+    }
+    return res.json({ ok: true, ...interactshPoller.status() });
+  });
+
+  app.post('/api/oob/poller/start', (req, res) => {
+    if (!interactshPoller) {
+      return res.status(501).json({ ok: false, error: 'POLLER_UNAVAILABLE', detail: 'Interactsh poller is not wired' });
+    }
+    const body = req.body || {};
+    const out = interactshPoller.start({
+      server: body.server || '',
+      token: body.token || '',
+      pollIntervalSec: body.pollIntervalSec || 5,
+    });
+    try { store.audit('oob.poller.start', { ok: out.ok, server: body.server ? '[custom]' : 'default' }); } catch (_) {}
+    return res.status(out.ok ? 200 : 409).json(out);
+  });
+
+  app.post('/api/oob/poller/stop', (req, res) => {
+    if (!interactshPoller) {
+      return res.json({ ok: true, stopped: true });
+    }
+    const out = interactshPoller.stop();
+    try { store.audit('oob.poller.stop', { ok: true }); } catch (_) {}
+    return res.json(out);
+  });
+
   app.post('/api/oob/tokens', (req, res) => {
     const body = req.body || {};
+    const activeDomain = interactshPoller && typeof interactshPoller.getActiveDomain === 'function'
+      ? interactshPoller.getActiveDomain()
+      : null;
     const issued = oobInbox.issueToken({
       scanId: body.scanId || null,
       target: body.target || null,
@@ -41,7 +75,7 @@ function registerOobInboxRoutes(app, { store }) {
       artexTaskId: body.artexTaskId ?? null,
       artexIntentId: body.artexIntentId ?? null,
       note: body.note || null,
-      oobDomain: body.oobDomain || null,
+      oobDomain: body.oobDomain || activeDomain || null,
     });
     try {
       store.audit('oob.token.issue', {

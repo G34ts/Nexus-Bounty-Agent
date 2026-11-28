@@ -1526,6 +1526,54 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
         </div>
         </div>
       </section>
+
+      <section class="card" id="bounty-radar-card" aria-labelledby="radar-title" style="margin-top:16px">
+        <div class="card-head">
+          <h3 id="radar-title">Target Radar (bounty-targets-data)</h3>
+          <span class="hint" id="radar-status">Not synced yet — click Sync Feed to pull hourly public scopes</span>
+        </div>
+        <div class="card-body">
+          <div class="scope-controls" style="gap:10px;flex-wrap:wrap">
+            <div class="field field--tight">
+              <label for="radar-platform">Platforms</label>
+              <select class="input" id="radar-platform">
+                <option value="yeswehack,intigriti" selected>YesWeHack + Intigriti</option>
+                <option value="yeswehack">YesWeHack only</option>
+                <option value="intigriti">Intigriti only</option>
+                <option value="hackerone">HackerOne only</option>
+                <option value="bugcrowd">Bugcrowd only</option>
+                <option value="yeswehack,intigriti,hackerone,bugcrowd">All platforms</option>
+              </select>
+            </div>
+            <div class="field field--tight">
+              <label for="radar-search">Filter</label>
+              <input class="input" id="radar-search" type="text" placeholder="domain or program name…" />
+            </div>
+            <label class="checkline checkline--compact" for="radar-wildcard">
+              <input type="checkbox" id="radar-wildcard" checked />
+              <span>Wildcards only</span>
+            </label>
+            <label class="checkline checkline--compact" for="radar-paid">
+              <input type="checkbox" id="radar-paid" checked />
+              <span>Paid bounties only</span>
+            </label>
+            <label class="checkline checkline--compact" for="radar-new">
+              <input type="checkbox" id="radar-new" />
+              <span>New / expanded since last sync</span>
+            </label>
+            <div class="multi-row">
+              <button class="btn primary sm" id="btn-radar-sync" type="button">Sync Feed</button>
+              <button class="btn ghost sm" id="btn-radar-refresh" type="button">Filter</button>
+            </div>
+          </div>
+          <div class="scope-table" id="radar-table" style="margin-top:10px">
+            <div class="scope-row scope-row--head">
+              <span>Platform</span><span>Program</span><span>Wildcards</span><span>Assets</span><span>Bounty</span><span>Action</span>
+            </div>
+            <div id="radar-rows"></div>
+          </div>
+        </div>
+      </section>
     </section>
 
     <section class="view" id="view-reviews" hidden aria-label="Proof queue">
@@ -2173,6 +2221,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
   <script src="/artex-results.js" defer></script>
   <script src="/artex-chat.js" defer></script>
   <script src="/program-chat.js" defer></script>
+  <script src="/radar.js" defer></script>
 
 
   <div class="modal burp-settings-modal" id="burp-settings-modal" hidden>
