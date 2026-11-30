@@ -490,6 +490,178 @@ const SAMPLE_YWH_JSON = {
     }), `every seed must pass validateDiscoveredHost against target: ${JSON.stringify(merged.scanSettings.seedUrls)}`);
   });
 
+  await test('parses program URLs across HackerOne, Bugcrowd, Intigriti, Immunefi, Federacy, HackenProof, Yogosha, OpenBugBounty, Cantina, Huntr & security.txt', async () => {
+    const cases = [
+      ['https://hackerone.com/shopify', 'hackerone', 'shopify'],
+      ['https://hackerone.com/programs/github', 'hackerone', 'github'],
+      ['https://bugcrowd.com/engagements/tesla', 'bugcrowd', 'tesla'],
+      ['https://bugcrowd.com/netflix', 'bugcrowd', 'netflix'],
+      ['https://app.intigriti.com/programs/intel/intel', 'intigriti', 'intel'],
+      ['https://immunefi.com/bug-bounty/uniswap/information/', 'immunefi', 'uniswap'],
+      ['https://www.federacy.com/acme', 'federacy', 'acme'],
+      ['https://hackenproof.com/programs/binance', 'hackenproof', 'binance'],
+      ['https://app.yogosha.com/programs/orange', 'yogosha', 'orange'],
+      ['https://www.openbugbounty.org/bugbounty/example/', 'openbugbounty', 'example'],
+      ['https://cantina.xyz/bounties/protocol-v2', 'cantina', 'protocol-v2'],
+      ['https://huntr.com/repos/org/tool', 'huntr', 'org-tool'],
+      ['https://example.org/.well-known/security.txt', 'security-txt', 'example.org'],
+    ];
+    for (const [url, expPlatform, expSlug] of cases) {
+      const parsed = intake.parsePlatformProgramUrl(url);
+      assert(parsed && parsed.platform === expPlatform && parsed.slug === expSlug, `failed for ${url}: got ${JSON.stringify(parsed)}`);
+    }
+
+    /* Reserved HackerOne navigation URLs must not be treated as a program handle */
+    const h1Reserved = intake.parsePlatformProgramUrl('https://hackerone.com/hacktivity');
+    assert(h1Reserved && h1Reserved.platform === 'custom', `reserved H1 path should not parse as program handle: ${JSON.stringify(h1Reserved)}`);
+
+    /* extractUrlFromText prioritizes known bug bounty platforms over incidental URLs */
+    const extracted = intake.extractUrlFromText('See docs at https://example.org/help and scope at https://hackerone.com/shopify please.');
+    assert(extracted === 'https://hackerone.com/shopify', `expected HackerOne URL prioritized, got ${extracted}`);
+  });
+
+  await test('fetches HackerOne program via public bounty-targets dataset and CSV fallback with strict out-of-scope filtering', async () => {
+    const h1Feed = [
+      {
+        handle: 'acme-cloud',
+        name: 'Acme Cloud',
+        url: 'https://hackerone.com/acme-cloud',
+        offers_bounties: true,
+        targets: {
+          in_scope: [
+            { asset_identifier: '*.acme-cloud.io', asset_type: 'WILDCARD', eligible_for_bounty: true, instruction: 'Core SaaS APIs' },
+            { asset_identifier: 'https://api.acme-cloud.io/v1', asset_type: 'URL', eligible_for_bounty: true },
+            { asset_identifier: 'com.acme.cloud', asset_type: 'GOOGLE_PLAY_APP_ID', eligible_for_bounty: false },
+          ],
+          out_of_scope: [
+            { asset_identifier: 'status.acme-cloud.io', asset_type: 'URL', instruction: 'Hosted third-party status page' },
+            { asset_identifier: 'blog.acme-cloud.io', asset_type: 'URL' },
+          ],
+        },
+      },
+    ];
+
+    const res = await intake.fetchProgramUrl('https://hackerone.com/acme-cloud', {
+      assertPublicHost: async () => ({ ok: true }),
+      fetchImpl: async (u) => {
+        if (String(u).includes('hackerone_data.json')) return mockResponse(200, h1Feed);
+        return mockResponse(404, 'not found');
+      },
+    });
+    assert(res.ok && res.platform === 'hackerone', `expected hackerone ok, got ${JSON.stringify(res)}`);
+    assert(res.structured.programName === 'Acme Cloud', 'program name mismatch');
+    assert(res.structured.inScopeAssets.length === 3, 'should extract 3 in-scope assets');
+    assert(res.structured.outOfScope.hosts.includes('status.acme-cloud.io') && res.structured.outOfScope.hosts.includes('blog.acme-cloud.io'), 'out-of-scope hosts missing');
+
+    const { recommendation } = intake.buildDeterministicRecommendation({ structured: res.structured });
+    assert(recommendation.platform === 'hackerone', 'recommendation platform should be hackerone');
+    assert(recommendation.scanSettings.target === 'acme-cloud.io', `expected wildcard root target, got ${recommendation.scanSettings.target}`);
+    assert(recommendation.outOfScope.hosts.includes('status.acme-cloud.io'), 'recommendation must exclude status host');
+
+    /* CSV fallback when program is not in hourly feed */
+    const csvBody = [
+      'identifier,asset_type,instruction,eligible_for_bounty,eligible_for_submission,availability_requirement,confidentiality_requirement,integrity_requirement,max_severity,system_tags,created_at,updated_at',
+      'app.fresh-h1.io,URL,"Main portal",true,true,,,,critical,,2026-01-01,2026-01-01',
+      'staging.fresh-h1.io,URL,"Do not test",false,false,,,,none,,2026-01-01,2026-01-01',
+    ].join('\n');
+
+    const csvRes = await intake.fetchProgramUrl('https://hackerone.com/fresh-h1', {
+      assertPublicHost: async () => ({ ok: true }),
+      fetchImpl: async (u) => {
+        if (String(u).includes('hackerone_data.json')) return mockResponse(200, []);
+        if (String(u).includes('/teams/fresh-h1/assets/download_csv.csv')) return mockResponse(200, csvBody, 'text/csv');
+        return mockResponse(403, 'Cloudflare');
+      },
+    });
+    assert(csvRes.ok && csvRes.platform === 'hackerone', 'CSV fallback should succeed');
+    assert(csvRes.structured.inScopeAssets.some((a) => a.identifier === 'app.fresh-h1.io'), 'CSV in-scope asset missing');
+    assert(csvRes.structured.outOfScope.hosts.includes('staging.fresh-h1.io'), 'CSV out-of-scope asset missing');
+  });
+
+  await test('fetches Intigriti public API, Bugcrowd feed, Immunefi __NEXT_DATA__, and RFC 9116 security.txt Policy links', async () => {
+    /* 1. Intigriti official public JSON API */
+    const intigritiJson = {
+      name: 'EuroBank Web',
+      handle: 'eurobank-web',
+      domains: {
+        content: [
+          { endpoint: 'portal.eurobank.test', type: { value: 'Url' }, bountyTier: { id: 4, value: 'Tier 1' }, description: 'Customer web app' },
+          { endpoint: 'sandbox.eurobank.test', type: { value: 'Url' }, bountyTier: { id: 5, value: 'Out of scope' }, description: 'Demo only' },
+        ],
+      },
+      rulesOfEngagement: {
+        content: {
+          description: 'Responsible disclosure for EuroBank.',
+          testingRequirements: 'Include X-Intigriti-Username: tester on requests.',
+          outOfScope: '- legacy.eurobank.test',
+        },
+      },
+    };
+    const intiRes = await intake.fetchProgramUrl('https://app.intigriti.com/programs/eurobank/eurobank-web', {
+      assertPublicHost: async () => ({ ok: true }),
+      fetchImpl: async (u) => {
+        if (String(u).includes('/api/core/public/programs/eurobank/eurobank-web')) return mockResponse(200, intigritiJson);
+        return mockResponse(404, 'not found');
+      },
+    });
+    assert(intiRes.ok && intiRes.platform === 'intigriti', 'Intigriti API fetch failed');
+    assert(intiRes.structured.inScopeAssets.some((a) => a.identifier === 'portal.eurobank.test'), 'Intigriti in-scope missing');
+    assert(intiRes.structured.outOfScope.hosts.includes('sandbox.eurobank.test') && intiRes.structured.outOfScope.hosts.includes('legacy.eurobank.test'), 'Intigriti out-of-scope missing');
+    assert(intiRes.structured.customHeaders.some((h) => h.includes('X-Intigriti-Username')), 'Intigriti custom header missing');
+
+    /* 2. Bugcrowd public feed */
+    const bcFeed = [
+      {
+        name: 'Nova Pay',
+        url: 'https://bugcrowd.com/engagements/nova-pay',
+        max_payout: 10000,
+        targets: {
+          in_scope: [{ target: 'https://pay.nova.test', type: 'website' }],
+          out_of_scope: [{ target: 'qa.nova.test', type: 'website' }],
+        },
+      },
+    ];
+    const bcRes = await intake.fetchProgramUrl('https://bugcrowd.com/engagements/nova-pay', {
+      assertPublicHost: async () => ({ ok: true }),
+      fetchImpl: async (u) => (String(u).includes('bugcrowd_data.json') ? mockResponse(200, bcFeed) : mockResponse(404, '')),
+    });
+    assert(bcRes.ok && bcRes.platform === 'bugcrowd', 'Bugcrowd feed fetch failed');
+    assert(bcRes.structured.inScopeAssets[0].identifier === 'https://pay.nova.test', 'Bugcrowd in-scope missing');
+    assert(bcRes.structured.outOfScope.hosts.includes('qa.nova.test'), 'Bugcrowd out-of-scope missing');
+
+    /* 3. Immunefi __NEXT_DATA__ embedded JSON */
+    const immHtml = `<html><head></head><body><div id="__next"></div><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+      props: {
+        pageProps: {
+          bounty: {
+            project: 'DeFi Vault',
+            description: 'Smart contracts and web app.',
+            assets: [
+              { url: 'https://app.defivault.test', type: 'websites_and_applications', description: 'Main dApp' },
+            ],
+            outOfScope: 'docs.defivault.test\nDoS attacks',
+          },
+        },
+      },
+    })}</script></body></html>`;
+    const immRes = await intake.fetchProgramUrl('https://immunefi.com/bug-bounty/defivault/', {
+      assertPublicHost: async () => ({ ok: true }),
+      fetchImpl: async () => mockResponse(200, immHtml, 'text/html'),
+    });
+    assert(immRes.ok && immRes.platform === 'immunefi', 'Immunefi __NEXT_DATA__ parse failed');
+    assert(immRes.structured.inScopeAssets.some((a) => a.identifier === 'https://app.defivault.test'), 'Immunefi web asset missing');
+    assert(immRes.structured.outOfScope.hosts.includes('docs.defivault.test'), 'Immunefi out-of-scope missing');
+
+    /* 4. RFC 9116 security.txt following Policy: https://... */
+    const secTxt = 'Contact: mailto:security@corp.test\nPolicy: https://corp.test/security-policy\n';
+    const secPolicyHtml = '<html><body><h1>Corp Security Policy</h1><p>In Scope: https://app.corp.test</p><p>Out of Scope: dev.corp.test</p></body></html>';
+    const secRes = await intake.fetchProgramUrl('https://corp.test/.well-known/security.txt', {
+      assertPublicHost: async () => ({ ok: true }),
+      fetchImpl: async (u) => (String(u).endsWith('/security-policy') ? mockResponse(200, secPolicyHtml, 'text/html') : mockResponse(200, secTxt, 'text/plain')),
+    });
+    assert(secRes.ok && secRes.policyText.includes('app.corp.test') && secRes.policyText.includes('dev.corp.test'), 'security.txt Policy link follow failed');
+  });
+
   fs.rmSync(tmpDir, { recursive: true, force: true });
   console.log(`\n${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);

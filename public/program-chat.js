@@ -1,9 +1,11 @@
 /* ========================================================================== *
- * NEXUS-BOUNTY :: ARTEX LLM Program Intake Chat (YesWeHack & Policy Advisor)
+ * NEXUS-BOUNTY :: ARTEX LLM Program Intake Chat (All Bug Bounty Platforms)
  * -------------------------------------------------------------------------- *
  * Attaches an interactive ARTEX-backed LLM chat inside the "Program
  * conditions" modal on Scope Intake:
- *   - Drop or paste a YesWeHack program URL (or paste private scope/rules)
+ *   - Drop or paste a program URL from any bug bounty platform (HackerOne,
+ *     Bugcrowd, Intigriti, YesWeHack, Immunefi, Federacy, HackenProof,
+ *     Yogosha, OpenBugBounty, Cantina, Huntr, security.txt, or custom policy)
  *   - ARTEX LLM analyzes the scope & rules and produces structured scan +
  *     ARTEX settings with strict out-of-scope exclusions
  *   - Auto-applies (or 1-click applies) to the Scan form, config/scope.json
@@ -285,7 +287,7 @@
 
   async function applyCurrentRecommendation({ silent = false } = {}) {
     if (!currentRecommendation) {
-      if (!silent) showToast('Analyze a YesWeHack URL or policy first.', true);
+      if (!silent) showToast('Analyze a bug bounty program URL or policy first.', true);
       return null;
     }
     const btn = byId('btn-program-apply-all');
@@ -343,7 +345,7 @@
     const cleanMsg = String(message || '').trim();
     const cleanText = String(text || '').trim();
     if (!cleanUrl && !cleanMsg && !cleanText) {
-      showToast('Drop a YesWeHack URL or type a message first.', true);
+      showToast('Drop a bug bounty program URL or type a message first.', true);
       return;
     }
 
@@ -425,7 +427,7 @@
       log.textContent = '';
       const empty = document.createElement('div');
       empty.className = 'program-chat-empty';
-      empty.textContent = 'Chat cleared. Drop a YesWeHack program URL above or paste private scope/rules below.';
+      empty.textContent = 'Chat cleared. Drop any bug bounty program URL above (HackerOne, Bugcrowd, Intigriti, YesWeHack, Immunefi, etc.) or paste private scope/rules below.';
       log.appendChild(empty);
     }
     renderRecommendation(null);
@@ -468,11 +470,13 @@
       }
     });
 
-    /* When user pastes a YesWeHack URL into the URL field and auto-apply is on, trigger immediately */
+    /* When user pastes any recognized bug bounty program URL into the URL field, trigger immediately */
+    const AUTO_ANALYZE_URL_RE = /^https:\/\/(?:(?:www|api|app|audits|platform|bugbounty)\.)?(?:yeswehack\.com\/programs\/|hackerone\.com\/[a-z0-9][a-z0-9._-]+|bugcrowd\.com\/(?:engagements\/)?[a-z0-9][a-z0-9._-]+|intigriti\.com\/(?:researcher\/)?programs\/|immunefi\.com\/(?:bug-bounty|bounty)\/|federacy\.com\/[a-z0-9][a-z0-9._-]+|hackenproof\.com\/|yogosha\.com\/|openbugbounty\.org\/bugbounty\/|cantina\.xyz\/(?:bounties|competitions)\/|huntr\.(?:com|dev)\/|bugrap\.io\/|bugbase\.ai\/|code4rena\.com\/|sherlock\.xyz\/|patchstack\.com\/|synack\.com\/|cobalt\.io\/|inspectiv\.com\/|standoff365\.com\/)/i;
+    const SECURITY_TXT_RE = /^https:\/\/[^/\s]+\/(?:\.well-known\/)?security\.txt$/i;
     urlInput.addEventListener('paste', () => {
       setTimeout(() => {
         const val = urlInput.value.trim();
-        if (/^https:\/\/(?:www\.|api\.)?yeswehack\.com\/programs\//i.test(val)) {
+        if (AUTO_ANALYZE_URL_RE.test(val) || SECURITY_TXT_RE.test(val)) {
           sendIntakeTurn({ url: val });
         }
       }, 30);

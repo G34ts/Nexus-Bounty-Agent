@@ -176,7 +176,7 @@
               <h2 id="scope-title">Scope intake</h2>
               <span class="badge neutral" id="target-count">0 targets</span>
               <span class="spacer"></span>
-              <button class="btn ghost sm" id="btn-program" type="button" title="Open ARTEX LLM Program Advisor — drop a YesWeHack URL or paste policy to auto-configure scan, ARTEX & out-of-scope exclusions">Program conditions · ARTEX</button>
+              <button class="btn ghost sm" id="btn-program" type="button" title="Open ARTEX LLM Program Advisor — drop a HackerOne, YesWeHack, Bugcrowd, Intigriti, Immunefi, or any bug bounty URL (or paste policy) to auto-configure scan, ARTEX & out-of-scope exclusions">Program conditions · ARTEX</button>
             </div>
             <div class="card-body">
               <div class="program-active-bar" id="program-active-bar" hidden>
@@ -1037,6 +1037,8 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <button class="artex-pill-btn" id="btn-artex-banner-followup" type="button" title="Spawn a linked continuation task with a fresh 4h timeout inheriting the full graph">Fresh 4h continuation</button>
             </div>
           </div>
+
+          <div class="artex-opreq-panel" id="artex-operator-requests" aria-live="polite" hidden></div>
 
           <div class="artex-ws-tabs" id="artex-ws-tabs" role="tablist" aria-label="ARTEX task views">
             <button class="artex-tab is-active" type="button" role="tab" data-artex-tab="sessions" aria-selected="true">Sessions</button>
@@ -2309,12 +2311,12 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
         <button class="icon-btn" id="pm-close" type="button" aria-label="Close program conditions">&times;</button>
       </header>
       <div class="modal-body">
-        <!-- ARTEX LLM YesWeHack / URL Drop Bar -->
-        <section class="program-intake-drop" id="program-intake-drop" aria-label="YesWeHack URL and ARTEX LLM intake">
+        <!-- ARTEX LLM Multi-Platform Bug Bounty URL Drop Bar -->
+        <section class="program-intake-drop" id="program-intake-drop" aria-label="Bug bounty program URL and ARTEX LLM intake">
           <div class="program-drop-row">
             <div class="field field--tight program-url-field">
-              <label for="program-url">Drop YesWeHack (or program) URL</label>
-              <input class="input" id="program-url" type="url" placeholder="https://yeswehack.com/programs/your-program (or drag & drop a link here)" autocomplete="off" spellcheck="false" />
+              <label for="program-url">Drop bug bounty program URL (any platform)</label>
+              <input class="input" id="program-url" type="url" placeholder="https://hackerone.com/program · https://bugcrowd.com/engagements/... · https://app.intigriti.com/programs/... · https://yeswehack.com/programs/..." autocomplete="off" spellcheck="false" />
             </div>
             <div class="field field--tight program-model-field">
               <label for="program-llm-profile">ARTEX LLM</label>
@@ -2336,7 +2338,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <span>Enforce in-scope targets</span>
             </label>
           </div>
-          <p class="hint" id="program-drop-hint">Public YesWeHack URLs are fetched via YesWeHack’s API (SSRF-guarded HTTPS only). For private/invite-only programs, copy the scope &amp; rules and paste them straight into the ARTEX chat below.</p>
+          <p class="hint" id="program-drop-hint">Supports HackerOne, Bugcrowd, Intigriti, YesWeHack, Immunefi, Federacy, HackenProof, Yogosha, OpenBugBounty, Cantina, Huntr, security.txt &amp; any public HTTPS policy URL (SSRF-guarded). For private/invite-only programs, copy the scope &amp; rules and paste them straight into the ARTEX chat below.</p>
         </section>
 
         <!-- ARTEX Program Advisor Chat -->
@@ -2349,7 +2351,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
           </div>
           <div class="program-chat-log" id="program-chat-log" role="log" aria-live="polite">
             <div class="program-chat-empty">
-              Drop a YesWeHack program URL above (or paste private scope/rules below) — ARTEX will pick safe Nexus scan settings, ARTEX follow-up settings, and exclude out-of-scope assets automatically.
+              Drop any bug bounty program URL above (HackerOne, Bugcrowd, Intigriti, YesWeHack, Immunefi, security.txt, etc.) or paste private scope/rules below — ARTEX will pick safe Nexus scan settings, ARTEX follow-up settings, and exclude out-of-scope assets automatically.
             </div>
           </div>
           <div class="program-chat-chips">
@@ -2360,7 +2362,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
             <button class="btn ghost sm" type="button" data-program-chip="Restrict scope to exact host only (disable wildcard subdomain enumeration).">+ Exact host only</button>
           </div>
           <div class="program-chat-composer">
-            <textarea class="input program-chat-input" id="program-chat-input" rows="2" spellcheck="false" placeholder="Drop a YesWeHack URL, paste private scope/rules, or tell ARTEX what to adjust… (Ctrl+Enter to send)"></textarea>
+            <textarea class="input program-chat-input" id="program-chat-input" rows="2" spellcheck="false" placeholder="Drop a HackerOne / Bugcrowd / Intigriti / YesWeHack / Immunefi URL, paste private scope/rules, or tell ARTEX what to adjust… (Ctrl+Enter to send)"></textarea>
             <button class="btn primary" id="btn-program-chat-send" type="button">Send</button>
           </div>
         </section>
@@ -2407,7 +2409,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
             <span class="hint" id="program-status"></span>
           </div>
           <div class="program-out" id="program-out">
-            <div class="empty"><strong>Nothing matched yet</strong><span>Drop a YesWeHack URL above or paste a policy and press Match configuration.</span></div>
+            <div class="empty"><strong>Nothing matched yet</strong><span>Drop a bug bounty program URL above or paste a policy and press Match configuration.</span></div>
           </div>
         </details>
       </div>

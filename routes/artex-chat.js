@@ -210,6 +210,7 @@ function registerArtexChatRoutes(app, {
       activityUnsupported: Boolean(snap.actRes.unsupported),
       approvals: snap.approvals,
       approvalsUnsupported: Boolean(snap.appRes.unsupported),
+      operatorRequests: snap.operatorRequests || [],
       openUrl: snap.openUrl,
       errors: snap.errors,
     });
@@ -272,6 +273,7 @@ function registerArtexChatRoutes(app, {
       findings: findingsRes.ok ? sanitizeFindingList(findingsRes.data) : [],
       coverage: covRes.ok ? covRes.data : null,
       approvals: snap.approvals,
+      operatorRequests: snap.operatorRequests || [],
       profiles: profRes.ok ? sanitizeProfileList(profRes.data) : [],
       agents: agentsRes.ok ? sanitizeAgentList(agentsRes.data) : [],
       openUrl: snap.openUrl,
@@ -387,12 +389,18 @@ function registerArtexChatRoutes(app, {
     return res.json({ ok: true, taskId, markdown: rep.markdown || '' });
   }));
 
-  /* Send one operator prompt to an ARTEX task session. */
+  /* Send one operator prompt to an ARTEX task (Main Agent) OR directly to a specific
+     worker intent (`session: "intent:<id>"` or `intentId`), waking paused `ask_operator` workers. */
   app.post('/api/artex/tasks/:id/chat', asyncRoute(async (req, res) => {
     const taskId = String(req.params.id || '').trim();
     if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
     const message = String((req.body && (req.body.message || req.body.content)) || '').trim();
     const agent = String((req.body && req.body.agent) || '').trim().slice(0, 60);
+    const session = String((req.body && req.body.session) || '').trim().slice(0, 80);
+    const rawIntentId = String((req.body && req.body.intentId) || '').trim();
+    const intentMatch = /^intent:(\d+)$/i.exec(session);
+    const targetIntentId = rawIntentId.replace(/^intent:/i, '') || (intentMatch ? intentMatch[1] : '');
+
     if (!message) {
       return res.status(400).json({ ok: false, error: 'EMPTY_MESSAGE', detail: 'message is required' });
     }
@@ -407,14 +415,22 @@ function registerArtexChatRoutes(app, {
       });
     }
 
-    const sent = await artexUpstream.sendTaskMessage(taskId, message, { agent });
+    let sent;
+    let deliveredTo = 'main:0';
+    if (targetIntentId && /^\d+$/.test(targetIntentId) && typeof artexUpstream.sendIntentMessage === 'function') {
+      sent = await artexUpstream.sendIntentMessage(taskId, targetIntentId, message);
+      deliveredTo = `intent:${targetIntentId}`;
+    } else {
+      sent = await artexUpstream.sendTaskMessage(taskId, message, { agent });
+    }
     try {
       store.audit('artex.chat', {
         taskId,
+        deliveredTo,
         length: message.length,
         ok: Boolean(sent.ok),
         status: sent.status || 0,
-        route: sent.route || null,
+        route: sent.route || (deliveredTo.startsWith('intent:') ? `/api/tasks/${taskId}/intents/${targetIntentId}/messages` : null),
       });
     } catch (_) { /* audit is best effort */ }
 
@@ -424,6 +440,7 @@ function registerArtexChatRoutes(app, {
         ok: false,
         error: sent.error,
         detail: sent.detail,
+        deliveredTo,
         unsupported: Boolean(sent.unsupported),
         route: sent.route || null,
       });
@@ -432,7 +449,8 @@ function registerArtexChatRoutes(app, {
     return res.json({
       ok: true,
       taskId,
-      route: sent.route || null,
+      deliveredTo,
+      route: sent.route || (deliveredTo.startsWith('intent:') ? `/api/tasks/${taskId}/intents/${targetIntentId}/messages` : null),
       messages: sent.messages || [],
       ms: sent.ms || 0,
     });
@@ -613,12 +631,13 @@ function registerArtexChatRoutes(app, {
     }
     const taskObj = (tRes.data && (tRes.data.task || tRes.data)) || {};
     const status = String(taskObj.status || '').toLowerCase();
+    const isTerminalTask = ['timeout', 'timed_out', 'completed', 'done', 'failed', 'error', 'cancelled', 'stopped'].includes(status);
     const intents = (iRes.ok && Array.isArray(iRes.data?.intents || iRes.data))
       ? (iRes.data.intents || iRes.data)
       : [];
 
-    /* 1. If paused, resume directly */
-    if (!preferFollowUp && status === 'paused') {
+    /* 1. If paused (non-terminal), resume directly */
+    if (!preferFollowUp && !isTerminalTask && status === 'paused') {
       if (typeof artexUpstream.ensureTaskRotation === 'function') {
         try { await artexUpstream.ensureTaskRotation(taskId); } catch (_) {}
       }
@@ -636,9 +655,9 @@ function registerArtexChatRoutes(app, {
       }
     }
 
-    /* 2. If blocked intents exist, batch-rerun them (revives task in place) */
+    /* 2. If task is still live (NOT terminal/timeout) and blocked intents exist, batch-rerun them */
     const blocked = intents.filter((it) => String(it.state || '').toLowerCase() === 'blocked');
-    if (!preferFollowUp && blocked.length) {
+    if (!preferFollowUp && !isTerminalTask && blocked.length) {
       if (typeof artexUpstream.ensureTaskRotation === 'function') {
         try { await artexUpstream.ensureTaskRotation(taskId); } catch (_) {}
       }
@@ -656,14 +675,14 @@ function registerArtexChatRoutes(app, {
       }
     }
 
-    /* 3. If paused, exhausted, stopped, or blocked intents exist (e.g. a worker
-          called ask_operator or hit a timeout), reopen up to the latest 3 IN PLACE
-          so the active task never disappears or spawns a colliding duplicate. */
+    /* 3. If task is still live (NOT terminal/timeout) and paused/exhausted/stopped/blocked
+          intents exist, reopen up to the latest 3 IN PLACE. Terminal tasks (timeout/failed/done)
+          cannot accept work in place in ARTEX 0.7.0 and must spawn a linked continuation below. */
     const rerunnable = intents
       .filter((it) => ['paused', 'exhausted', 'stopped', 'blocked'].includes(String(it.state || '').toLowerCase()))
       .sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
       .slice(0, 3);
-    if (!preferFollowUp && rerunnable.length) {
+    if (!preferFollowUp && !isTerminalTask && rerunnable.length) {
       if (typeof artexUpstream.ensureTaskRotation === 'function') {
         try { await artexUpstream.ensureTaskRotation(taskId); } catch (_) {}
       }
@@ -700,8 +719,8 @@ function registerArtexChatRoutes(app, {
     /* 3b. Never spawn a colliding duplicate task when the current task is still
            actively running (ARTEX uses status='created' or 'running' for live tasks)
            unless the operator explicitly clicked "Fresh 4h continuation" (asFollowUp). */
-    const hasActiveIntents = intents.some((it) => ['open', 'running', 'in_progress', 'claimed'].includes(String(it.state || '').toLowerCase()));
-    if (!preferFollowUp && (status === 'running' || status === 'created' || hasActiveIntents)) {
+    const hasActiveIntents = !isTerminalTask && intents.some((it) => ['open', 'running', 'in_progress', 'claimed'].includes(String(it.state || '').toLowerCase()));
+    if (!preferFollowUp && !isTerminalTask && (status === 'running' || status === 'created' || hasActiveIntents)) {
       return res.json({
         ok: true,
         taskId,
@@ -712,7 +731,7 @@ function registerArtexChatRoutes(app, {
       });
     }
 
-    /* 4. Linked continuation task (only for terminal/stopped tasks or explicit asFollowUp).
+    /* 4. Linked continuation task (terminal/timeout tasks or explicit asFollowUp).
           Pause the previous running task first so two tasks do not collide on the target. */
     if (status === 'running' || status === 'created') {
       try { await artexUpstream.controlTask(taskId, 'pause'); } catch (_) {}
@@ -724,6 +743,7 @@ function registerArtexChatRoutes(app, {
       goal: String(taskObj.goal || `Continue the investigation from task #${taskId}, building on all inherited facts, assets, and coverage without repeating finished dead-ends.`),
       timeoutSeconds,
       sourceTaskIds: [taskId],
+      seedFirstIntent: true,
     });
     if (!created.ok) {
       return res.status(created.status >= 400 ? created.status : 502).json({
@@ -734,18 +754,64 @@ function registerArtexChatRoutes(app, {
     }
     const newTaskObj = (created.data && (created.data.task || created.data)) || {};
     const newTaskId = String(newTaskObj.id || newTaskObj.task_id || '');
-    if (newTaskId && typeof artexUpstream.ensureTaskRotation === 'function') {
-      try { await artexUpstream.ensureTaskRotation(newTaskId, { parentTaskId: taskId }); } catch (_) {}
+    let copiedScope = 0;
+    let copiedConstraints = 0;
+    if (newTaskId) {
+      if (typeof artexUpstream.ensureTaskRotation === 'function') {
+        try { await artexUpstream.ensureTaskRotation(newTaskId, { parentTaskId: taskId }); } catch (_) {}
+      }
+      /* Carry parent task scope & out-of-scope constraints onto the continuation task */
+      if (typeof artexUpstream.listTaskScope === 'function' && typeof artexUpstream.addTaskScope === 'function') {
+        try {
+          const scRes = await artexUpstream.listTaskScope(taskId);
+          const rows = scRes.ok ? (Array.isArray(scRes.data) ? scRes.data : (scRes.data && (scRes.data.scope || scRes.data.items)) || []) : [];
+          for (const row of rows.slice(0, 60)) {
+            if (!row || !row.value) continue;
+            const add = await artexUpstream.addTaskScope(newTaskId, { kind: row.kind || 'subdomain', value: row.value, reason: row.reason || '' });
+            if (add.ok) copiedScope += 1;
+          }
+        } catch (_) { /* best effort */ }
+      }
+      if (typeof artexUpstream.listTaskConstraints === 'function' && typeof artexUpstream.addTaskConstraint === 'function') {
+        try {
+          const cRes = await artexUpstream.listTaskConstraints(taskId);
+          const rows = cRes.ok ? (Array.isArray(cRes.data) ? cRes.data : (cRes.data && (cRes.data.constraints || cRes.data.items)) || []) : [];
+          for (const row of rows.slice(0, 40)) {
+            if (!row || !row.text) continue;
+            const add = await artexUpstream.addTaskConstraint(newTaskId, { kind: row.kind || 'deny', text: row.text });
+            if (add.ok) copiedConstraints += 1;
+          }
+        } catch (_) { /* best effort */ }
+      }
+      /* Kick the new continuation task so Main Agent & Planner start executing immediately */
+      if (typeof artexUpstream.sendTaskMessage === 'function') {
+        try {
+          await artexUpstream.sendTaskMessage(
+            newTaskId,
+            `Continue the investigation inherited from task #${taskId}. Prioritize unfinished/exhausted leads and needs_follow_up surfaces without repeating already ruled-out endpoints. Work independently wherever possible.`,
+          );
+        } catch (_) { /* best effort */ }
+      }
     }
-    try { store.audit('artex.task.continue', { taskId, continuedTaskId: newTaskId, mode: 'linked-continuation' }); } catch (_) {}
+    try {
+      store.audit('artex.task.continue', {
+        taskId,
+        continuedTaskId: newTaskId,
+        mode: 'linked-continuation',
+        copiedScope,
+        copiedConstraints,
+      });
+    } catch (_) {}
     return res.status(201).json({
       ok: true,
       taskId,
       continuedTaskId: newTaskId,
       mode: 'linked-continuation',
       reopenedCount: 0,
+      copiedScope,
+      copiedConstraints,
       task: newTaskObj,
-      detail: `Created linked continuation task #${newTaskId} inheriting the full graph from #${taskId} (${Math.round(timeoutSeconds / 3600)}h budget).`,
+      detail: `Created & started linked continuation task #${newTaskId} inheriting the full graph from #${taskId} (${Math.round(timeoutSeconds / 3600)}h budget${copiedScope ? ` · ${copiedScope} scope` : ''}${copiedConstraints ? ` · ${copiedConstraints} constraints` : ''}).`,
     });
   }));
 

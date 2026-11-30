@@ -20,6 +20,7 @@
   const renderedKeys = new Map();
   let currentSessions = [];
   let currentApprovals = [];
+  let currentOperatorRequests = [];
   let currentTask = null;
   let currentOutcome = null;
   let currentUsage = null;
@@ -292,6 +293,118 @@
         tokHost.appendChild(sp);
       }
     }
+
+    /* Keep composer button & placeholder aligned with activeSession routing */
+    const sendBtn = byId('btn-artex-chat-send');
+    const chatInput = byId('artex-chat-input');
+    const intentMatch = /^intent:(\d+)$/i.exec(String(activeSession || ''));
+    if (sendBtn && !sendBtn.disabled) {
+      sendBtn.textContent = intentMatch ? `Reply to worker #${intentMatch[1]}` : 'Send to Main Agent';
+    }
+    if (chatInput) {
+      chatInput.placeholder = intentMatch
+        ? `Reply directly to Worker #${intentMatch[1]} (wakes paused ask_operator)… (Ctrl+Enter to send)`
+        : 'Send prompt to Main Agent (steers task & planner)… (Ctrl+Enter to send)';
+    }
+  }
+
+  function renderOperatorRequests(requests = []) {
+    currentOperatorRequests = Array.isArray(requests) ? requests : [];
+    const host = byId('artex-operator-requests');
+    if (!host) return;
+    host.textContent = '';
+
+    if (!currentOperatorRequests.length) {
+      host.hidden = true;
+      return;
+    }
+
+    host.hidden = false;
+    for (const req of currentOperatorRequests) {
+      const card = document.createElement('div');
+      card.className = 'artex-opreq-card';
+      card.dataset.intentId = String(req.intentId || '');
+
+      const head = document.createElement('div');
+      head.className = 'artex-opreq-head';
+      const title = document.createElement('strong');
+      title.textContent = `Worker #${req.intentId} requested operator input · ${req.label || req.session}`;
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'artex-pill-btn';
+      jumpBtn.textContent = `Open worker #${req.intentId}`;
+      jumpBtn.addEventListener('click', () => {
+        if (activeTab !== 'sessions') switchTab('sessions');
+        selectSession(req.session || `intent:${req.intentId}`);
+      });
+      head.appendChild(title);
+      head.appendChild(jumpBtn);
+
+      const qPre = document.createElement('pre');
+      qPre.className = 'artex-opreq-q';
+      qPre.textContent = req.question || 'Worker paused waiting for operator input.';
+
+      const replyRow = document.createElement('div');
+      replyRow.className = 'artex-opreq-reply';
+      const ta = document.createElement('textarea');
+      ta.className = 'input';
+      ta.rows = 2;
+      ta.placeholder = `Reply to Worker #${req.intentId} (e.g. paste token, snippet output, or "skip this and work independently")…`;
+      const sendBtn = document.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.className = 'artex-pill-btn artex-pill-btn--primary';
+      sendBtn.textContent = `Reply & resume #${req.intentId}`;
+
+      const doReply = async () => {
+        const msg = String(ta.value || '').trim();
+        const tid = activeTaskId();
+        if (!tid || !msg) {
+          setStatus('Type a reply for the paused worker first.', true);
+          return;
+        }
+        sendBtn.disabled = true;
+        sendBtn.textContent = 'Sending…';
+        try {
+          const res = await fetch(`/api/artex/tasks/${encodeURIComponent(tid)}/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+            body: JSON.stringify({ message: msg, session: req.session || `intent:${req.intentId}`, intentId: req.intentId }),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok || !body.ok) {
+            setStatus(`Worker #${req.intentId} reply failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
+            sendBtn.disabled = false;
+            sendBtn.textContent = `Reply & resume #${req.intentId}`;
+            return;
+          }
+          ta.value = '';
+          setStatus(`Reply delivered to Worker #${req.intentId} — worker resumed.`);
+          renderOperatorRequests(currentOperatorRequests.filter((r) => String(r.intentId) !== String(req.intentId)));
+          if (activeSession === (req.session || `intent:${req.intentId}`)) {
+            appendLocalMessage({ role: 'operator', worker: 'operator', content: msg, at: new Date().toISOString() });
+          }
+        } catch (err) {
+          setStatus(`Worker reply error: ${err.message}`, true);
+          sendBtn.disabled = false;
+          sendBtn.textContent = `Reply & resume #${req.intentId}`;
+        }
+      };
+
+      sendBtn.addEventListener('click', () => { void doReply(); });
+      ta.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          void doReply();
+        }
+      });
+
+      replyRow.appendChild(ta);
+      replyRow.appendChild(sendBtn);
+      card.appendChild(head);
+      card.appendChild(qPre);
+      card.appendChild(replyRow);
+      host.appendChild(card);
+    }
   }
 
   function renderSessionsRail(sessions = []) {
@@ -549,22 +662,27 @@
       return { row: det, body: pre };
     }
 
-    /* Standard card for text, operator user prompt, result, error, or generic message */
+    /* Standard card for text, operator user prompt, worker ask_operator request, result, error, or generic message */
     const row = document.createElement('div');
+    const isOpReqMsg = /^OPERATOR INPUT REQUESTED:/i.test(String(msg.content || '').trim());
     const roleClass = msg.isError || kind === 'error'
       ? 'error'
-      : kind === 'result'
-        ? 'result'
-        : (msg.role || 'agent');
+      : isOpReqMsg
+        ? 'opreq'
+        : kind === 'result'
+          ? 'result'
+          : (msg.role || 'agent');
     row.className = `artex-chat-msg artex-chat-msg--${roleClass}`;
     if (entryKey) row.dataset.entryKey = entryKey;
 
     const head = document.createElement('div');
     head.className = 'artex-chat-msg-head';
     const roleEl = document.createElement('b');
-    const tag = msg.tool
-      ? `${msg.role || 'tool'} · ${msg.tool}`
-      : (msg.worker ? `${msg.worker}${kind && kind !== 'text' ? ` · ${kind}` : ''}` : (msg.role || 'agent'));
+    const tag = isOpReqMsg
+      ? 'Worker · Operator input requested'
+      : msg.tool
+        ? `${msg.role || 'tool'} · ${msg.tool}`
+        : (msg.worker ? `${msg.worker}${kind && kind !== 'text' ? ` · ${kind}` : ''}` : (msg.role || 'agent'));
     roleEl.textContent = tag;
     head.appendChild(roleEl);
 
@@ -759,6 +877,7 @@
       if (Array.isArray(body.findings)) renderFindings(body.findings);
       if (body.coverage !== undefined) renderCoverage(body.coverage || null);
       if (Array.isArray(body.approvals)) renderApprovals(body.approvals);
+      if (Array.isArray(body.operatorRequests)) renderOperatorRequests(body.operatorRequests);
       if (body.task || body.usage || body.outcome) {
         renderTelemetry(body.task || undefined, body.usage || undefined, body.outcome || undefined);
       }
@@ -807,9 +926,12 @@
               : `Task #${taskId} stopped (${status})`;
     }
     if (detailEl) {
-      detailEl.textContent = (pausedCount > 0 || exhaustedCount > 0 || blockedCount > 0)
-        ? `${pausedCount} paused · ${blockedCount} blocked · ${exhaustedCount} exhausted intent(s). Click Continue directly to reopen in place (keeps this task & terminal intact).`
-        : 'Click Continue directly to resume right where it left off without losing any discovered graph nodes.';
+      const isTerminal = ['timeout', 'timed_out', 'completed', 'done', 'failed', 'error', 'cancelled', 'stopped'].includes(status);
+      detailEl.textContent = isTerminal
+        ? `Task #${taskId} ended (${status}). Click Continue directly to launch a linked continuation inheriting all discovered facts, assets, scope & constraints with a fresh 4h budget.`
+        : (pausedCount > 0 || exhaustedCount > 0 || blockedCount > 0)
+          ? `${pausedCount} paused · ${blockedCount} blocked · ${exhaustedCount} exhausted intent(s). Click Continue directly to reopen in place (keeps this task & terminal intact).`
+          : 'Click Continue directly to resume right where it left off without losing any discovered graph nodes.';
     }
   }
 
@@ -1007,6 +1129,7 @@
       if (body.watchdog) renderWatchdog(body.watchdog);
       renderTelemetry(body.task || null, body.usage || null, body.outcome || null);
       renderApprovals(body.approvals || []);
+      renderOperatorRequests(body.operatorRequests || []);
       renderSessionsRail(sessions);
       if (hadInvalidSession) {
         selectSession(activeSession);
@@ -1155,6 +1278,19 @@
       renderApprovals(filtered);
     });
 
+    es.addEventListener('operator_requests', (ev) => {
+      const payload = safeParse(ev.data);
+      if (payload && Array.isArray(payload.requests)) renderOperatorRequests(payload.requests);
+    });
+
+    es.addEventListener('operator_request', (ev) => {
+      const req = safeParse(ev.data);
+      if (!req || !req.intentId) return;
+      const filtered = currentOperatorRequests.filter((r) => String(r.intentId) !== String(req.intentId));
+      filtered.unshift(req);
+      renderOperatorRequests(filtered);
+    });
+
     es.addEventListener('status', (ev) => {
       const st = safeParse(ev.data);
       if (!st) return;
@@ -1252,6 +1388,7 @@
       renderFindings(body.findings || []);
       renderCoverage(body.coverage || null);
       renderApprovals(body.approvals || []);
+      renderOperatorRequests(body.operatorRequests || []);
       if (body.watchdog) renderWatchdog(body.watchdog);
       renderTelemetry(body.task || null, body.usage || null, body.outcome || null);
       renderSessionsRail(body.sessions || []);
@@ -1283,16 +1420,22 @@
     if (!taskId) return setStatus('Enter an ARTEX task id before sending (or click Copy prompt for manual paste).', true);
     if (!text) return setStatus('Type a prompt or insert scan context first.', true);
 
+    const intentMatch = /^intent:(\d+)$/i.exec(String(activeSession || ''));
+    const targetLabel = intentMatch ? `Worker #${intentMatch[1]}` : `Main Agent (task #${taskId})`;
     if (sendBtn) sendBtn.disabled = true;
     setBadge(badge, 'sending', 'neutral');
-    setStatus(`Sending prompt to ARTEX task #${taskId}…`);
+    setStatus(`Sending to ${targetLabel}…`);
     appendLocalMessage({ role: 'operator', worker: 'operator', content: text, at: new Date().toISOString() });
 
     try {
       const res = await fetch(`/api/artex/tasks/${encodeURIComponent(taskId)}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({
+          message: text,
+          session: activeSession,
+          ...(intentMatch ? { intentId: intentMatch[1] } : {}),
+        }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.ok) {
@@ -1303,18 +1446,24 @@
         return;
       }
       if (input) input.value = '';
+      if (intentMatch) {
+        renderOperatorRequests(currentOperatorRequests.filter((r) => String(r.intentId) !== String(intentMatch[1])));
+      }
       if (Array.isArray(body.messages) && body.messages.length) {
         for (const m of body.messages) upsertEntry(`msg:${m.id || Date.now()}`, m, { forceScroll: true });
       } else if (!activeSource) {
-        appendLocalMessage({ role: 'system', content: `Prompt accepted by ARTEX (${body.ms || 0} ms). Click Live stream to watch live output.`, at: new Date().toISOString() });
+        appendLocalMessage({ role: 'system', content: `Delivered to ${body.deliveredTo || targetLabel} (${body.ms || 0} ms). Click Live stream to watch live output.`, at: new Date().toISOString() });
       }
       setBadge(badge, activeSource ? 'live SSE' : 'sent', 'ok');
-      setStatus(`Sent to ARTEX task #${taskId} (${body.ms || 0} ms).`);
+      setStatus(`Delivered to ${body.deliveredTo || targetLabel} (${body.ms || 0} ms).`);
     } catch (err) {
       setBadge(badge, 'error', 'warn');
       setStatus(`Send failed: ${err.message}`, true);
     } finally {
-      if (sendBtn) sendBtn.disabled = false;
+      if (sendBtn) {
+        sendBtn.disabled = false;
+        renderSessionHeader();
+      }
     }
   }
 

@@ -14,18 +14,43 @@ function clampMs(raw, fallback, min, max) {
 }
 
 function createStreamHelpers({ artexUpstream, artexClient }) {
+  function isAskOperatorItem(item) {
+    if (!item || typeof item !== 'object') return false;
+    const tool = String(item.tool || '').toLowerCase();
+    const content = String(item.content || '');
+    return tool === 'ask_operator' || /^OPERATOR INPUT REQUESTED:/i.test(content.trim());
+  }
+
+  function extractAskQuestion(item) {
+    if (!item || typeof item !== 'object') return '';
+    const raw = String(item.content || '').trim();
+    if (/^OPERATOR INPUT REQUESTED:/i.test(raw)) {
+      return raw.replace(/^OPERATOR INPUT REQUESTED:\s*/i, '').trim();
+    }
+    const stripped = raw.replace(/^ask_operator\s*/i, '').trim();
+    if (stripped.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(stripped);
+        if (parsed && typeof parsed.question === 'string' && parsed.question.trim()) {
+          return parsed.question.trim();
+        }
+      } catch (_) { /* fall through */ }
+    }
+    return raw;
+  }
+
   async function hydrateActivityDetails(taskId, activity = [], { maxItems = 24 } = {}) {
     if (!Array.isArray(activity) || !activity.length || typeof artexUpstream.taskActivityDetail !== 'function') {
       return activity;
     }
-    /* Always hydrate result/text rows first (so multi-line work summaries are never cut off),
-       then hydrate recent untrusted tool_result rows whose summary was only the boundary tag. */
+    /* Always hydrate result/text/user/ask_operator rows first (so multi-line work summaries
+       and worker operator requests are never cut off), then recent untrusted tool_result rows. */
     const priority = [];
     const secondary = [];
     for (let i = activity.length - 1; i >= 0; i -= 1) {
       const item = activity[i];
       if (!item || !item.seq || item.hasDetail) continue;
-      if (item.kind === 'result' || item.kind === 'text') {
+      if (item.kind === 'result' || item.kind === 'text' || item.kind === 'user' || isAskOperatorItem(item)) {
         priority.push(item);
       } else if (item.kind === 'tool_result' && (item.untrusted || !item.content)) {
         secondary.push(item);
@@ -49,6 +74,51 @@ function createStreamHelpers({ artexUpstream, artexClient }) {
     return activity;
   }
 
+  async function fetchOperatorRequests(taskId, sessions = []) {
+    const pausedWorkers = (Array.isArray(sessions) ? sessions : [])
+      .filter((s) => s && s.group === 'worker' && String(s.state || '').toLowerCase() === 'paused' && s.intentId)
+      .slice(0, 6);
+    if (!pausedWorkers.length || typeof artexUpstream.taskActivity !== 'function') return [];
+
+    const results = await Promise.all(pausedWorkers.map(async (w) => {
+      try {
+        const actRes = await artexUpstream.taskActivity(taskId, { session: w.id, limit: 30 });
+        const list = (actRes && actRes.ok && Array.isArray(actRes.activity)) ? actRes.activity : [];
+        let best = null;
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          if (isAskOperatorItem(list[i])) {
+            best = list[i];
+            break;
+          }
+        }
+        if (best && best.seq && !best.hasDetail) {
+          await hydrateActivityDetails(taskId, [best], { maxItems: 1 });
+        }
+        const question = best
+          ? extractAskQuestion(best)
+          : `Worker #${w.intentId} is paused waiting for operator input. Open its session to inspect context or send a reply below.`;
+        return {
+          intentId: String(w.intentId),
+          session: w.id,
+          label: w.label || `Worker #${w.intentId}`,
+          question: String(question || '').slice(0, 6000),
+          seq: best && best.seq ? best.seq : null,
+          at: (best && best.at) || w.ts || null,
+        };
+      } catch (_) {
+        return {
+          intentId: String(w.intentId),
+          session: w.id,
+          label: w.label || `Worker #${w.intentId}`,
+          question: `Worker #${w.intentId} is paused waiting for operator input.`,
+          seq: null,
+          at: w.ts || null,
+        };
+      }
+    }));
+    return results.filter(Boolean);
+  }
+
   async function fetchTaskSnapshot(taskId, { session = '', limit = 200 } = {}) {
     const [taskRes, msgRes, appRes, actRes, sessRes, outRes] = await Promise.all([
       artexUpstream.taskDetail(taskId),
@@ -66,7 +136,11 @@ function createStreamHelpers({ artexUpstream, artexClient }) {
       ? ((taskRes.data && (taskRes.data.task || taskRes.data)) || null)
       : null;
 
-    const usageRes = await artexUpstream.taskUsage(taskId, taskObj);
+    const sessions = (sessRes && sessRes.sessions) || [];
+    const [usageRes, operatorRequests] = await Promise.all([
+      artexUpstream.taskUsage(taskId, taskObj),
+      fetchOperatorRequests(taskId, sessions),
+    ]);
     const outcomeObj = outRes.ok && outRes.data ? outRes.data : null;
     const outcomeUsage = outcomeObj && outcomeObj.tokens ? artexClient.normalizeUsage(outcomeObj.tokens) : null;
     const effectiveUsage = usageRes.usage || (sessRes && sessRes.total) || outcomeUsage || null;
@@ -88,12 +162,13 @@ function createStreamHelpers({ artexUpstream, artexClient }) {
       actRes,
       taskObj,
       outcome: outcomeObj,
-      sessions: (sessRes && sessRes.sessions) || [],
+      sessions,
       messages: msgRes.messages || [],
       activity: actRes.activity || [],
       usage: effectiveUsage,
       sessionTokens: usageRes.sessionTokens || [],
       approvals: (appRes.approvals || []).filter((a) => a.status === 'pending' || a.status === 'waiting'),
+      operatorRequests,
       openUrl: artexUpstream.openTaskUrl(taskId),
       errors: Object.keys(errors).length ? errors : null,
       hardAuthError: hardAuthError || null,
@@ -208,7 +283,10 @@ function createStreamHelpers({ artexUpstream, artexClient }) {
 
   return {
     clampMs,
+    isAskOperatorItem,
+    extractAskQuestion,
     hydrateActivityDetails,
+    fetchOperatorRequests,
     fetchTaskSnapshot,
     scrubPayload,
     classifySseFrame,
@@ -225,7 +303,10 @@ function registerArtexStreamRoutes(app, {
   helpers = null,
 }) {
   const {
+    isAskOperatorItem,
+    extractAskQuestion,
     hydrateActivityDetails,
+    fetchOperatorRequests,
     fetchTaskSnapshot,
     scrubPayload,
     classifySseFrame,
@@ -362,6 +443,7 @@ function registerArtexStreamRoutes(app, {
     let lastUsageJson = JSON.stringify(snap.usage || null);
     let lastSessionsJson = JSON.stringify(snap.sessions || []);
     let lastApprovalsJson = JSON.stringify(snap.approvals || []);
+    let lastOpReqJson = JSON.stringify(snap.operatorRequests || []);
     let lastTaskStatus = snap.taskObj ? String(snap.taskObj.status || '') : '';
     let lastUsageEventAt = 0;
 
@@ -399,6 +481,7 @@ function registerArtexStreamRoutes(app, {
       activity: snap.activity,
       usage: snap.usage,
       approvals: snap.approvals,
+      operatorRequests: snap.operatorRequests || [],
       watchdog: watchdog.snapshot(),
       chatRoute: snap.msgRes.route || null,
       chatUnsupported: Boolean(snap.msgRes.unsupported),
@@ -449,6 +532,11 @@ function registerArtexStreamRoutes(app, {
           if (appJson !== lastApprovalsJson) {
             lastApprovalsJson = appJson;
             sendEvent('approvals', { approvals: next.approvals });
+          }
+          const opReqJson = JSON.stringify(next.operatorRequests || []);
+          if (opReqJson !== lastOpReqJson) {
+            lastOpReqJson = opReqJson;
+            sendEvent('operator_requests', { requests: next.operatorRequests || [] });
           }
           const nextStatus = next.taskObj ? String(next.taskObj.status || '') : '';
           if (next.taskObj && nextStatus !== lastTaskStatus) {
@@ -514,6 +602,12 @@ function registerArtexStreamRoutes(app, {
             ...(agents ? { agents } : {}),
           });
         }
+        const nextOpReqs = await fetchOperatorRequests(taskId, (sessRes && sessRes.sessions) || []);
+        const nextOpReqJson = JSON.stringify(nextOpReqs);
+        if (nextOpReqJson !== lastOpReqJson) {
+          lastOpReqJson = nextOpReqJson;
+          sendEvent('operator_requests', { requests: nextOpReqs });
+        }
         if (appRes.ok) {
           const pending = (appRes.approvals || []).filter((a) => a.status === 'pending' || a.status === 'waiting');
           const aJson = JSON.stringify(pending);
@@ -576,12 +670,26 @@ function registerArtexStreamRoutes(app, {
             } else if (item.event === 'activity' && item.data && item.data.id) {
               seenActIds.add(item.data.id);
               watchdog.recordActivity(item.data);
+              const askOp = isAskOperatorItem(item.data);
               if (item.data.seq && !item.data.hasDetail && (
                 item.data.kind === 'result'
                 || item.data.kind === 'text'
+                || item.data.kind === 'user'
+                || askOp
                 || (item.data.kind === 'tool_result' && (item.data.untrusted || !item.data.content))
               )) {
                 await hydrateActivityDetails(taskId, [item.data], { maxItems: 1 });
+              }
+              if (askOp && item.data.session && /^intent:\d+$/i.test(item.data.session)) {
+                const iid = item.data.session.slice(7);
+                sendEvent('operator_request', {
+                  intentId: iid,
+                  session: item.data.session,
+                  label: `Worker #${iid}`,
+                  question: extractAskQuestion(item.data).slice(0, 6000),
+                  seq: item.data.seq || null,
+                  at: item.data.at || new Date().toISOString(),
+                });
               }
             }
             sendEvent(item.event, item.data);
