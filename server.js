@@ -4562,6 +4562,7 @@ require('./routes/scope').registerScopeRoutes(app, {
  * ------------------------------------------------------------------------ */
 const mcpBridge = require('./lib/mcp-bridge');
 const artexClient = require('./lib/artex-client');
+const { generatePlaybooks } = require('./lib/attack-playbooks');
 const redactor = require('./lib/redact');
 
 const artexUpstream = artexClient.createClient({
@@ -5322,6 +5323,86 @@ const artexBridge = mcpBridge.create({
           ok: true,
           proposal: res.proposal,
           note: 'Staged for operator review per docs/research-intake.md (GET /api/artex/script-proposals). Not auto-executed or written to lib/scripts/.',
+        };
+      },
+    },
+    {
+      name: 'nexus_oob_status',
+      description: 'Read Nexus out-of-band (Interactsh) callback poller status, active callback domain, issued correlation tokens, and recent redacted DNS/HTTP callback hits. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scanId: { type: 'string', description: 'Optional scan id filter' },
+          correlatedOnly: { type: 'boolean', description: 'When true, return only callbacks matched to an issued Nexus token' },
+          limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max events/tokens to return (default 20)' },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        const scanId = args && typeof args.scanId === 'string' ? args.scanId.trim().slice(0, 120) : '';
+        const correlatedOnly = Boolean(args && args.correlatedOnly);
+        const limit = Math.max(1, Math.min(50, Number(args && args.limit) || 20));
+        const poller = interactshPoller ? interactshPoller.status() : { running: false, binaryAvailable: false, domain: null };
+        return {
+          ok: true,
+          poller: {
+            running: Boolean(poller.running),
+            binaryAvailable: Boolean(poller.binaryAvailable),
+            activeDomain: poller.domain || poller.activeDomain || null,
+            server: poller.server || null,
+            startedAt: poller.startedAt || null,
+          },
+          summary: oobInbox.summary(),
+          events: oobInbox.listEvents({ scanId, correlatedOnly, limit }),
+          tokens: oobInbox.listTokens({ scanId, limit }),
+        };
+      },
+    },
+    {
+      name: 'nexus_playbooks',
+      description: 'Generate deterministic $0-token verification playbooks and surface focus chains for a completed Nexus scan, automatically respecting active program exclusions. Read-only.',
+      readOnly: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scanId: { type: 'string', description: 'Scan id (optional; defaults to newest scan)' },
+          focus: { type: 'string', description: 'Optional focus hint (gaps, auth-bola, business-logic, verify-candidates)' },
+        },
+        additionalProperties: false,
+      },
+      handler: async (args) => {
+        let scanId = args && typeof args.scanId === 'string' ? args.scanId.trim() : '';
+        const focus = args && typeof args.focus === 'string' && args.focus.trim() ? args.focus.trim().slice(0, 40) : 'auth-bola';
+        if (!scanId) {
+          const recent = store.listScans(1);
+          if (recent && recent[0] && recent[0].id) scanId = String(recent[0].id);
+        }
+        if (!scanId) throw toolError('SCAN_NOT_FOUND', 'no scans available in Nexus ledger');
+        const scan = store.getScan(scanId);
+        if (!scan) throw toolError('SCAN_NOT_FOUND', `unknown scan ${scanId}`);
+        const target = store.getTarget(scan.target_id);
+        const coverage = await scanCoverageLedger(scanId);
+        const surface = buildScanSurfacePayload(scanId, { limit: 80 });
+        const candidates = candidatesPayload(scanId, 50);
+        const profile = buildTargetProfilePayload({ scanId });
+        const activeProgram = profile ? profile.program : null;
+        const bundle = artexClient.buildHandoffBundle({
+          scan,
+          target,
+          coverage,
+          surface,
+          candidates,
+          scope: profile ? profile.scope : null,
+          program: activeProgram,
+          programConstraints: buildProgramConstraintsNote(activeProgram),
+          architecture: profile ? profile.architecture : null,
+          focus,
+        });
+        return {
+          ok: true,
+          scanId,
+          ...generatePlaybooks(bundle),
         };
       },
     },
