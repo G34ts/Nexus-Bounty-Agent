@@ -1,0 +1,32 @@
+{
+ "schema": 1,
+ "source": "hackerone:northern-tech",
+ "importedAt": "2026-12-02T08:52:23.942Z",
+ "enforced": true,
+ "entries": [
+  {
+   "raw": "CFEngine Enterprise",
+   "type": "EXECUTABLE",
+   "scannable": false,
+   "scheme": null,
+   "host": "cfengine enterprise",
+   "path": "",
+   "wildcard": false,
+   "bounty": true,
+   "severity": null,
+   "instruction": "Follow our getting started tutorial to set up CFEngine Enterprise locally / on a VM for testing; https://docs.cfengine.com/docs/3.24/getting-started.html"
+  },
+  {
+   "raw": "staging.hosted.mender.io",
+   "type": "URL",
+   "scannable": true,
+   "scheme": "https",
+   "host": "staging.hosted.mender.io",
+   "path": "",
+   "wildcard": false,
+   "bounty": true,
+   "severity": null,
+   "instruction": "This is our staging instance (not production). Self sign-up is available."
+  }
+ ]
+}

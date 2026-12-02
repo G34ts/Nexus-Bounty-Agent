@@ -1,0 +1,466 @@
+{
+  "version": 1,
+  "name": "Vimeo",
+  "slug": "vimeo",
+  "generatedAt": "2026-12-01T07:45:09.904Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "*.cloud.vimeo.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "*.magisto.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "*.vhx.tv",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "*.vimeo.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "1491791513",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "425194759",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "486781045",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "493086499",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "VHX Branded Customer Android Apps",
+        "type": "OTHER"
+      },
+      {
+        "host": "VHX Branded Customer Roku Apps",
+        "type": "OTHER"
+      },
+      {
+        "host": "VHX Branded Customer iOS Apps",
+        "type": "OTHER"
+      },
+      {
+        "host": "api.vhx.tv",
+        "type": "URL"
+      },
+      {
+        "host": "api.vimeo.com",
+        "type": "URL"
+      },
+      {
+        "host": "applause1.magisto.com",
+        "type": "URL"
+      },
+      {
+        "host": "channelstore.roku.com/details/48061/vhx",
+        "type": "URL"
+      },
+      {
+        "host": "checkout.vimeo.com",
+        "type": "URL"
+      },
+      {
+        "host": "com.magisto",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "com.vimeo.android.videoapp",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "com.vimeocreate.videoeditor.moviemaker",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "embed.vhx.tv",
+        "type": "URL"
+      },
+      {
+        "host": "http://vimeo.com/api",
+        "type": "URL"
+      },
+      {
+        "host": "http://vimeo.com/create",
+        "type": "URL"
+      },
+      {
+        "host": "http://vimeo.com/ondemand",
+        "type": "URL"
+      },
+      {
+        "host": "magisto.com,www.magisto.com",
+        "type": "URL"
+      },
+      {
+        "host": "player.vimeo.com",
+        "type": "URL"
+      },
+      {
+        "host": "staging.magisto.com",
+        "type": "URL"
+      },
+      {
+        "host": "vhx.tv",
+        "type": "URL"
+      },
+      {
+        "host": "vimeo.magisto.com",
+        "type": "URL"
+      },
+      {
+        "host": "vimeopro.com",
+        "type": "URL"
+      },
+      {
+        "host": "www.vimeo.com",
+        "type": "URL"
+      },
+      {
+        "host": "api.vimeo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "www.vimeo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "player.vimeo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "checkout.vimeo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "api.vhx.tv",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "embed.vhx.tv",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "vhx.tv",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "vimeopro.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "applause1.magisto.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "staging.magisto.com",
+        "type": "DOMAIN"
+      }
+    ],
+    "references": [
+      "hackerone.com"
+    ],
+    "primaryAsset": "vimeo.com",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [
+    {
+      "id": "third_party",
+      "label": "No third-party or customer compromise"
+    }
+  ],
+  "exclusions": [],
+  "report": {
+    "sections": [
+      "Affected target, feature, or URL",
+      "Description of problem",
+      "Impact of the issue",
+      "Steps to reproduce",
+      "Proof of Concept",
+      "Is knowledge of this issue currently public?"
+    ],
+    "videoRequired": false,
+    "cvss": false,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 5,
+      "maxEndpoints": 60,
+      "timeoutMinutes": 45,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos,brute-force,fuzzing",
+      "includeTags": "access-control,api,recon",
+      "libraryClasses": [
+        "API",
+        "CVE library",
+        "Business logic"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,xxe,ssti",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "csp-weakness-audit",
+      "default-creds",
+      "directory-listing",
+      "family-host-header",
+      "family-open-redirect",
+      "host-header-injection",
+      "host-header-routing",
+      "oauth-redirect",
+      "open-redirect",
+      "open-redirect-param-scan",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "reset-poisoning",
+      "security-headers",
+      "sri-missing"
+    ],
+    "reportGate": {
+      "excludedClasses": [],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Affected target, feature, or URL",
+        "Description of problem",
+        "Impact of the issue",
+        "Steps to reproduce",
+        "Proof of Concept",
+        "Is knowledge of this issue currently public?"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "cors-misconfig",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "source-map-exposure",
+      "secret-in-js",
+      "api-key-leak",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "xss-reflect",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "403-bypass",
+      "api-auth-missing",
+      "bfla-method-version",
+      "idor-numeric",
+      "mass-assignment",
+      "jwt-none",
+      "jwt-alg-confusion",
+      "cve-inventory"
+    ],
+    "libraryCount": 27
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: cloud.vimeo.com. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Affected target, feature, or URL · Description of problem · Impact of the issue · Steps to reproduce · Proof of Concept · Is knowledge of this issue currently public?.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [
+    "No out-of-scope class was detected; the report gate will only apply the generic HackerOne list."
+  ],
+  "platform": "hackerone",
+  "sourceUrl": "https://hackerone.com/vimeo",
+  "outOfScope": {
+    "hosts": [
+      "*.boost.livestream.com",
+      "*.cdn.magisto.com",
+      "*.dev.magisto.com",
+      "*.email.vimeo.com",
+      "*.livestream.com",
+      "*.new.livestream.com",
+      "*.test.magisto.com",
+      "*.wibbitz.com",
+      "*.wirewax.app",
+      "*.wirewax.com",
+      "applause2.magisto.com",
+      "billing-account.vimeo.com",
+      "com.livestream.livestream",
+      "delta.magisto.com",
+      "donations.livestream.com",
+      "epsilon.magisto.com",
+      "eta.magisto.com",
+      "gamma.magisto.com",
+      "help.livestream.com",
+      "int001.vimeo.magisto.com",
+      "int002.vimeo.magisto.com",
+      "int003.vimeo.magisto.com",
+      "int004.vimeo.magisto.com",
+      "int005vimeo.magisto.com",
+      "blog.livestream.com",
+      "livestreamapis.com",
+      "omega.magisto.com",
+      "publishing-api.livestream.com",
+      "static.intercast-livestream.com",
+      "status.livestream.com",
+      "store.livestream.com",
+      "tv.vhx",
+      "vimeo.atlassian.net",
+      "www.livestream.com",
+      "community.vhx.tv"
+    ],
+    "shadowedWildcards": [],
+    "paths": [
+      "www.magisto.com/blog",
+      "livestream.com/blog",
+      "blog.livestream.com"
+    ],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "brute_force",
+      "rate_limit",
+      "clickjacking",
+      "open_redirect",
+      "host_header_injection",
+      "self_xss",
+      "security_headers",
+      "social_engineering",
+      "spam"
+    ],
+    "notes": [
+      "*.boost.livestream.com,boost.livestream.com — This is a 3rd party (AMP.LIVE).",
+      "*.cdn.magisto.com — This domain is out-of-scope for testing and bounty effective 6/26/2020 11:30 EDT",
+      "*.dev.magisto.com",
+      "*.email.vimeo.com — 3rd party",
+      "*.livestream.com",
+      "*.new.livestream.com",
+      "*.test.magisto.com",
+      "*.wibbitz.com — Do not perform any testing on these assets.",
+      "*.wirewax.app — Do not perform any testing on these assets.",
+      "*.wirewax.com — Do not perform any testing on these assets.",
+      "935740658 — The base VHX app is no longer in scope as of 3/15/2019. Please test on branded apps.",
+      "All — No MS versions will be accepted.",
+      "Any previously owned/sold hardware — The hardware side of Livestream has been sold to a non-Vimeo company. Even though we have integrations with much of it still, we can not tak",
+      "Livestream software (Producer, Studio) — Out of scope: any attacks of the install process, that require additional configuration files, dll, etc that are put onto the machine via vi",
+      "applause2.magisto.com",
+      "billing-account.vimeo.com",
+      "com.livestream.livestream",
+      "delta.magisto.com",
+      "donations.livestream.com",
+      "epsilon.magisto.com",
+      "eta.magisto.com",
+      "gamma.magisto.com",
+      "help.livestream.com — This is Zendesk, 3rd party.",
+      "http://www.magisto.com/blog",
+      "int001.vimeo.magisto.com",
+      "int002.vimeo.magisto.com",
+      "int003.vimeo.magisto.com",
+      "int004.vimeo.magisto.com",
+      "int005vimeo.magisto.com",
+      "livestream.com/blog, *.livestream.com/blog, blog.livestream.com — WPEngine requires a different contract if you include it on a bug bounty program",
+      "Fetched policy did not enumerate excluded vuln classes; the classes list is a conservative low-signal default - confirm on the live policy before relying on it.",
+      "3rd-party managed subdomains of *.vimeo.com / *.magisto.com are out of scope; do not test them even if reachable.",
+      "VHX issue is valid only if it affects EVERY site (not a single-customer configured site).",
+      "VHX branded iOS/Android/Roku apps: vulnerability must affect ANY/ALL branded apps, not one customer app.",
+      "checkout.vimeo.com: only Vimeo-controlled aspects (content, S3 permissions, CDN headers) are in scope.",
+      "Livestream hardware (sold to non-Vimeo company) and Producer/Studio install process are out of scope.",
+      "No MS versions accepted.",
+      "vhx.tv homepage redirects to ott.vimeo.com - submit VHX-specific reports to the VHX program."
+    ]
+  },
+  "artexSettings": {
+    "focus": "auth-bola",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "STRICTLY OUT OF SCOPE HOSTS (NEVER TOUCH): *.boost.livestream.com, *.cdn.magisto.com, *.dev.magisto.com, *.email.vimeo.com, *.livestream.com, *.new.livestream.com, *.test.magisto.com, *.wibbitz.com, *.wirewax.app, *.wirewax.com, applause2.magisto.com, billing-",
+      "STRICTLY OUT OF SCOPE PATHS (NEVER TOUCH): www.magisto.com/blog",
+      "Program prohibitions: No third-party or customer compromise",
+      "STRICTLY OUT OF SCOPE: all *.livestream.com assets, livestreamapis.com, sold Livestream hardware, and Livestream Producer/Studio install-process attacks.",
+      "STRICTLY OUT OF SCOPE: 3rd-party managed hosts - help.livestream.com (Zendesk), store.livestream.com (Shopify), blog.livestream.com (WPEngine), vimeo.atlassian.net, *.wirewax.app, *.wirewax.com, *.wibbitz.com, *.boost.livestream.com (AMP.LIVE).",
+      "STRICTLY OUT OF SCOPE: *.email.vimeo.com, billing-account.vimeo.com, community.vhx.tv, tv.vhx, *.cdn.magisto.com, *.dev.magisto.com, *.test.magisto.com, applause2/delta/epsilon/eta/gamma/omega.magisto.com, int001-004.vimeo.magisto.com, int005vimeo.magisto.com.",
+      "Do NOT sweep wildcard subdomains: stay on the exact in-scope hosts listed; no parent-wildcard enumeration.",
+      "VHX findings must affect EVERY site / ALL branded apps, not a single-customer configured site or app.",
+      "checkout.vimeo.com: limit to Vimeo-controlled aspects (content, S3 permissions, CDN headers).",
+      "No DoS, brute-force/rate-limit abuse, spam, social engineering, or physical attacks.",
+      "No MS versions accepted."
+    ],
+    "goalAddendum": "Focus on auth/BOLA/access-control and business-logic flaws in the Vimeo and VHX APIs (api.vimeo.com, api.vhx.tv, embed.vhx.tv). Keep testing strictly on the listed exact hosts; do not enumerate or touch wildcard subdomains, 3rd-party managed assets, Livestream, or single-customer VHX sites. | STRICT OUT OF SCOPE: *.boost.livestream.com, *.cdn.magisto.com, *.dev.magisto.com, *.email.vimeo.com, *.livestream.com, *.new.livestream.com, *.test.magisto.com, *.wibbitz.com, *.wirewax.app, *.wirewax.com, applause2.magisto.com, billing-account.vimeo.com, com.livestream.livestream, delta.magisto.com, donations.livestream.com, epsilon.magisto.com, eta.magisto.com, gamma.magisto.com, help.livestream.com, int001.vimeo.magisto.com, int002.vimeo.magisto.com, int003.vimeo.magisto.com, int004.vimeo.magisto.com, int005vimeo.magisto.com, blog.livestream.com, livestreamapis.com, omega.magisto.com, publishing-api.livestream.com, static.intercast-livestream.com, status.livestream.com, store.livestream.com, t"
+  }
+}

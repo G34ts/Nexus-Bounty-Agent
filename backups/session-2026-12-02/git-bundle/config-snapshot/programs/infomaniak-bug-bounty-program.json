@@ -1,0 +1,525 @@
+{
+  "version": 1,
+  "name": "Infomaniak Bug Bounty program",
+  "slug": "infomaniak-bug-bounty-program",
+  "generatedAt": "2026-11-26T04:45:53.482Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "login.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "manager.infomaniak.com/v3/*",
+        "type": "URL"
+      },
+      {
+        "host": "shop.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "ksuite.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "*.kdrive.infomaniak.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "swiss-backup*.infomaniak.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "www.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "api.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "*.kchat.infomaniak.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "calendar.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "chk.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "contacts.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "etickets.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "kmeet.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "kpaste.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "mail.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "player-radio.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "storage*.infomaniak.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "sync.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "swisstransfer.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "vod.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "*.vod2.infomaniak.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "welcome.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "www.swisstransfer.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "euria.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "kdrive.infomaniak.com/app/*/preview/*",
+        "type": "URL"
+      },
+      {
+        "host": "kdrive.infomaniak.com/app/office*/*",
+        "type": "URL"
+      },
+      {
+        "host": "ksuite.infomaniak.com/*/kdrive/*/preview/*",
+        "type": "URL"
+      },
+      {
+        "host": "infomaniak.events",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "hosting-ik.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "ix2smbdyjt.infomaniak.site",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "5k8vrbdyje.infomaniak.site",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "fv3lfbdyjh.infomaniak.site",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "l75pvbdyjo.infomaniak.site",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "*.infomaniak.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "manager.infomaniak.com/*proxy*",
+        "type": "URL"
+      },
+      {
+        "host": "api.pub1.infomaniak.cloud",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "api.pub2.infomaniak.cloud",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "s3.gva2.infomaniak.cloud",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "s3.gva1.infomaniak.cloud",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "manager.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "kdrive.infomaniak.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "kchat.infomaniak.com",
+        "type": "DOMAIN"
+      }
+    ],
+    "references": [
+      "yeswehack.com",
+      "play.google.com",
+      "apps.apple.com"
+    ],
+    "primaryAsset": "infomaniak.com",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": true,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": true
+  },
+  "prohibitions": [
+    {
+      "id": "social",
+      "label": "No social engineering"
+    }
+  ],
+  "exclusions": [
+    {
+      "id": "clickjacking",
+      "label": "Clickjacking without a sensitive action"
+    },
+    {
+      "id": "csrf",
+      "label": "CSRF on unauthenticated or low-impact forms"
+    },
+    {
+      "id": "version_disclosure",
+      "label": "Version disclosure, banners or descriptive errors"
+    },
+    {
+      "id": "open_redirect",
+      "label": "Open redirect without additional impact"
+    },
+    {
+      "id": "csv_injection",
+      "label": "CSV injection"
+    },
+    {
+      "id": "rate_limit",
+      "label": "Rate-limiting reports"
+    },
+    {
+      "id": "email_auth",
+      "label": "SPF / DKIM / DMARC"
+    },
+    {
+      "id": "tabnabbing",
+      "label": "Tabnabbing"
+    },
+    {
+      "id": "content_spoofing",
+      "label": "Content spoofing / text injection"
+    },
+    {
+      "id": "self_xss",
+      "label": "Self-XSS"
+    },
+    {
+      "id": "dos",
+      "label": "Denial of service"
+    },
+    {
+      "id": "social",
+      "label": "Social engineering"
+    },
+    {
+      "id": "physical",
+      "label": "Physical attacks"
+    },
+    {
+      "id": "subdomain_takeover",
+      "label": "Subdomain takeover"
+    }
+  ],
+  "report": {
+    "sections": [
+      "Remediation"
+    ],
+    "videoRequired": false,
+    "cvss": true,
+    "safeHarbor": false,
+    "disclosureRestricted": true,
+    "duplicatePolicy": true,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 5,
+      "maxEndpoints": 50,
+      "timeoutMinutes": 45,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 900,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos",
+      "includeTags": "access-control,recon",
+      "libraryClasses": [
+        "API",
+        "Business logic",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,xxe,ssti,deser,jwt,graphql,bypass_403,cloud_meta",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "api-verbose-errors",
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "cors-misconfig",
+      "csrf-token-absent",
+      "default-creds",
+      "directory-listing",
+      "family-cors",
+      "family-open-redirect",
+      "family-xss",
+      "host-header-injection",
+      "oauth-redirect",
+      "open-redirect",
+      "open-redirect-param-scan",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "security-headers",
+      "stored-xss-review",
+      "upload-stored-xss",
+      "xss-reflect"
+    ],
+    "reportGate": {
+      "excludedClasses": [
+        "clickjacking",
+        "content_spoofing",
+        "csrf",
+        "csv_injection",
+        "dos",
+        "email_auth",
+        "open_redirect",
+        "physical",
+        "rate_limit",
+        "self_xss",
+        "social",
+        "subdomain_takeover",
+        "tabnabbing",
+        "version_disclosure"
+      ],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Remediation"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "source-map-exposure",
+      "secret-in-js",
+      "api-key-leak",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "403-bypass",
+      "api-auth-missing",
+      "bfla-method-version",
+      "idor-numeric",
+      "mass-assignment",
+      "jwt-none",
+      "jwt-alg-confusion",
+      "cve-inventory"
+    ],
+    "libraryCount": 25
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: login.infomaniak.com. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Remediation.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [],
+  "platform": "yeswehack",
+  "sourceUrl": "https://yeswehack.com/programs/infomaniak-bug-bounty-program",
+  "outOfScope": {
+    "hosts": [
+      "ov-xx.infomaniak.ch",
+      "od-xx.infomaniak.ch",
+      "drive.infomaniak.com",
+      "*.ftp.infomaniak.com",
+      "*.vps.infomaniak.com",
+      "*.myd.infomaniak.com",
+      "*.jcloud.ik-server.com",
+      "*.jpc.infomaniak.com",
+      "*.jpe.infomaniak.com",
+      "s3.pub",
+      "*.dbaas.infomaniak.cloud",
+      "acronis.infomaniak.com"
+    ],
+    "shadowedWildcards": [],
+    "paths": [
+      "drive.infomaniak.com/app/office/:folder:/:file:",
+      "/get-tickets-infos",
+      "storage*.infomaniak.com/newsletter/thumbnails/*"
+    ],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "clickjacking",
+      "csrf",
+      "version_disclosure",
+      "open_redirect",
+      "csv_injection",
+      "rate_limit",
+      "email_auth",
+      "tabnabbing",
+      "content_spoofing",
+      "self_xss",
+      "physical",
+      "subdomain_takeover"
+    ],
+    "notes": [
+      "infomaniak.cloud, infomaniak.com excluded for all OTHER subdomains — only explicitly named in-scope hosts (login.infomaniak.com, manager.infomaniak.com, shop.infomaniak.com, ksuite.infomaniak.com, www.infomaniak.com, api.infomaniak.com, cal",
+      "Assets not listed in the in scope section are to be considered as out of the scope of this program and won't be eligible for reward",
+      "We do not manage Open Stack dashboard which is therefore out of scope",
+      "ov-XX.infomaniak.ch and od-XX.infomaniak.ch sub domains",
+      "This domain https://drive.infomaniak.com/app/office/:folder:/:file: is out of scope. This is only office application, an external app to open MS office documents.",
+      "FTP credentials from our customers, like *.ftp.infomaniak.com",
+      "VPS instances from our customers, like *.vps.infomaniak.com",
+      "MySQL credentials from our customers, like *.myd.infomaniak.com",
+      "Jelastic subdomains : *.jcloud.ik-server.com, *.jpc.infomaniak.com, *.jpe.infomaniak.com",
+      "User email verification",
+      "Websocket IPS-public credentials (MQTT, info-mq, IPS_RABBIT, ips-public). Public identifiers that do not allow access to information outside the scope of the user's profile.",
+      "S3 credentials from our customers, like s3.pub*.infomaniak.cloud",
+      "Database service instances from customers, like *.dbaas.infomaniak.cloud",
+      "acronis.infomaniak.com",
+      "Partner program: pages about finding partner and sending offer, and reports about data already public on the partner directory are not eligible. Missing authorization on partner-program routes exposing private data remains in scope.",
+      "storage*.infomaniak.com/newsletter/thumbnails/*",
+      "Information returned by /get-tickets-infos (including organizer, event_name, event_date, command_date, and masked email) is out of scope",
+      "Moving or copying calendar events / contacts between containers by read-write collaborators (intended behavior)",
+      "Infomaniak Mirror Server",
+      "HTML Injection in emails",
+      "Sandboxed XSS without working PoC",
+      "Tabnabbing",
+      "Missing cookie flags",
+      "Content/Text injections",
+      "Mixed content warnings",
+      "Clickjacking/UI redressing",
+      "Denial of Service (DoS) attacks",
+      "Known CVEs without working PoC",
+      "Open ports without real security impact",
+      "Social engineering of staff or contractors",
+      "Presence of autocomplete attribute on web forms",
+      "Parent wildcards *.infomaniak.com and *.infomaniak.cloud are NOT blanket out of scope; only explicitly named hosts are in scope (exact-host allowlist). Do NOT add these parents to outOfScope.hosts as they cover in-scope named hosts.",
+      "Assets not listed in the in-scope section are considered out of scope and are not eligible for reward.",
+      "s3.pub*.infomaniak.cloud, FTP/VPS/MySQL customer instances, Jelastic, OpenStack dashboard, and acronis.infomaniak.com are excluded.",
+      "drive.infomaniak.com/app/office/:folder:/:file: is out of scope (external MS Office viewer app).",
+      "Information returned by /get-tickets-infos (organizer, event_name, event_date, command_date, masked email) is out of scope.",
+      "CORS only counts with a working PoC reading authenticated victim data (200 response, cookie-based auth) from an attacker-controlled origin.",
+      "No DoS, no aggressive/high-volume automated scanning, no data leakage/deletion, no vulnerability disclosure.",
+      "High-entropy identifier guessing (UUID/token brute force on public links) is not eligible; blind SSRF and subdomain takeover need a full working PoC."
+    ]
+  },
+  "artexSettings": {
+    "focus": "auth-bola",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "STRICTLY OUT OF SCOPE HOSTS (NEVER TOUCH): ov-xx.infomaniak.ch, od-xx.infomaniak.ch, drive.infomaniak.com, *.ftp.infomaniak.com, *.vps.infomaniak.com, *.myd.infomaniak.com, *.jcloud.ik-server.com, *.jpc.infomaniak.com, *.jpe.infomaniak.com, s3.pub, *.dbaas.inf",
+      "EXACT-HOST-ONLY: infomaniak.cloud, infomaniak.com is out of scope EXCEPT explicitly named in-scope hosts (https://login.infomaniak.com)",
+      "STRICTLY OUT OF SCOPE PATHS (NEVER TOUCH): drive.infomaniak.com/app/office/:folder:/:file:, /get-tickets-infos",
+      "Program prohibitions: No social engineering",
+      "Excluded vulnerability classes (do not report): clickjacking, csrf, version_disclosure, open_redirect, csv_injection, rate_limit, email_auth, tabnabbing, content_spoofing, self_xss, dos, social, physical, subdomain_takeover",
+      "Required program headers: User-Agent: Infomaniak-YWH-Bugbounty/<YWH-username>",
+      "STRICTLY OUT OF SCOPE hosts: ov-xx.infomaniak.ch, od-xx.infomaniak.ch, drive.infomaniak.com, *.ftp.infomaniak.com, *.vps.infomaniak.com, *.myd.infomaniak.com, *.jcloud.ik-server.com, *.jpc.infomaniak.com, *.jpe.infomaniak.com, *.dbaas.infomaniak.cloud, acronis",
+      "STRICTLY OUT OF SCOPE paths: drive.infomaniak.com/app/office/:folder:/:file:, /get-tickets-infos, storage*.infomaniak.com/newsletter/thumbnails/*.",
+      "Only explicitly named hosts are in scope; never brute-force or enumerate other subdomains of *.infomaniak.com or *.infomaniak.cloud.",
+      "No DoS, no high-volume/fuzzing traffic, no data exfiltration, manipulation, or deletion; do not copy or disclose any user data.",
+      "Excluded (non-qualifying) classes: clickjacking/UI-redressing, low-severity/unauthenticated CSRF, version/path/stack disclosure, open redirect via HTTP Host header, CSV injection, rate-limiting/brute-force/captcha, SPF/DKIM/DMARC, tabnabbing, self-XSS, content",
+      "CORS is in scope only with a working PoC that reads authenticated victim data from an attacker-controlled origin; blind SSRF and high-entropy ID guessing are not eligible.",
+      "AI (euria) scope is limited to impacting OTHER users (model poisoning/history bypass); attacker-only AI prompt/output issues and system-prompt disclosure are NOT eligible.",
+      "Mobile/desktop app: only remotely exploitable issues; no local-access, jailbreak/root, or unofficial-app scenarios."
+    ],
+    "goalAddendum": "Prioritize IDOR / broken object-level authorization, horizontal & vertical privilege escalation, and authentication bypass on the named in-scope hosts (especially login.infomaniak.com, manager.infomaniak.com, api.infomaniak.com, kdrive/ksuite). Every candidate must be reproduced live with a working PoC demonstrating real impact on other users or private data; report only qualifying classes, and stop at the exact-host allowlist boundary. | STRICT OUT OF SCOPE: ov-xx.infomaniak.ch, od-xx.infomaniak.ch, drive.infomaniak.com, *.ftp.infomaniak.com, *.vps.infomaniak.com, *.myd.infomaniak.com, *.jcloud.ik-server.com, *.jpc.infomaniak.com, *.jpe.infomaniak.com, s3.pub, *.dbaas.infomaniak.cloud, acronis.infomaniak.com"
+  }
+}
