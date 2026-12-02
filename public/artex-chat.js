@@ -1718,6 +1718,7 @@
     const rate = Number(wd.tokensPerMin) || 0;
     const rateTxt = rate >= 1000 ? `${(rate / 1000).toFixed(1)}k tok/m` : (rate > 0 ? `${rate} tok/m` : 'idle');
     const stalled = Array.isArray(wd.stalledWorkers) ? wd.stalledWorkers : [];
+    const overbudget = Array.isArray(wd.overbudgetWorkers) ? wd.overbudgetWorkers : [];
     if (wd.concluding) {
       el.textContent = `FLUSHING (${wd.concludeRemainingSec || 90}s) · ${rateTxt}`;
       el.style.color = '#38bdf8';
@@ -1727,6 +1728,11 @@
       el.textContent = `STALLED (${stalled.length}) · ${rateTxt}`;
       el.style.color = 'var(--warn, #f5b942)';
       el.title = stalled.map((w) => `${w.session}: ${w.toolCalls} tool calls without progress`).join('\n');
+      if (concludeBtn) concludeBtn.classList.add('artex-pill-btn--warn');
+    } else if (overbudget.length) {
+      el.textContent = `OVERBUDGET (${overbudget.length}) · ${rateTxt}`;
+      el.style.color = 'var(--warn, #f5b942)';
+      el.title = overbudget.map((w) => `${w.session}: ${w.totalCalls} total tool calls (click Flush & pause to wrap up)`).join('\n');
       if (concludeBtn) concludeBtn.classList.add('artex-pill-btn--warn');
     } else {
       el.textContent = wd.budgetPct ? `${rateTxt} · ${wd.budgetPct}%` : rateTxt;

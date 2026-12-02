@@ -5632,7 +5632,21 @@ app.get('/api/scans/:id/artex-bundle', asyncRoute(async (req, res) => {
 
 app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
   const defaultTimeout = Number(process.env.ARTEX_TASK_TIMEOUT_SECONDS) || 14400;
-  const { scanId, focus = '', goal = '', pushAssets = true, timeoutSeconds, programSlug = '', programConstraints = '', llmProfileIds = null, llmRotate = null, previousScanId = '' } = req.body || {};
+  const {
+    scanId,
+    focus = '',
+    goal = '',
+    pushAssets = true,
+    timeoutSeconds,
+    programSlug = '',
+    programConstraints = '',
+    sprintFocus = '',
+    targetGate = false,
+    roles = null,
+    llmProfileIds = null,
+    llmRotate = null,
+    previousScanId = '',
+  } = req.body || {};
   if (!scanId || typeof scanId !== 'string') {
     return res.status(400).json({ ok: false, error: 'INVALID_SCAN_ID' });
   }
@@ -5671,6 +5685,7 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
     program: activeProgram,
     architecture: profile ? profile.architecture : null,
     programConstraints: resolvedProgramNote,
+    sprintFocus: typeof sprintFocus === 'string' ? sprintFocus.trim().slice(0, 400) : '',
     focus: effectiveFocus,
   });
   const taskName = `Nexus: ${bundle.scan.target} (${effectiveFocus})`;
@@ -5679,6 +5694,7 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
     ...(activeProgram ? [`Program: ${activeProgram.name}${activeProgram.platform ? ` (${activeProgram.platform})` : ''}`] : []),
     `Coverage: ${bundle.scan.headline || 'n/a'}`,
     `Untested gaps (${bundle.gaps.untested.length}): ${bundle.gaps.untested.slice(0, 12).join(', ') || 'none'}`,
+    ...(typeof sprintFocus === 'string' && sprintFocus.trim() ? [`Sprint pin: ${sprintFocus.trim().slice(0, 300)}`] : []),
     ...(resolvedProgramNote ? [`Program rules: ${resolvedProgramNote}`] : []),
   ].join('\n');
 
@@ -5687,6 +5703,7 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
     description: taskDescription,
     goal: String(goal || '').trim() || bundle.goal,
     timeoutSeconds: effectiveTimeout,
+    targetGate: Boolean(targetGate),
     llmProfileIds: Array.isArray(llmProfileIds) ? llmProfileIds : null,
     llmRotate: typeof llmRotate === 'boolean' ? llmRotate : null,
   });
@@ -5841,6 +5858,39 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
     }
   }
 
+  /* 4. Opt-in authenticated 2-account Roles JSON -> ARTEX encrypted task_credentials
+        (in-memory transit only; raw cookies/tokens are never logged or saved to SQLite). */
+  let credentialsPushed = 0;
+  if (taskId && Array.isArray(roles) && roles.length && typeof artexUpstream.addTaskCredential === 'function') {
+    for (const role of roles.slice(0, 6)) {
+      if (!role || typeof role !== 'object') continue;
+      const roleName = String(role.name || role.username || role.role || '').trim().slice(0, 120);
+      const authParts = [];
+      if (role.password) authParts.push(String(role.password));
+      if (role.cookie) authParts.push(`Cookie: ${String(role.cookie)}`);
+      if (role.authorization) authParts.push(`Authorization: ${String(role.authorization)}`);
+      if (role.token) authParts.push(`Bearer ${String(role.token)}`);
+      if (role.header && typeof role.header === 'string') authParts.push(role.header);
+      if (role.headers && typeof role.headers === 'object') {
+        for (const [hk, hv] of Object.entries(role.headers)) {
+          if (hk && hv) authParts.push(`${hk}: ${hv}`);
+        }
+      }
+      const secretVal = authParts.join('\n').trim();
+      if (!roleName || !secretVal) continue;
+      try {
+        const cr = await artexUpstream.addTaskCredential(taskId, {
+          domain: String(role.domain || bundle.scan.target || '').trim().slice(0, 200),
+          username: roleName,
+          password: secretVal,
+          source: 'nexus-roles',
+          note: `Nexus role "${roleName}" for authenticated access-control testing`,
+        });
+        if (cr && cr.ok) credentialsPushed += 1;
+      } catch (_) { /* best effort; never log raw secret */ }
+    }
+  }
+
   const link = artexClient.saveLink({
     scanId: scan.id,
     taskId,
@@ -5864,6 +5914,8 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
       assetsFilteredOut,
       scopeEntriesPushed,
       constraintsPushed,
+      credentialsPushed,
+      targetGate: Boolean(targetGate),
       assetPushError,
     });
   } catch (_) { /* best effort */ }
@@ -5877,6 +5929,7 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
     assetsFilteredOut,
     scopeEntriesPushed,
     constraintsPushed,
+    credentialsPushed,
     assetPushError,
   });
 }));

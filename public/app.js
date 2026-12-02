@@ -1992,6 +1992,22 @@ const PAGES = {
         || (state.program && state.program.artex && state.program.artex.goalAddendum)
         || localStorage.getItem('nexus.programArtexGoal')
         || '';
+      const sprintFocus = ($('artex-sprint-focus') && $('artex-sprint-focus').value || '').trim();
+      const targetGate = Boolean($('artex-target-gate') && $('artex-target-gate').checked);
+      const pushRoles = Boolean($('artex-push-roles') && $('artex-push-roles').checked);
+      let rolesPayload = null;
+      if (pushRoles) {
+        const rawRoles = ($('roles') && $('roles').value || '').trim();
+        if (rawRoles) {
+          try {
+            const parsed = JSON.parse(rawRoles);
+            if (Array.isArray(parsed) && parsed.length) rolesPayload = parsed.slice(0, 6);
+          } catch (_) {
+            toast('Roles JSON is invalid — fix it on Scope Intake before pushing credentials.', true);
+            return;
+          }
+        }
+      }
       const res = await fetch('/api/artex/handoff', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2000,6 +2016,9 @@ const PAGES = {
           focus,
           pushAssets: true,
           timeoutSeconds,
+          targetGate,
+          ...(sprintFocus ? { sprintFocus } : {}),
+          ...(rolesPayload ? { roles: rolesPayload } : {}),
           ...(programSlug ? { programSlug } : {}),
           ...(programConstraints ? { programConstraints } : {}),
         }),
@@ -2011,6 +2030,7 @@ const PAGES = {
         `${body.assetsPushed || 0} asset(s)`,
         body.scopeEntriesPushed ? `${body.scopeEntriesPushed} scope rule(s)` : null,
         body.constraintsPushed ? `${body.constraintsPushed} allow/deny constraint(s)` : null,
+        body.credentialsPushed ? `${body.credentialsPushed} role cred(s)` : null,
         body.assetsFilteredOut ? `${body.assetsFilteredOut} out-of-scope dropped` : null,
       ].filter(Boolean).join(' · ');
       toast(`ARTEX task #${taskId} created (${parts}).`);

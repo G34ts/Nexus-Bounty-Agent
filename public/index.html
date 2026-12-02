@@ -1290,11 +1290,29 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
             <div class="field field--tight">
               <label for="artex-timeout-select">Task timeout</label>
               <select class="input" id="artex-timeout-select">
+                <option value="1800">30 min (tight sprint)</option>
+                <option value="2700">45 min (focused sprint)</option>
+                <option value="3600">1 hour (sprint)</option>
                 <option value="7200">2 hours (quick)</option>
                 <option value="14400" selected>4 hours (recommended)</option>
                 <option value="21600">6 hours (deep scan)</option>
                 <option value="28800">8 hours (extended)</option>
               </select>
+            </div>
+            <div class="field field--tight">
+              <label for="artex-sprint-focus">Subsystem / hypothesis pin (optional)</label>
+              <input class="input" id="artex-sprint-focus" type="text" maxlength="300" autocomplete="off" spellcheck="false"
+                     placeholder="e.g. Only test /api/v2/teams/* &amp; invites on app.example.com" />
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;margin:4px 0 8px">
+              <label class="checkline checkline--compact" for="artex-target-gate" title="Enable ARTEX target_gate to enforce in-scope host boundaries strictly">
+                <input type="checkbox" id="artex-target-gate" checked />
+                <span>Strict target gate</span>
+              </label>
+              <label class="checkline checkline--compact" for="artex-push-roles" title="Push Roles JSON (owner/attacker tokens or cookies) to ARTEX encrypted task_credentials so ARTEX starts authenticated">
+                <input type="checkbox" id="artex-push-roles" />
+                <span>Push Roles JSON to ARTEX credentials</span>
+              </label>
             </div>
             <div class="artex-actions">
               <button class="btn sm" id="btn-artex-preview" type="button">Load coverage</button>
