@@ -200,6 +200,24 @@ function waitHealth(port) {
       && normActs[0].tool === 'nexus_scan_surface'
       && !normActs[0].content.includes('topsecret987654321'));
 
+  const normAppr = artexClient.normalizeApproval({
+    id: 201,
+    task_id: '23',
+    status: 'pending',
+    agent_name: 'work#1 · #1017',
+    tool_name: 'Bash',
+    reason: 'Target api.vault.chiatest.net:443 is not approved for task 23.',
+    tool_input: { command: 'curl -H "Authorization: Bearer supersecretjwt999999" https://api.vault.chiatest.net/graphql' },
+  });
+  check('normalizeApproval maps ARTEX v0.7.0 tool_name, agent_name, reason & redacts command',
+    normAppr
+      && normAppr.id === '201'
+      && normAppr.tool === 'Bash'
+      && normAppr.agent === 'work#1 · #1017'
+      && normAppr.summary.includes('not approved')
+      && normAppr.command.includes('curl')
+      && !normAppr.command.includes('supersecretjwt999999'));
+
   /* -------------------------------------------- 3. Fake ARTEX + live Nexus */
   const ARTEX_TOKEN = 'chat-artex-jwt-999';
   const API_TOKEN = 'chat-nexus-api-888';
@@ -402,6 +420,26 @@ function waitHealth(port) {
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ approvals: list }));
       }
+      if (req.method === 'POST' && url.pathname === '/api/intercept/pending/201/decide') {
+        if (body.decision !== 'allowed' && body.decision !== 'denied') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ error: 'decision must be allowed or denied' }));
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, id: 201, status: body.decision }));
+      }
+      if (req.method === 'POST' && url.pathname === '/api/intercept/pending/202/always-allow') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, id: 202, pinned: true }));
+      }
+      if (req.method === 'POST' && url.pathname === '/api/intercept/pending/batch-decide') {
+        if (body.decision !== 'allowed' && body.decision !== 'denied') {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          return res.end(JSON.stringify({ error: 'decision must be allowed or denied' }));
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, count: (body.ids || []).length, decision: body.decision }));
+      }
       if (req.method === 'POST' && url.pathname === '/api/approvals/apr-1/decision') {
         approvals = approvals.map((a) => (a.id === 'apr-1' ? { ...a, status: body.decision === 'approve' ? 'approved' : 'denied' } : a));
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -577,6 +615,18 @@ function waitHealth(port) {
     const okDecision = await reqJson(nexusPort, 'POST', '/api/artex/approvals/apr-1/decision', { decision: 'approve' }, { 'x-nexus-token': API_TOKEN });
     check('POST /api/artex/approvals/apr-1/decision approves pending gate',
       okDecision.status === 200 && okDecision.json.ok && okDecision.json.decision === 'approve');
+
+    const v07Allow = await reqJson(nexusPort, 'POST', '/api/artex/approvals/201/decision', { decision: 'approve' }, { 'x-nexus-token': API_TOKEN });
+    check('POST /api/artex/approvals/201/decision translates approve -> allowed for ARTEX v0.7.0',
+      v07Allow.status === 200 && v07Allow.json.ok && v07Allow.json.data && v07Allow.json.data.status === 'allowed');
+
+    const v07Always = await reqJson(nexusPort, 'POST', '/api/artex/approvals/202/decision', { decision: 'always-allow' }, { 'x-nexus-token': API_TOKEN });
+    check('POST /api/artex/approvals/202/decision calls native /always-allow endpoint',
+      v07Always.status === 200 && v07Always.json.ok && v07Always.json.data && v07Always.json.data.pinned === true);
+
+    const v07Batch = await reqJson(nexusPort, 'POST', '/api/artex/approvals/batch-decision', { ids: ['201', '202'], decision: 'approve' }, { 'x-nexus-token': API_TOKEN });
+    check('POST /api/artex/approvals/batch-decision sends allowed to ARTEX /batch-decide',
+      v07Batch.status === 200 && v07Batch.json.ok && v07Batch.json.data && v07Batch.json.data.decision === 'allowed' && v07Batch.json.data.count === 2);
 
     const afterApprove = await reqJson(nexusPort, 'GET', '/api/artex/tasks/42/chat');
     check('approved gate no longer appears in pending approvals',

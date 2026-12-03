@@ -19,6 +19,8 @@
       formatCompact,
       setStatus,
       decideApproval,
+      batchDecideApprovals,
+      switchTab,
     } = ctx;
 
   /* ---------------------------------------------- Results tabs renderers */
@@ -393,53 +395,156 @@
     }
   }
 
+  function buildApprovalRow(item) {
+    const row = document.createElement('div');
+    row.className = 'artex-approval-row';
+    row.dataset.approvalId = String(item.id || '');
+
+    const meta = document.createElement('div');
+    meta.className = 'artex-approval-meta';
+
+    const headLine = document.createElement('div');
+    headLine.className = 'artex-approval-head-line';
+    const title = document.createElement('b');
+    title.textContent = `Approval #${item.id}`;
+    headLine.appendChild(title);
+
+    const tool = document.createElement('code');
+    tool.textContent = item.tool || 'action';
+    headLine.appendChild(tool);
+
+    if (item.agent) {
+      const ag = document.createElement('span');
+      ag.className = 'artex-approval-agent';
+      ag.textContent = item.agent;
+      headLine.appendChild(ag);
+    }
+    meta.appendChild(headLine);
+
+    const summary = document.createElement('span');
+    summary.textContent = item.summary || 'Operator decision required in ARTEX.';
+    meta.appendChild(summary);
+
+    if (item.command) {
+      const pre = document.createElement('pre');
+      pre.className = 'artex-approval-cmd';
+      pre.textContent = item.command;
+      meta.appendChild(pre);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'artex-actions';
+    actions.style.marginTop = '0';
+
+    const allowBtn = document.createElement('button');
+    allowBtn.type = 'button';
+    allowBtn.className = 'artex-pill-btn artex-pill-btn--allow';
+    allowBtn.textContent = 'Allow once';
+
+    const alwaysBtn = document.createElement('button');
+    alwaysBtn.type = 'button';
+    alwaysBtn.className = 'artex-pill-btn artex-pill-btn--always';
+    alwaysBtn.title = 'Allow and pin this target/host for the rest of this task';
+    alwaysBtn.textContent = 'Always allow';
+
+    const denyBtn = document.createElement('button');
+    denyBtn.type = 'button';
+    denyBtn.className = 'artex-pill-btn artex-pill-btn--deny';
+    denyBtn.textContent = 'Deny';
+
+    const btns = [allowBtn, alwaysBtn, denyBtn];
+    allowBtn.addEventListener('click', () => decideApproval(item.id, 'approve', btns));
+    alwaysBtn.addEventListener('click', () => decideApproval(item.id, 'always-allow', btns));
+    denyBtn.addEventListener('click', () => decideApproval(item.id, 'deny', btns));
+
+    actions.appendChild(allowBtn);
+    actions.appendChild(alwaysBtn);
+    actions.appendChild(denyBtn);
+    row.appendChild(meta);
+    row.appendChild(actions);
+    return row;
+  }
+
   function renderApprovals(approvals = []) {
     st.currentApprovals = Array.isArray(approvals) ? approvals : [];
+    const count = st.currentApprovals.length;
     const host = byId('artex-chat-approvals');
     const empty = byId('artex-approvals-empty');
     const tabBadge = byId('artex-tab-approvals-n');
-    if (tabBadge) tabBadge.textContent = String(st.currentApprovals.length);
-    if (empty) empty.hidden = st.currentApprovals.length > 0;
+    const tabBtn = document.querySelector('#artex-ws-tabs [data-artex-tab="approvals"]');
+    const banner = byId('artex-approval-banner');
+
+    if (tabBadge) tabBadge.textContent = String(count);
+    if (tabBtn) tabBtn.classList.toggle('is-alert', count > 0);
+    if (empty) empty.hidden = count > 0;
+
+    /* Yellow top alert banner (visible on every tab, matching ARTEX's yellow approval sign) */
+    if (banner) {
+      banner.textContent = '';
+      if (count === 0) {
+        banner.hidden = true;
+      } else {
+        banner.hidden = false;
+        const bHead = document.createElement('div');
+        bHead.className = 'artex-approval-banner-head';
+
+        const bTitle = document.createElement('div');
+        bTitle.className = 'artex-approval-banner-title';
+        const sign = document.createElement('span');
+        sign.className = 'artex-approval-sign';
+        sign.textContent = '⚠';
+        sign.setAttribute('aria-hidden', 'true');
+        const txt = document.createElement('span');
+        txt.textContent = `${count} Approval Request${count === 1 ? '' : 's'} Pending — Worker paused until decided`;
+        bTitle.appendChild(sign);
+        bTitle.appendChild(txt);
+
+        const bActs = document.createElement('div');
+        bActs.className = 'artex-actions';
+        bActs.style.marginTop = '0';
+
+        if (count > 1 && typeof batchDecideApprovals === 'function') {
+          const ids = st.currentApprovals.map((a) => a.id);
+          const allowAllBtn = document.createElement('button');
+          allowAllBtn.type = 'button';
+          allowAllBtn.className = 'artex-pill-btn artex-pill-btn--allow';
+          allowAllBtn.textContent = `Allow all (${count})`;
+          const denyAllBtn = document.createElement('button');
+          denyAllBtn.type = 'button';
+          denyAllBtn.className = 'artex-pill-btn artex-pill-btn--deny';
+          denyAllBtn.textContent = 'Deny all';
+          allowAllBtn.addEventListener('click', () => batchDecideApprovals(ids, 'approve', [allowAllBtn, denyAllBtn]));
+          denyAllBtn.addEventListener('click', () => batchDecideApprovals(ids, 'deny', [allowAllBtn, denyAllBtn]));
+          bActs.appendChild(allowAllBtn);
+          bActs.appendChild(denyAllBtn);
+        }
+
+        if (typeof switchTab === 'function') {
+          const openTabBtn = document.createElement('button');
+          openTabBtn.type = 'button';
+          openTabBtn.className = 'artex-pill-btn';
+          openTabBtn.textContent = 'Approvals tab';
+          openTabBtn.addEventListener('click', () => switchTab('approvals'));
+          bActs.appendChild(openTabBtn);
+        }
+
+        bHead.appendChild(bTitle);
+        bHead.appendChild(bActs);
+        banner.appendChild(bHead);
+
+        const bList = document.createElement('div');
+        bList.className = 'artex-approval-banner-list';
+        for (const item of st.currentApprovals.slice(0, 5)) {
+          bList.appendChild(buildApprovalRow(item));
+        }
+        banner.appendChild(bList);
+      }
+    }
+
     if (!host) return;
     host.textContent = '';
-
     for (const item of st.currentApprovals) {
-      const row = document.createElement('div');
-      row.className = 'artex-approval-row';
-
-      const meta = document.createElement('div');
-      meta.className = 'artex-approval-meta';
-      const title = document.createElement('b');
-      title.textContent = `Pending approval #${item.id} · `;
-      const tool = document.createElement('code');
-      tool.textContent = item.tool || 'action';
-      const summary = document.createElement('span');
-      summary.textContent = item.summary || 'Operator decision required in ARTEX.';
-      meta.appendChild(title);
-      meta.appendChild(tool);
-      meta.appendChild(summary);
-
-      const actions = document.createElement('div');
-      actions.className = 'artex-actions';
-      actions.style.marginTop = '0';
-
-      const approveBtn = document.createElement('button');
-      approveBtn.type = 'button';
-      approveBtn.className = 'artex-pill-btn';
-      approveBtn.textContent = 'Approve';
-      approveBtn.addEventListener('click', () => decideApproval(item.id, 'approve', approveBtn, denyBtn));
-
-      const denyBtn = document.createElement('button');
-      denyBtn.type = 'button';
-      denyBtn.className = 'artex-pill-btn';
-      denyBtn.textContent = 'Deny';
-      denyBtn.addEventListener('click', () => decideApproval(item.id, 'deny', approveBtn, denyBtn));
-
-      actions.appendChild(approveBtn);
-      actions.appendChild(denyBtn);
-      row.appendChild(meta);
-      row.appendChild(actions);
-      host.appendChild(row);
+      host.appendChild(buildApprovalRow(item));
     }
   }
 

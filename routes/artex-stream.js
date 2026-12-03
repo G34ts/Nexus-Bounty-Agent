@@ -119,6 +119,20 @@ function createStreamHelpers({ artexUpstream, artexClient }) {
     return results.filter(Boolean);
   }
 
+  function enrichTaskTimeout(taskObj, taskId) {
+    if (!taskObj || typeof taskObj !== 'object') return taskObj;
+    const hasTimeout = Number(taskObj.timeout_seconds || taskObj.timeoutSeconds) > 0;
+    if (hasTimeout) return taskObj;
+    try {
+      const links = typeof artexClient.readLinks === 'function' ? artexClient.readLinks() : [];
+      const match = (Array.isArray(links) ? links : []).find((l) => String(l.taskId) === String(taskId));
+      if (match && Number(match.timeoutSeconds) > 0) {
+        return { ...taskObj, timeout_seconds: Number(match.timeoutSeconds) };
+      }
+    } catch (_) { /* best effort */ }
+    return taskObj;
+  }
+
   async function fetchTaskSnapshot(taskId, { session = '', limit = 200 } = {}) {
     const [taskRes, msgRes, appRes, actRes, sessRes, outRes] = await Promise.all([
       artexUpstream.taskDetail(taskId),
@@ -132,9 +146,10 @@ function createStreamHelpers({ artexUpstream, artexClient }) {
       await hydrateActivityDetails(taskId, actRes.activity);
     }
 
-    const taskObj = taskRes.ok
+    const rawTaskObj = taskRes.ok
       ? ((taskRes.data && (taskRes.data.task || taskRes.data)) || null)
       : null;
+    const taskObj = enrichTaskTimeout(rawTaskObj, taskId);
 
     const sessions = (sessRes && sessRes.sessions) || [];
     const [usageRes, operatorRequests] = await Promise.all([
@@ -576,7 +591,8 @@ function registerArtexStreamRoutes(app, {
           artexUpstream.listLlmProfiles(),
           artexUpstream.listAgents(),
         ]);
-        const tObj = taskRes.ok ? ((taskRes.data && (taskRes.data.task || taskRes.data)) || null) : null;
+        const rawTObj = taskRes.ok ? ((taskRes.data && (taskRes.data.task || taskRes.data)) || null) : null;
+        const tObj = rawTObj ? enrichTaskTimeout(rawTObj, taskId) : null;
         const uRes = await artexUpstream.taskUsage(taskId, tObj);
         if (closed) return;
         const effUsage = uRes.usage || (sessRes && sessRes.total) || null;

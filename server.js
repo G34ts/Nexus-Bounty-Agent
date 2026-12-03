@@ -5903,6 +5903,7 @@ app.post('/api/artex/handoff', asyncRoute(async (req, res) => {
     scopeEntriesPushed,
     constraintsPushed,
     assetPushError,
+    timeoutSeconds: effectiveTimeout,
   });
   try {
     store.audit('artex.handoff', {

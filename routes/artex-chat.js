@@ -456,22 +456,27 @@ function registerArtexChatRoutes(app, {
     });
   }));
 
-  /* Approve or deny a pending ARTEX tool approval gate. */
+  /* Approve, always-allow, or deny a pending ARTEX tool approval gate. */
   app.post('/api/artex/approvals/:id/decision', asyncRoute(async (req, res) => {
     const approvalId = String(req.params.id || '').trim();
     if (!approvalId) return res.status(400).json({ ok: false, error: 'INVALID_APPROVAL_ID' });
-    const decision = String((req.body && req.body.decision) || '').toLowerCase();
+    const rawDecision = String((req.body && req.body.decision) || '').toLowerCase().trim();
     const reason = String((req.body && req.body.reason) || '').trim().slice(0, 500);
-    if (decision !== 'approve' && decision !== 'deny') {
-      return res.status(400).json({ ok: false, error: 'INVALID_DECISION', detail: 'decision must be approve or deny' });
+    const valid = new Set(['approve', 'allow', 'allowed', 'always-allow', 'always_allow', 'deny', 'denied']);
+    if (!valid.has(rawDecision)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'INVALID_DECISION',
+        detail: 'decision must be approve, always-allow, or deny',
+      });
     }
     if (!artexUpstream.configured()) {
       return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
     }
 
-    const decided = await artexUpstream.decideApproval(approvalId, decision, { reason });
+    const decided = await artexUpstream.decideApproval(approvalId, rawDecision, { reason });
     try {
-      store.audit('artex.approval', { approvalId, decision, ok: Boolean(decided.ok), status: decided.status || 0 });
+      store.audit('artex.approval', { approvalId, decision: rawDecision, ok: Boolean(decided.ok), status: decided.status || 0 });
     } catch (_) { /* best effort */ }
 
     if (!decided.ok) {
@@ -482,7 +487,46 @@ function registerArtexChatRoutes(app, {
         unsupported: Boolean(decided.unsupported),
       });
     }
-    return res.json({ ok: true, approvalId, decision, data: decided.data || null });
+    return res.json({ ok: true, approvalId, decision: rawDecision, route: decided.route || null, data: decided.data || null });
+  }));
+
+  /* Batch approve or deny multiple pending ARTEX tool approval gates. */
+  app.post('/api/artex/approvals/batch-decision', asyncRoute(async (req, res) => {
+    const ids = Array.isArray(req.body && req.body.ids)
+      ? req.body.ids.map((v) => String(v || '').trim()).filter(Boolean).slice(0, 50)
+      : [];
+    const rawDecision = String((req.body && req.body.decision) || '').toLowerCase().trim();
+    if (!ids.length) return res.status(400).json({ ok: false, error: 'EMPTY_APPROVAL_IDS', detail: 'ids must be non-empty' });
+    if (!['approve', 'allow', 'allowed', 'deny', 'denied'].includes(rawDecision)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_DECISION', detail: 'decision must be approve or deny' });
+    }
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+
+    let result = typeof artexUpstream.batchDecideApprovals === 'function'
+      ? await artexUpstream.batchDecideApprovals(ids, rawDecision)
+      : { ok: false, unsupported: true };
+    if (!result.ok && result.unsupported) {
+      let okCount = 0;
+      for (const id of ids) {
+        const one = await artexUpstream.decideApproval(id, rawDecision);
+        if (one && one.ok) okCount += 1;
+      }
+      result = { ok: okCount > 0, status: okCount > 0 ? 200 : 502, data: { decided: okCount, total: ids.length } };
+    }
+    try {
+      store.audit('artex.approval.batch', { ids, decision: rawDecision, ok: Boolean(result.ok), status: result.status || 0 });
+    } catch (_) { /* best effort */ }
+
+    if (!result.ok) {
+      return res.status(result.status >= 400 ? result.status : 502).json({
+        ok: false,
+        error: result.error || 'BATCH_APPROVAL_FAILED',
+        detail: result.detail || 'Batch decision failed upstream',
+      });
+    }
+    return res.json({ ok: true, ids, decision: rawDecision, data: result.data || null });
   }));
 
   /* ---------------- Exploration graph, Broadcast & Continue directly ---------------- */
@@ -783,6 +827,18 @@ function registerArtexChatRoutes(app, {
           }
         } catch (_) { /* best effort */ }
       }
+      /* Persist link timeoutSeconds for the new continuation task so live timer shows its budget */
+      try {
+        const prevLink = (artexClient.readLinks() || []).find((l) => String(l.taskId) === String(taskId));
+        artexClient.saveLink({
+          scanId: prevLink ? prevLink.scanId : '',
+          taskId: newTaskId,
+          taskName: newTaskObj.name || (prevLink ? prevLink.taskName : `Continuation of #${taskId}`),
+          target: prevLink ? prevLink.target : '',
+          focus: prevLink ? prevLink.focus : 'gaps',
+          timeoutSeconds,
+        });
+      } catch (_) { /* best effort */ }
       /* Kick the new continuation task so Main Agent & Planner start executing immediately */
       if (typeof artexUpstream.sendTaskMessage === 'function') {
         try {

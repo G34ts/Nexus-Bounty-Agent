@@ -188,6 +188,154 @@
     return 'artex-session-pill';
   }
 
+  let liveTimerInterval = null;
+
+  function formatClock(totalSeconds) {
+    const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const mm = String(m).padStart(2, '0');
+    const ss = String(r).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function parseTimestampMs(raw) {
+    if (raw === null || raw === undefined || raw === '') return null;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw < 1e12 ? raw * 1000 : raw;
+    }
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 1e8) return n < 1e12 ? n * 1000 : n;
+    const ms = Date.parse(String(raw));
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function computeTaskTiming() {
+    const t = currentTask;
+    const o = currentOutcome;
+    if (!t && !o) return null;
+
+    const tState = String((o && o.status) || (t && (t.status || t.state)) || '').toLowerCase();
+    const isTerminal = isTaskTerminalState(tState);
+    const isPaused = tState === 'paused' || Boolean(t && t.paused);
+    const startMs = parseTimestampMs(
+      (t && (t.first_run_at || t.started_at || t.created_unix || t.created_at)) || null,
+    );
+    const endMs = parseTimestampMs(
+      (t && (t.completed_unix || t.completed_at || t.last_activity_unix)) || null,
+    );
+    const pausedMs = parseTimestampMs(t && t.paused_at);
+    const deadlineMs = parseTimestampMs(t && t.deadline_at);
+
+    let timeoutSec = Number((t && (t.timeout_seconds || t.timeoutSeconds)) || 0);
+    if ((!Number.isFinite(timeoutSec) || timeoutSec <= 0) && deadlineMs && startMs && deadlineMs > startMs) {
+      timeoutSec = Math.round((deadlineMs - startMs) / 1000);
+    }
+    if (!Number.isFinite(timeoutSec) || timeoutSec < 0) timeoutSec = 0;
+
+    const wallSec = Number(o && o.wall_seconds) || 0;
+    let elapsedSec = 0;
+    if (isTerminal) {
+      if (wallSec > 0) elapsedSec = Math.round(wallSec);
+      else if (startMs && endMs && endMs >= startMs) elapsedSec = Math.round((endMs - startMs) / 1000);
+    } else if (isPaused) {
+      if (wallSec > 0) elapsedSec = Math.round(wallSec);
+      else if (startMs && pausedMs && pausedMs >= startMs) elapsedSec = Math.round((pausedMs - startMs) / 1000);
+      else if (startMs) elapsedSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+    } else {
+      const liveSec = startMs ? Math.max(0, Math.floor((Date.now() - startMs) / 1000)) : 0;
+      elapsedSec = Math.max(Math.round(wallSec), liveSec);
+    }
+
+    const remainingSec = timeoutSec > 0 ? Math.max(0, timeoutSec - elapsedSec) : null;
+    const pct = timeoutSec > 0 ? Math.min(100, Math.round((elapsedSec / timeoutSec) * 100)) : null;
+    return {
+      tState,
+      isTerminal,
+      isPaused,
+      isTicking: !isTerminal && !isPaused && Boolean(startMs || wallSec > 0),
+      elapsedSec,
+      timeoutSec,
+      remainingSec,
+      pct,
+    };
+  }
+
+  function updateLiveTimerDisplay() {
+    const info = computeTaskTiming();
+    const pill = byId('artex-live-timer');
+    const taskEl = byId('artex-stat-task');
+    const bar = byId('artex-time-bar');
+    const fill = byId('artex-time-bar-fill');
+
+    if (!info) {
+      if (pill) pill.hidden = true;
+      if (bar) bar.hidden = true;
+      return;
+    }
+
+    const elapsedStr = formatClock(info.elapsedSec);
+    const limitStr = info.timeoutSec > 0 ? formatClock(info.timeoutSec) : '';
+    const leftStr = info.remainingSec !== null ? formatClock(info.remainingSec) : '';
+    const isDanger = info.pct !== null && info.pct >= 90;
+    const isWarn = info.pct !== null && info.pct >= 75 && !isDanger;
+
+    if (pill) {
+      pill.hidden = false;
+      if (info.isTerminal) {
+        const icon = info.tState === 'done' || info.tState === 'completed' ? '✓' : '⏱';
+        pill.textContent = limitStr
+          ? `${icon} ${elapsedStr} / ${limitStr} (${info.tState})`
+          : `${icon} ${elapsedStr} (${info.tState})`;
+        pill.className = `artex-timer-pill${(info.tState === 'done' || info.tState === 'completed') ? ' is-done' : (info.tState === 'timeout' ? ' is-danger' : '')}`;
+      } else if (info.isPaused) {
+        pill.textContent = limitStr
+          ? `⏸ ${elapsedStr} / ${limitStr} · paused`
+          : `⏸ ${elapsedStr} · paused`;
+        pill.className = 'artex-timer-pill is-warn';
+      } else {
+        pill.textContent = limitStr
+          ? `⏱ ${elapsedStr} / ${limitStr} · ${leftStr} left`
+          : `⏱ ${elapsedStr} elapsed`;
+        pill.className = `artex-timer-pill${isDanger ? ' is-danger' : isWarn ? ' is-warn' : ' is-running'}`;
+      }
+      pill.title = limitStr
+        ? `Elapsed ${elapsedStr} of ${limitStr} timeout (${leftStr} remaining)`
+        : `Elapsed scan time: ${elapsedStr}`;
+    }
+
+    if (taskEl) {
+      const timeLabel = limitStr ? `${elapsedStr} / ${limitStr}` : elapsedStr;
+      const parts = [info.tState, timeLabel].filter(Boolean);
+      taskEl.textContent = parts.length ? parts.join(' · ') : '—';
+      taskEl.title = limitStr
+        ? `${info.tState || 'task'} · elapsed ${elapsedStr} / ${limitStr} (${leftStr} left)`
+        : `${info.tState || 'task'} · elapsed ${elapsedStr}`;
+    }
+
+    if (bar && fill) {
+      if (info.pct !== null) {
+        bar.hidden = false;
+        fill.style.width = `${info.pct}%`;
+        fill.className = isDanger ? 'is-danger' : isWarn ? 'is-warn' : '';
+      } else {
+        bar.hidden = true;
+      }
+    }
+  }
+
+  function syncLiveTimerTicker(shouldTick) {
+    if (shouldTick) {
+      if (!liveTimerInterval) {
+        liveTimerInterval = setInterval(updateLiveTimerDisplay, 1000);
+      }
+    } else if (liveTimerInterval) {
+      clearInterval(liveTimerInterval);
+      liveTimerInterval = null;
+    }
+  }
+
   function renderTelemetry(task, usage, outcome) {
     if (task !== undefined) currentTask = task;
     if (usage !== undefined) currentUsage = usage;
@@ -216,17 +364,16 @@
     );
     if (cardEl) cardEl.classList.toggle('is-task-running', isRunning);
 
-    const dur = currentOutcome && currentOutcome.wall_seconds ? formatDuration(currentOutcome.wall_seconds) : '';
     if (taskEl) {
-      const parts = [tState, dur].filter(Boolean);
-      taskEl.textContent = parts.length ? parts.join(' · ') : '—';
-      taskEl.title = taskEl.textContent;
       taskEl.className = `artex-metric-val${isRunning ? ' artex-state--running'
         : (tState === 'done' || tState === 'completed') ? ' artex-state--done'
           : (tState === 'timeout' || tState === 'exhausted') ? ' artex-state--exhausted'
             : (tState === 'failed' || tState === 'error' || tState === 'blocked') ? ' artex-state--err'
               : ''}`;
     }
+    updateLiveTimerDisplay();
+    const timing = computeTaskTiming();
+    syncLiveTimerTicker(Boolean(timing && timing.isTicking));
 
     const u = currentUsage;
     if (inEl) inEl.textContent = u ? formatInt(u.inputTokens) : '0';
@@ -816,6 +963,8 @@
       formatCompact,
       setStatus,
       decideApproval: (...args) => decideApproval(...args),
+      batchDecideApprovals: (...args) => batchDecideApprovals(...args),
+      switchTab: (...args) => switchTab(...args),
     })
     : null;
 
@@ -1326,10 +1475,13 @@
     else startStream();
   }
 
-  async function decideApproval(approvalId, decision, approveBtn, denyBtn) {
-    if (approveBtn) approveBtn.disabled = true;
-    if (denyBtn) denyBtn.disabled = true;
-    setStatus(`Sending ${decision} for approval #${approvalId}…`);
+  async function decideApproval(approvalId, decision, buttonsOrApproveBtn, maybeDenyBtn) {
+    const btns = Array.isArray(buttonsOrApproveBtn)
+      ? buttonsOrApproveBtn.filter(Boolean)
+      : [buttonsOrApproveBtn, maybeDenyBtn].filter(Boolean);
+    for (const b of btns) b.disabled = true;
+    const label = decision === 'always-allow' ? 'always-allow (pin)' : decision;
+    setStatus(`Sending ${label} for approval #${approvalId}…`);
     try {
       const res = await fetch(`/api/artex/approvals/${encodeURIComponent(approvalId)}/decision`, {
         method: 'POST',
@@ -1338,22 +1490,54 @@
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.ok) {
-        setStatus(`Approval ${decision} failed (HTTP ${res.status}): ${body.detail || body.error || 'upstream error'}`, true);
-        if (approveBtn) approveBtn.disabled = false;
-        if (denyBtn) denyBtn.disabled = false;
+        setStatus(`Approval ${label} failed (HTTP ${res.status}): ${body.detail || body.error || 'upstream error'}`, true);
+        for (const b of btns) b.disabled = false;
         return;
       }
       appendLocalMessage({
         role: 'system',
-        content: `Approval #${approvalId} marked ${decision}.`,
+        content: `Approval #${approvalId} marked ${label} in ARTEX.`,
         at: new Date().toISOString(),
       });
-      setStatus(`Approval #${approvalId}: ${decision} recorded.`);
+      setStatus(`Approval #${approvalId}: ${label} applied in ARTEX.`);
       renderApprovals(currentApprovals.filter((a) => String(a.id) !== String(approvalId)));
+      setTimeout(() => { void refreshWorkspaceResults({ force: true }); }, 400);
     } catch (err) {
       setStatus(`Approval request failed: ${err.message}`, true);
-      if (approveBtn) approveBtn.disabled = false;
-      if (denyBtn) denyBtn.disabled = false;
+      for (const b of btns) b.disabled = false;
+    }
+  }
+
+  async function batchDecideApprovals(ids, decision, buttons = []) {
+    const list = Array.isArray(ids) ? ids.filter(Boolean) : [];
+    if (!list.length) return;
+    const btns = Array.isArray(buttons) ? buttons.filter(Boolean) : [];
+    for (const b of btns) b.disabled = true;
+    setStatus(`Sending batch ${decision} for ${list.length} approval(s)…`);
+    try {
+      const res = await fetch('/api/artex/approvals/batch-decision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+        body: JSON.stringify({ ids: list, decision }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        setStatus(`Batch ${decision} failed (HTTP ${res.status}): ${body.detail || body.error || 'upstream error'}`, true);
+        for (const b of btns) b.disabled = false;
+        return;
+      }
+      const idSet = new Set(list.map(String));
+      appendLocalMessage({
+        role: 'system',
+        content: `Batch ${decision} applied to ${list.length} approval(s) in ARTEX.`,
+        at: new Date().toISOString(),
+      });
+      setStatus(`Batch ${decision} applied to ${list.length} approval(s).`);
+      renderApprovals(currentApprovals.filter((a) => !idSet.has(String(a.id))));
+      setTimeout(() => { void refreshWorkspaceResults({ force: true }); }, 400);
+    } catch (err) {
+      setStatus(`Batch approval failed: ${err.message}`, true);
+      for (const b of btns) b.disabled = false;
     }
   }
 
