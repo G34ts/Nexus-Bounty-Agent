@@ -5512,6 +5512,7 @@ app.get('/api/artex/status', (req, res) => {
   });
 });
 
+app.use('/api/artex/surface-import', express.json({ limit: '10mb' }));
 app.use(express.json({ limit: '128kb' }));
 
 app.use(express.static(PUBLIC_DIR, { extensions: ['html'], dotfiles: 'deny', index: 'index.html' }));

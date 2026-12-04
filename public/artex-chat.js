@@ -189,6 +189,65 @@
   }
 
   let liveTimerInterval = null;
+  const autoFlushedTasks = new Set();
+  const seenAlertApprovalIds = new Set();
+  const seenAlertOpReqIds = new Set();
+  const seenAlertFindingIds = new Set();
+  const seenAuthAlertTasks = new Set();
+  const dismissedAuthAlertTasks = new Set();
+  let lastImportedSurface = null;
+
+  function playAlertChime(kind = 'approval') {
+    const toggle = byId('artex-alert-sound');
+    if (toggle && !toggle.checked) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const now = ctx.currentTime;
+      const freqs = kind === 'finding' ? [660, 880, 1100] : [587.33, 880];
+      freqs.forEach((f, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now + idx * 0.11);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
+        gain.gain.exponentialRampToValueAtTime(0.07, now + idx * 0.11 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.18);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.11);
+        osc.stop(now + idx * 0.11 + 0.2);
+      });
+      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 700);
+    } catch (_) { /* autoplay policy or unsupported audio context */ }
+  }
+
+  async function maybeTriggerAutoFlush(info) {
+    if (!info || !info.isTicking || info.timeoutSec < 600 || info.remainingSec === null || info.remainingSec > 180) return;
+    const toggle = byId('artex-auto-flush');
+    if (toggle && !toggle.checked) return;
+    const tid = activeTaskId();
+    if (!tid || autoFlushedTasks.has(tid)) return;
+    autoFlushedTasks.add(tid);
+    setStatus(`T-${Math.max(1, Math.round(info.remainingSec / 60))}m before timeout: auto-sending 90s conclude flush for task #${tid}…`);
+    try {
+      const res = await fetch(`/api/artex/tasks/${encodeURIComponent(tid)}/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+        body: JSON.stringify({ action: 'conclude', reason: 'Auto-flush 3 minutes before task timeout so workers bind traffic and wrap up cleanly.' }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.ok) {
+        appendLocalMessage({
+          role: 'system',
+          worker: 'watchdog',
+          content: `Auto-flush triggered at ${formatClock(info.remainingSec)} remaining: instructed active workers to finalize evidence, bind proof traffic, and wrap up before timeout.`,
+          at: new Date().toISOString(),
+        });
+      }
+    } catch (_) { /* best effort */ }
+  }
 
   function formatClock(totalSeconds) {
     const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
@@ -323,6 +382,7 @@
         bar.hidden = true;
       }
     }
+    void maybeTriggerAutoFlush(info);
   }
 
   function syncLiveTimerTicker(shouldTick) {
@@ -457,6 +517,15 @@
 
   function renderOperatorRequests(requests = []) {
     currentOperatorRequests = Array.isArray(requests) ? requests : [];
+    let hasNewOpReq = false;
+    for (const r of currentOperatorRequests) {
+      const k = `${activeTaskId()}:${r && r.intentId}`;
+      if (r && r.intentId && !seenAlertOpReqIds.has(k)) {
+        seenAlertOpReqIds.add(k);
+        hasNewOpReq = true;
+      }
+    }
+    if (hasNewOpReq) playAlertChime('approval');
     const host = byId('artex-operator-requests');
     if (!host) return;
     host.textContent = '';
@@ -969,9 +1038,39 @@
     : null;
 
   const renderOverview = (...a) => resultsMod && resultsMod.renderOverview(...a);
-  const renderFindings = (...a) => resultsMod && resultsMod.renderFindings(...a);
+  const renderFindings = (list = [], ...rest) => {
+    const arr = Array.isArray(list) ? list : [];
+    let hasNew = false;
+    if (seenAlertFindingIds.size > 0 || (activeSource && arr.length > 0)) {
+      for (const f of arr) {
+        const k = `${activeTaskId()}:${f && (f.id || f.findingId)}`;
+        if (f && (f.id || f.findingId) && !seenAlertFindingIds.has(k)) {
+          seenAlertFindingIds.add(k);
+          if (activeSource) hasNew = true;
+        }
+      }
+    } else {
+      for (const f of arr) {
+        if (f && (f.id || f.findingId)) seenAlertFindingIds.add(`${activeTaskId()}:${f.id || f.findingId}`);
+      }
+    }
+    if (hasNew) playAlertChime('finding');
+    return resultsMod && resultsMod.renderFindings(arr, ...rest);
+  };
   const renderCoverage = (...a) => resultsMod && resultsMod.renderCoverage(...a);
-  const renderApprovals = (...a) => resultsMod && resultsMod.renderApprovals(...a);
+  const renderApprovals = (list = [], ...rest) => {
+    const arr = Array.isArray(list) ? list : [];
+    let hasNew = false;
+    for (const a of arr) {
+      const k = `${activeTaskId()}:${a && a.id}`;
+      if (a && a.id && !seenAlertApprovalIds.has(k)) {
+        seenAlertApprovalIds.add(k);
+        hasNew = true;
+      }
+    }
+    if (hasNew) playAlertChime('approval');
+    return resultsMod && resultsMod.renderApprovals(arr, ...rest);
+  };
   const loadReport = (...a) => resultsMod && resultsMod.loadReport(...a);
 
 
@@ -1918,11 +2017,34 @@
       el.style.color = 'var(--warn, #f5b942)';
       el.title = overbudget.map((w) => `${w.session}: ${w.totalCalls} total tool calls (click Flush & pause to wrap up)`).join('\n');
       if (concludeBtn) concludeBtn.classList.add('artex-pill-btn--warn');
+    } else if (wd.authExpired) {
+      el.textContent = `AUTH 401 (${wd.auth401Count || 5}+) · ${rateTxt}`;
+      el.style.color = '#fde047';
+      el.title = 'Repeated HTTP 401 / expired token responses detected — refresh session credentials in the banner above';
+      if (concludeBtn) concludeBtn.classList.remove('artex-pill-btn--warn');
     } else {
       el.textContent = wd.budgetPct ? `${rateTxt} · ${wd.budgetPct}%` : rateTxt;
       el.style.color = '';
       el.title = 'Rolling token burn rate & worker stall watchdog';
       if (concludeBtn) concludeBtn.classList.remove('artex-pill-btn--warn');
+    }
+
+    const authBanner = byId('artex-auth-banner');
+    const authTitle = byId('artex-auth-title');
+    const tid = activeTaskId();
+    if (authBanner) {
+      if (wd.authExpired && tid && !dismissedAuthAlertTasks.has(tid)) {
+        authBanner.hidden = false;
+        if (authTitle) {
+          authTitle.textContent = `⚠ Session token may have expired (${wd.auth401Count || 5}× 401/expired responses on task #${tid})`;
+        }
+        if (!seenAuthAlertTasks.has(tid)) {
+          seenAuthAlertTasks.add(tid);
+          playAlertChime('approval');
+        }
+      } else if (!wd.authExpired) {
+        authBanner.hidden = true;
+      }
     }
   }
 
@@ -2280,6 +2402,187 @@
         if (!chatTask.value.trim() && recTask.value.trim()) chatTask.value = recTask.value.trim();
       });
     }
+
+    /* Phase 1B: Inline Auth-Expiry Token Refresh Banner */
+    const authRefreshBtn = byId('btn-artex-auth-refresh');
+    const authDismissBtn = byId('btn-artex-auth-dismiss');
+    if (authDismissBtn) {
+      authDismissBtn.addEventListener('click', () => {
+        const tid = activeTaskId();
+        if (tid) dismissedAuthAlertTasks.add(tid);
+        const b = byId('artex-auth-banner');
+        if (b) b.hidden = true;
+      });
+    }
+    if (authRefreshBtn) {
+      authRefreshBtn.addEventListener('click', async () => {
+        const tid = activeTaskId();
+        const userInput = byId('artex-auth-user');
+        const secretInput = byId('artex-auth-secret');
+        const secret = secretInput ? secretInput.value.trim() : '';
+        const username = (userInput && userInput.value.trim()) || 'operator_session';
+        if (!tid || !secret) {
+          setStatus('Paste a fresh Bearer token or Cookie before clicking Update & notify.', true);
+          return;
+        }
+        const orig = authRefreshBtn.textContent;
+        authRefreshBtn.disabled = true;
+        authRefreshBtn.textContent = 'Updating…';
+        try {
+          const domain = (currentTask && currentTask.name)
+            ? (String(currentTask.name).match(/Nexus:\s*([^\s(]+)/i)?.[1] || 'target')
+            : 'target';
+          const res = await fetch(`/api/artex/tasks/${encodeURIComponent(tid)}/refresh-token`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+            body: JSON.stringify({ domain, username, secret, notifyWorkers: true }),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok || !body.ok) {
+            setStatus(`Token refresh failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
+            return;
+          }
+          if (secretInput) secretInput.value = '';
+          dismissedAuthAlertTasks.add(tid);
+          const b = byId('artex-auth-banner');
+          if (b) b.hidden = true;
+          appendLocalMessage({
+            role: 'system',
+            worker: 'watchdog',
+            content: `Updated task #${tid} credential "${username}" (${domain})${body.hinted ? ' and notified active workers to retry 401 endpoints.' : '.'}`,
+            at: new Date().toISOString(),
+          });
+          setStatus(`Refreshed credential "${username}" for task #${tid}.`);
+        } catch (err) {
+          setStatus(`Token refresh error: ${err.message}`, true);
+        } finally {
+          authRefreshBtn.disabled = false;
+          authRefreshBtn.textContent = orig;
+        }
+      });
+    }
+
+    /* Phase 5: Authenticated .har / OpenAPI Surface Importer */
+    const importBtn = byId('btn-artex-import-run');
+    const importPinBtn = byId('btn-artex-import-pin');
+    const importPushBtn = byId('btn-artex-import-push');
+    const importRolesBtn = byId('btn-artex-import-roles');
+    const importStatus = byId('artex-import-status');
+
+    function trimHarForUpload(parsed) {
+      if (!parsed || !parsed.log || !Array.isArray(parsed.log.entries)) return parsed;
+      return {
+        log: {
+          version: parsed.log.version || '1.2',
+          entries: parsed.log.entries.map((e) => ({
+            request: e && e.request ? {
+              method: e.request.method,
+              url: e.request.url,
+              headers: Array.isArray(e.request.headers)
+                ? e.request.headers.filter((h) => h && /^(authorization|cookie|content-type)$/i.test(String(h.name || '')))
+                : [],
+              postData: e.request.postData ? {
+                mimeType: e.request.postData.mimeType || '',
+                params: Array.isArray(e.request.postData.params) ? e.request.postData.params.slice(0, 40) : undefined,
+                text: typeof e.request.postData.text === 'string' ? e.request.postData.text.slice(0, 8192) : undefined,
+              } : undefined,
+            } : null,
+            response: e && e.response ? {
+              status: e.response.status,
+              content: e.response.content ? { mimeType: e.response.content.mimeType || '' } : undefined,
+            } : null,
+          })),
+        },
+      };
+    }
+
+    async function runSurfaceImport({ pushToTask = false } = {}) {
+      const fileInput = byId('artex-import-file');
+      const baseInput = byId('artex-import-base');
+      const authChk = byId('artex-import-auth');
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      if (!file && !lastImportedSurface) {
+        if (importStatus) importStatus.textContent = 'Select a .har or OpenAPI .json file first.';
+        return;
+      }
+      if (importStatus) importStatus.textContent = pushToTask ? 'Pushing imported surface to ARTEX task…' : 'Parsing file under scope gate…';
+      try {
+        let docToSend = lastImportedSurface && lastImportedSurface._rawDoc;
+        if (file) {
+          const text = await file.text();
+          const parsedJson = JSON.parse(text);
+          docToSend = trimHarForUpload(parsedJson);
+        }
+        const tid = pushToTask ? activeTaskId() : '';
+        if (pushToTask && !tid) {
+          if (importStatus) importStatus.textContent = 'Enter an active ARTEX task id first to push imported routes.';
+          return;
+        }
+        const res = await fetch('/api/artex/surface-import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+          body: JSON.stringify({
+            document: docToSend,
+            baseUrl: baseInput ? baseInput.value.trim() : '',
+            includeAuth: Boolean(authChk && authChk.checked),
+            taskId: tid || undefined,
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body.ok) {
+          if (importStatus) importStatus.textContent = `Import failed: ${body.detail || body.error || `HTTP ${res.status}`}`;
+          return;
+        }
+        lastImportedSurface = { ...body, _rawDoc: docToSend };
+        const extra = pushToTask
+          ? (body.pushError ? ` · Push error: ${body.pushError}` : ` · Pushed ${body.assetsPushed} asset(s) to task #${tid}`)
+          : '';
+        if (importStatus) {
+          importStatus.textContent = `${body.format.toUpperCase()}: ${body.inScopeCount} in-scope API route(s) across ${body.hosts.length} host(s) (${body.droppedOutOfScope} out-of-scope, ${body.droppedStatic} static dropped)${extra}.`;
+        }
+        if (importPinBtn) importPinBtn.hidden = !body.suggestedFocus;
+        if (importPushBtn) importPushBtn.hidden = body.inScopeCount === 0;
+        if (importRolesBtn) importRolesBtn.hidden = !(Array.isArray(body.authCandidates) && body.authCandidates.length > 0);
+      } catch (err) {
+        if (importStatus) importStatus.textContent = `Import error: ${err.message}`;
+      }
+    }
+
+    if (importBtn) importBtn.addEventListener('click', () => { void runSurfaceImport({ pushToTask: false }); });
+    if (importPushBtn) importPushBtn.addEventListener('click', () => { void runSurfaceImport({ pushToTask: true }); });
+    if (importPinBtn) {
+      importPinBtn.addEventListener('click', () => {
+        const pinInput = byId('artex-sprint-focus');
+        if (pinInput && lastImportedSurface && lastImportedSurface.suggestedFocus) {
+          pinInput.value = lastImportedSurface.suggestedFocus.slice(0, 300);
+          if (importStatus) importStatus.textContent = 'Applied top imported API prefixes to Subsystem / hypothesis pin.';
+        }
+      });
+    }
+    if (importRolesBtn) {
+      importRolesBtn.addEventListener('click', () => {
+        const rolesEl = byId('roles');
+        const cands = (lastImportedSurface && lastImportedSurface.authCandidates) || [];
+        if (!rolesEl || !cands.length) return;
+        let existing = [];
+        try {
+          const parsed = JSON.parse(rolesEl.value.trim() || '[]');
+          if (Array.isArray(parsed)) existing = parsed;
+        } catch (_) { existing = []; }
+        const first = cands[0];
+        const roleObj = {
+          name: `imported_${existing.length + 1}`,
+          ...(first.authorization ? { authorization: first.authorization } : {}),
+          ...(first.cookie ? { cookie: first.cookie } : {}),
+        };
+        existing.push(roleObj);
+        rolesEl.value = JSON.stringify(existing, null, 2);
+        const pushRolesChk = byId('artex-push-roles');
+        if (pushRolesChk) pushRolesChk.checked = true;
+        if (importStatus) importStatus.textContent = `Loaded auth header from ${first.host} into Roles JSON as "${roleObj.name}" (in-memory only) and checked Push Roles JSON.`;
+      });
+    }
+
     window.addEventListener('beforeunload', () => stopStream({ quiet: true }));
   }
 

@@ -1025,6 +1025,14 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
               <button class="btn ghost sm" id="btn-artex-learn" type="button" title="Ingest ARTEX discovered endpoints, tech stack, and coverage traits into Nexus memory">Sync learnings</button>
               <button class="btn ghost sm" id="btn-artex-chat-clear" type="button">Clear</button>
               <a class="btn ghost sm" id="artex-chat-open" href="/artex.html" target="_blank" rel="noopener noreferrer">Open in ARTEX</a>
+              <label class="checkline checkline--compact" for="artex-auto-flush" title="Automatically send a 90s conclude flush 3 minutes before task timeout so workers bind traffic and wrap up cleanly">
+                <input type="checkbox" id="artex-auto-flush" checked />
+                <span>Auto-flush (T-3m)</span>
+              </label>
+              <label class="checkline checkline--compact" for="artex-alert-sound" title="Play a subtle audio chime when an approval request, ask_operator prompt, or new finding arrives">
+                <input type="checkbox" id="artex-alert-sound" checked />
+                <span>Alert chime</span>
+              </label>
             </div>
           </div>
 
@@ -1040,6 +1048,19 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
           </div>
 
           <div class="artex-approval-banner" id="artex-approval-banner" role="alert" aria-live="assertive" hidden></div>
+
+          <div class="artex-continue-banner" id="artex-auth-banner" role="alert" aria-live="polite" hidden>
+            <div class="artex-continue-banner-text">
+              <strong id="artex-auth-title">⚠ Session token may have expired (401 burst detected)</strong>
+              <span id="artex-auth-detail">Paste a refreshed Bearer token or Cookie to update ARTEX task credentials and notify active workers in place.</span>
+            </div>
+            <div class="artex-continue-actions" style="flex:1 1 320px;justify-content:flex-end">
+              <input class="input" id="artex-auth-user" type="text" placeholder="Role (e.g. tenantA_owner)" style="max-width:150px;font-size:11.5px;padding:4px 8px" autocomplete="off" />
+              <input class="input" id="artex-auth-secret" type="password" placeholder="Bearer … or Cookie …" style="flex:1 1 180px;max-width:260px;font-size:11.5px;padding:4px 8px" autocomplete="off" />
+              <button class="artex-pill-btn artex-pill-btn--primary" id="btn-artex-auth-refresh" type="button">Update &amp; notify</button>
+              <button class="artex-pill-btn" id="btn-artex-auth-dismiss" type="button">Dismiss</button>
+            </div>
+          </div>
 
           <div class="artex-opreq-panel" id="artex-operator-requests" aria-live="polite" hidden></div>
 
@@ -1336,6 +1357,29 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
                 <button class="artex-pill-btn" id="btn-target-notes-save" type="button">Save scratchpad</button>
                 <span class="hint" id="target-notes-status">Select a scan to load target notes.</span>
               </div>
+            </details>
+            <details class="egress-adv" id="artex-import-box" style="margin-top:8px">
+              <summary>Import .har / OpenAPI / GraphQL surface</summary>
+              <p class="hint">Drop a Chrome/Edge <code>.har</code> recording, OpenAPI/Swagger <code>.json</code>, or GraphQL introspection JSON (<code>__schema</code>) to extract strictly in-scope API routes, parameters, and optional in-memory auth headers.</p>
+              <div class="field field--tight">
+                <label for="artex-import-file">HAR or OpenAPI JSON file</label>
+                <input class="input" id="artex-import-file" type="file" accept=".har,.json,application/json" />
+              </div>
+              <div class="field field--tight">
+                <label for="artex-import-base">Base URL (optional — only needed if OpenAPI spec omits servers)</label>
+                <input class="input" id="artex-import-base" type="text" placeholder="https://api.example.com" autocomplete="off" spellcheck="false" />
+              </div>
+              <label class="checkline checkline--compact" for="artex-import-auth" title="Also extract Authorization / Cookie headers from .har into memory for one-click Roles JSON loading (never saved to disk)">
+                <input type="checkbox" id="artex-import-auth" />
+                <span>Extract auth headers in memory (for Roles JSON)</span>
+              </label>
+              <div class="artex-finding-top" style="margin-top:6px">
+                <button class="artex-pill-btn artex-pill-btn--primary" id="btn-artex-import-run" type="button">Parse file</button>
+                <button class="artex-pill-btn" id="btn-artex-import-pin" type="button" hidden>Pin top APIs</button>
+                <button class="artex-pill-btn" id="btn-artex-import-push" type="button" hidden>Push to active task</button>
+                <button class="artex-pill-btn artex-pill-btn--always" id="btn-artex-import-roles" type="button" hidden>Load auth to Roles JSON</button>
+              </div>
+              <div class="hint" id="artex-import-status" style="margin-top:6px">No file imported yet.</div>
             </details>
           </div>
         </section>

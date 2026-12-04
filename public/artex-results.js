@@ -227,11 +227,157 @@
       promoteBtn.addEventListener('click', () => {
         void promoteArtexFinding(f, { forceConflict: false, btn: promoteBtn, conflictSlot });
       });
+
+      const retestBtn = document.createElement('button');
+      retestBtn.type = 'button';
+      retestBtn.className = 'artex-pill-btn artex-pill-btn--always';
+      retestBtn.title = 'Launch ARTEX Retester (Gemini 4 Neon) to replay via proxy and bind verified traffic';
+      retestBtn.textContent = 'Retest & bind traffic';
+      retestBtn.addEventListener('click', () => {
+        void retestArtexFinding(f, retestBtn);
+      });
+
+      const trafficPill = document.createElement('span');
+      trafficPill.className = 'artex-session-pill';
+      trafficPill.textContent = f.poeLevel >= 3 ? 'POE L3 bound' : 'Check traffic';
+      trafficPill.style.cursor = 'pointer';
+      trafficPill.title = 'Click to check bound proxy traffic count in ARTEX';
+      trafficPill.addEventListener('click', () => {
+        void checkFindingTraffic(f, trafficPill);
+      });
+
+      const draftBtn = document.createElement('button');
+      draftBtn.type = 'button';
+      draftBtn.className = 'artex-pill-btn';
+      draftBtn.title = 'Generate a copy-ready HackerOne / Bugcrowd / Intigriti Markdown submission with bound traffic & scope checks';
+      draftBtn.textContent = 'Draft report (.md)';
+      const draftSlot = document.createElement('div');
+      draftBtn.addEventListener('click', () => {
+        void loadSubmissionDraft(f, draftBtn, draftSlot);
+      });
+
       actionsRow.appendChild(promoteBtn);
+      actionsRow.appendChild(retestBtn);
+      actionsRow.appendChild(draftBtn);
+      actionsRow.appendChild(trafficPill);
       card.appendChild(actionsRow);
       card.appendChild(conflictSlot);
+      card.appendChild(draftSlot);
 
       host.appendChild(card);
+    }
+  }
+
+  async function loadSubmissionDraft(finding, btn, slot, platform = 'hackerone') {
+    const fid = finding && (finding.id || finding.findingId);
+    if (!fid || !slot) return;
+    const orig = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Drafting…'; }
+    try {
+      const res = await fetch(
+        `/api/artex/findings/${encodeURIComponent(fid)}/submission?platform=${encodeURIComponent(platform)}`,
+        { headers: nexusTokenHeader() },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        setStatus(`Submission draft failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
+        return;
+      }
+      slot.textContent = '';
+      const box = document.createElement('div');
+      box.className = 'artex-ws-box';
+      box.style.marginTop = '8px';
+
+      const bar = document.createElement('div');
+      bar.className = 'artex-finding-top';
+      bar.style.marginBottom = '6px';
+      const lbl = document.createElement('strong');
+      lbl.textContent = `${body.platform} submission draft`;
+      bar.appendChild(lbl);
+
+      for (const p of ['hackerone', 'bugcrowd', 'intigriti', 'yeswehack']) {
+        const pb = document.createElement('button');
+        pb.type = 'button';
+        pb.className = `artex-pill-btn${p === platform ? ' is-active' : ''}`;
+        pb.textContent = p;
+        pb.addEventListener('click', () => { void loadSubmissionDraft(finding, null, slot, p); });
+        bar.appendChild(pb);
+      }
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'artex-pill-btn artex-pill-btn--primary';
+      copyBtn.textContent = 'Copy Markdown';
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(body.markdown || '');
+          copyBtn.textContent = 'Copied ✓';
+          setStatus(`Copied ${body.platform} draft for finding #${fid}.`);
+          setTimeout(() => { copyBtn.textContent = 'Copy Markdown'; }, 1500);
+        } catch (_) {
+          setStatus('Clipboard blocked — copy manually from the box below.', true);
+        }
+      });
+      bar.appendChild(copyBtn);
+
+      const pre = document.createElement('pre');
+      pre.className = 'artex-approval-cmd';
+      pre.style.maxHeight = '260px';
+      pre.textContent = body.markdown || '';
+
+      box.appendChild(bar);
+      box.appendChild(pre);
+      slot.appendChild(box);
+      setStatus(`Generated ${body.platform} draft for finding #${fid} (${body.boundTrafficCount} bound traffic).`);
+    } catch (err) {
+      setStatus(`Submission draft error: ${err.message}`, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
+    }
+  }
+
+  async function checkFindingTraffic(finding, pillEl) {
+    const fid = finding && (finding.id || finding.findingId);
+    if (!fid || !pillEl) return;
+    pillEl.textContent = 'Checking…';
+    try {
+      const res = await fetch(`/api/artex/findings/${encodeURIComponent(fid)}/traffic`, { headers: nexusTokenHeader() });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        pillEl.textContent = 'Traffic unavailable';
+        return;
+      }
+      const n = Number(body.count) || 0;
+      pillEl.textContent = n > 0 ? `Bound traffic (${n})` : 'Unbound (0)';
+      pillEl.style.color = n > 0 ? '#86efac' : '#fde047';
+    } catch (_) {
+      pillEl.textContent = 'Traffic check failed';
+    }
+  }
+
+  async function retestArtexFinding(finding, btn) {
+    const fid = finding && (finding.id || finding.findingId);
+    if (!fid) return setStatus('Missing ARTEX finding id for retest.', true);
+    const orig = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = 'Launching retest…'; }
+    setStatus(`Launching ARTEX Retester for finding #${fid}…`);
+    try {
+      const res = await fetch(`/api/artex/findings/${encodeURIComponent(fid)}/retest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...nexusTokenHeader() },
+        body: JSON.stringify({}),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        setStatus(`Retest failed (HTTP ${res.status}): ${body.detail || body.error || 'error'}`, true);
+        if (btn) { btn.disabled = false; btn.textContent = orig; }
+        return;
+      }
+      setStatus(`ARTEX Retester started for finding #${fid} — watch live terminal / Findings tab for bound traffic.`);
+      if (btn) { btn.textContent = 'Retest queued ✓'; btn.disabled = false; }
+    } catch (err) {
+      setStatus(`Retest error: ${err.message}`, true);
+      if (btn) { btn.disabled = false; btn.textContent = orig; }
     }
   }
 

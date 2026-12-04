@@ -11,6 +11,7 @@
 const artexFeedback = require('../lib/artex-feedback');
 const { buildConcludePrompt, DEFAULT_CONCLUDE_GRACE_MS } = require('../lib/artex-watchdog');
 const { generatePlaybooks } = require('../lib/attack-playbooks');
+const { importSurface } = require('../lib/surface-import');
 const { createStreamHelpers, registerArtexStreamRoutes } = require('./artex-stream');
 const { registerArtexProxyRoutes } = require('./artex-proxy');
 const { registerArtexPromoteRoutes } = require('./artex-promote');
@@ -527,6 +528,287 @@ function registerArtexChatRoutes(app, {
       });
     }
     return res.json({ ok: true, ids, decision: rawDecision, data: result.data || null });
+  }));
+
+  /* Read bound proxy traffic records for an ARTEX finding. */
+  app.get('/api/artex/findings/:id/traffic', asyncRoute(async (req, res) => {
+    const findingId = String(req.params.id || '').trim();
+    if (!findingId) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const tr = typeof artexUpstream.findingTraffic === 'function'
+      ? await artexUpstream.findingTraffic(findingId)
+      : { ok: false, status: 501, error: 'UNSUPPORTED' };
+    if (!tr.ok) {
+      return res.status(tr.status >= 400 ? tr.status : 502).json({
+        ok: false,
+        error: tr.error || 'FINDING_TRAFFIC_ERROR',
+        detail: tr.detail || 'Could not load bound traffic',
+      });
+    }
+    return res.json({ ok: true, findingId, count: (tr.bindings || []).length, bindings: tr.bindings || [] });
+  }));
+
+  /* Trigger ARTEX native Retester to independently re-verify a finding & bind proxy traffic. */
+  app.post('/api/artex/findings/:id/retest', asyncRoute(async (req, res) => {
+    const findingId = String(req.params.id || '').trim();
+    if (!findingId) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const rt = typeof artexUpstream.retestFinding === 'function'
+      ? await artexUpstream.retestFinding(findingId)
+      : { ok: false, status: 501, error: 'UNSUPPORTED' };
+    try {
+      store.audit('artex.finding.retest', { findingId, ok: Boolean(rt.ok), status: rt.status || 0 });
+    } catch (_) { /* best effort */ }
+    if (!rt.ok) {
+      return res.status(rt.status >= 400 ? rt.status : 502).json({
+        ok: false,
+        error: rt.error || 'RETEST_FAILED',
+        detail: rt.detail || 'ARTEX retest launch failed',
+      });
+    }
+    return res.status(201).json({ ok: true, findingId, data: rt.data || null });
+  }));
+
+  /* Generate a platform-ready submission draft (.md) from an ARTEX finding + bound traffic. */
+  app.get('/api/artex/findings/:id/submission', asyncRoute(async (req, res) => {
+    const findingId = String(req.params.id || '').trim();
+    const platform = String(req.query.platform || 'hackerone').toLowerCase().trim();
+    if (!findingId) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const [detRes, trRes] = await Promise.all([
+      typeof artexUpstream.findingDetail === 'function' ? artexUpstream.findingDetail(findingId) : { ok: false },
+      typeof artexUpstream.findingTraffic === 'function' ? artexUpstream.findingTraffic(findingId) : { ok: false, bindings: [] },
+    ]);
+    if (!detRes.ok) {
+      return res.status(detRes.status >= 400 ? detRes.status : 502).json({
+        ok: false,
+        error: detRes.error || 'FINDING_NOT_FOUND',
+        detail: detRes.detail || 'Could not load ARTEX finding detail',
+      });
+    }
+    const f = (detRes.data && (detRes.data.finding || detRes.data)) || {};
+    const scrub = (s, n = 4000) => (typeof artexUpstream.scrub === 'function'
+      ? artexUpstream.scrub(String(s || ''), n)
+      : String(s || '').slice(0, n));
+    const title = scrub(f.name || f.title || `ARTEX Finding #${findingId}`, 220);
+    const severity = String(f.severity || 'medium').toUpperCase();
+    const vulnclass = String(f.vulnclass || f.category || 'Authorization / Business Logic').slice(0, 100);
+    const endpoint = scrub(f.endpoint || f.url || f.target || '(see PoC)', 300);
+    const summary = scrub(f.summary || f.description || '', 2500);
+    let poc = '';
+    if (f.evidence) {
+      const rawEv = typeof f.evidence === 'string' ? f.evidence : JSON.stringify(f.evidence, null, 2);
+      try {
+        const parsedEv = JSON.parse(rawEv);
+        poc = scrub(parsedEv && parsedEv.poc ? parsedEv.poc : rawEv, 4000);
+      } catch (_) {
+        poc = scrub(rawEv, 4000);
+      }
+    }
+    const bindings = (trRes && trRes.ok && Array.isArray(trRes.bindings)) ? trRes.bindings : [];
+    const warnings = [];
+    if (bindings.length === 0) {
+      warnings.push('No proxy traffic is bound yet (POE < L3) — click "Retest & bind traffic" before submitting.');
+    }
+    if (endpoint && /^https?:\/\//i.test(endpoint)) {
+      try {
+        const host = new URL(endpoint).hostname.toLowerCase();
+        if (typeof isOutOfScope === 'function' && isOutOfScope(host)) {
+          warnings.push(`WARNING: Host "${host}" matches local out-of-scope rules! Verify program scope before submitting.`);
+        }
+        if (scopeTargets && typeof scopeTargets.allows === 'function') {
+          const check = scopeTargets.allows(endpoint);
+          if (check && check.ok === false) {
+            warnings.push(`WARNING: Endpoint failed active Scope Target gate (${check.reason || 'not listed'}).`);
+          }
+        }
+      } catch (_) { /* ignore malformed endpoint */ }
+    }
+    if (/\b(?:clickjacking|missing[\s_-]*header|version[\s_-]*disclosure|rate[\s_-]*limit|self[\s_-]*xss|open[\s_-]*redirect)\b/i.test(`${title} ${vulnclass}`)) {
+      warnings.push('Check program exclusions: this vulnerability class is commonly excluded unless chained to higher impact.');
+    }
+
+    const platformTitle = platform === 'bugcrowd'
+      ? 'Bugcrowd'
+      : platform === 'intigriti'
+        ? 'Intigriti'
+        : platform === 'yeswehack'
+          ? 'YesWeHack'
+          : 'HackerOne';
+
+    const trafficBlock = bindings.length
+      ? bindings.slice(0, 3).map((b, i) => {
+        const id = b.traffic_id || b.id || i + 1;
+        const method = b.method || '';
+        const url = scrub(b.url || b.path || '', 260);
+        const status = b.status_code || b.status || '';
+        const role = b.role || b.kind || 'proof';
+        return `- **Traffic #${id}** (${role}): \`${method} ${url}\` -> HTTP \`${status}\``;
+      }).join('\n')
+      : '_None bound yet — attach redacted raw HTTP request/response captured via proxy before submission._';
+
+    const markdown = [
+      `# ${title}`,
+      '',
+      `**Platform preset:** ${platformTitle}  `,
+      `**Suggested Severity:** ${severity}  `,
+      `**Vulnerability Class / CWE:** ${vulnclass}  `,
+      `**Affected Asset / Endpoint:** \`${endpoint}\`  `,
+      `**Verification State:** ${f.verification_status || f.status || 'pending'} (Bound proxy traffic: ${bindings.length})`,
+      '',
+      ...(warnings.length ? ['> **Pre-Submission Checks**', ...warnings.map((w) => `> - ${w}`), ''] : []),
+      '## Summary',
+      summary || '_Provide a 2-3 sentence summary of the vulnerability and root cause._',
+      '',
+      '## Steps to Reproduce & Proof of Concept',
+      '```text',
+      poc || '1. Authenticate with test account A / B.\n2. Issue the request below and observe unauthorized state/data access.',
+      '```',
+      '',
+      '## Bound HTTP Evidence',
+      trafficBlock,
+      '',
+      '## Security Impact',
+      `An attacker can exploit this ${vulnclass} flaw on \`${endpoint}\` to bypass intended authorization/business-logic controls without elevated privileges.`,
+      '',
+      '## Recommended Remediation',
+      '- Enforce server-side authorization and tenant/ownership checks on every request path rather than trusting client-supplied parameters.',
+      '- Add automated regression tests covering cross-account and unprivileged access paths.',
+      '',
+    ].join('\n');
+
+    return res.json({
+      ok: true,
+      findingId,
+      platform: platformTitle,
+      boundTrafficCount: bindings.length,
+      warnings,
+      markdown,
+    });
+  }));
+
+  /* Refresh an expired session token / cookie mid-sprint and optionally notify workers. */
+  app.post('/api/artex/tasks/:id/refresh-token', asyncRoute(async (req, res) => {
+    const taskId = String(req.params.id || '').trim();
+    const body = req.body || {};
+    const domain = String(body.domain || '').trim().slice(0, 200);
+    const username = String(body.username || 'operator_session').trim().slice(0, 120);
+    const secret = String(body.secret || body.token || body.cookie || '').trim().slice(0, 4000);
+    const notifyWorkers = body.notifyWorkers !== false;
+    if (!taskId) return res.status(400).json({ ok: false, error: 'INVALID_TASK_ID' });
+    if (!secret) return res.status(400).json({ ok: false, error: 'EMPTY_SECRET', detail: 'Paste a fresh Bearer token or Cookie value.' });
+    if (!artexUpstream.configured()) {
+      return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
+    }
+    const targetDomain = domain || 'target';
+    const credRes = typeof artexUpstream.addTaskCredential === 'function'
+      ? await artexUpstream.addTaskCredential(taskId, {
+        domain: targetDomain,
+        username,
+        password: secret,
+        source: 'user',
+        note: `Refreshed session token at ${new Date().toISOString()}`,
+      })
+      : { ok: false, status: 501, error: 'UNSUPPORTED' };
+
+    let hinted = false;
+    if (credRes.ok && notifyWorkers && typeof artexUpstream.dropTaskHint === 'function') {
+      try {
+        const hr = await artexUpstream.dropTaskHint(taskId, {
+          text: `Refreshed session credential for "${username}" on ${targetDomain}. Call list_task_credentials to load the updated token/cookie and retry endpoints that previously returned HTTP 401.`,
+        });
+        hinted = Boolean(hr && hr.ok);
+      } catch (_) { /* best effort */ }
+    }
+    try {
+      store.audit('artex.task.refresh_token', { taskId, domain: targetDomain, username, ok: Boolean(credRes.ok), hinted });
+    } catch (_) { /* never audit raw secret */ }
+    if (!credRes.ok) {
+      return res.status(credRes.status >= 400 ? credRes.status : 502).json({
+        ok: false,
+        error: credRes.error || 'CREDENTIAL_UPDATE_FAILED',
+        detail: credRes.detail || 'Could not update ARTEX task credential',
+      });
+    }
+    return res.json({ ok: true, taskId, domain: targetDomain, username, hinted });
+  }));
+
+  /* Import authenticated .har or OpenAPI/Swagger JSON surface under strict scope gate.
+     Optional taskId pushes extracted in-scope URLs directly into an active ARTEX task. */
+  app.post('/api/artex/surface-import', asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    const rawDoc = body.document !== undefined ? body.document : body.content;
+    if (!rawDoc) {
+      return res.status(400).json({ ok: false, error: 'EMPTY_SURFACE_DOCUMENT', detail: 'Provide a .har or OpenAPI JSON document.' });
+    }
+    const baseUrl = String(body.baseUrl || '').trim().slice(0, 300);
+    const includeAuth = Boolean(body.includeAuth);
+    const taskId = String(body.taskId || '').trim();
+    const allowUrl = scopeTargets && typeof scopeTargets.allows === 'function'
+      ? (u) => scopeTargets.allows(u)
+      : null;
+
+    const parsed = importSurface(rawDoc, {
+      baseUrl,
+      includeAuth,
+      isOutOfScope: typeof isOutOfScope === 'function' ? isOutOfScope : null,
+      allowUrl,
+      maxEndpoints: 250,
+    });
+    if (!parsed.ok) {
+      return res.status(400).json(parsed);
+    }
+
+    let assetsPushed = 0;
+    let pushError = null;
+    if (taskId && parsed.endpoints.length) {
+      if (!artexUpstream.configured()) {
+        pushError = 'ARTEX_URL is not configured';
+      } else {
+        const assets = [];
+        const seen = new Set();
+        for (const h of parsed.hosts.slice(0, 20)) {
+          if (!seen.has(`host:${h}`)) {
+            seen.add(`host:${h}`);
+            assets.push({ type: 'subdomain', value: h, source: `nexus-import:${parsed.format}` });
+          }
+        }
+        for (const ep of parsed.endpoints.slice(0, 120)) {
+          if (!seen.has(`url:${ep.url}`)) {
+            seen.add(`url:${ep.url}`);
+            assets.push({ type: 'url', value: ep.url, source: `nexus-import:${parsed.format}` });
+          }
+        }
+        const pushed = await artexUpstream.pushAssets(taskId, assets);
+        if (pushed && pushed.ok) assetsPushed = assets.length;
+        else pushError = (pushed && (pushed.detail || pushed.error)) || 'Failed to push imported assets to ARTEX';
+      }
+    }
+
+    try {
+      store.audit('artex.surface_import', {
+        format: parsed.format,
+        totalParsed: parsed.totalParsed,
+        inScopeCount: parsed.inScopeCount,
+        droppedStatic: parsed.droppedStatic,
+        droppedOutOfScope: parsed.droppedOutOfScope,
+        taskId: taskId || null,
+        assetsPushed,
+      });
+    } catch (_) { /* best effort — never audit raw authCandidates */ }
+
+    return res.json({
+      ...parsed,
+      taskId: taskId || null,
+      assetsPushed,
+      pushError,
+    });
   }));
 
   /* ---------------- Exploration graph, Broadcast & Continue directly ---------------- */

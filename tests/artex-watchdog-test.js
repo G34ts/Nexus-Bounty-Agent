@@ -156,6 +156,15 @@ function readSseUntil(port, pathname, headers = {}, stopFn = () => false, timeou
     s3.status === 'ok' && s3.stalledWorkers.length === 0,
   );
 
+  for (let i = 0; i < 5; i += 1) {
+    wd.recordActivity({ session: 'intent:8', kind: 'tool_result', content: 'HTTP/1.1 401 Unauthorized {"error":"token expired"}' });
+  }
+  const sAuth = wd.snapshot();
+  check('flags auth_expired when workers hit repeated 401 / token expired responses',
+    sAuth.status === 'auth_expired' && sAuth.authExpired === true && sAuth.auth401Count === 5 && sAuth.recommendedAction === 'refresh_token',
+  );
+  wd.clearAuthAlert();
+
   /* -------------------------------------------- 2. Live HTTP + SSE tests */
   const controlCalls = [];
   const intentMsgs = [];
