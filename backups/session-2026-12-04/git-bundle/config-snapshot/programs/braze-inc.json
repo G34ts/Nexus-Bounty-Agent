@@ -1,0 +1,197 @@
+{
+  "version": 1,
+  "name": "Braze, Inc.",
+  "slug": "braze-inc",
+  "generatedAt": "2026-12-03T01:35:44.521Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "https://bug-bounty-api.k8s.tools-001.d-use-1.braze-dev.com/",
+        "type": "URL"
+      },
+      {
+        "host": "https://bug-bounty-dashboard.k8s.tools-001.d-use-1.braze-dev.com/",
+        "type": "URL"
+      },
+      {
+        "host": "https://bug-bounty-mcp.k8s.tools-001.d-use-1.braze-dev.com/mcp",
+        "type": "URL"
+      },
+      {
+        "host": "https://bug-bounty-rest.k8s.tools-001.d-use-1.braze-dev.com/",
+        "type": "URL"
+      }
+    ],
+    "references": [
+      "hackerone.com"
+    ],
+    "primaryAsset": "bug-bounty-api.k8s.tools-001.d-use-1.braze-dev.com",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [],
+  "exclusions": [],
+  "report": {
+    "sections": [
+      "Affected target, feature, or URL",
+      "Description of problem",
+      "Impact of the issue",
+      "Steps to reproduce",
+      "Proof of Concept",
+      "Is knowledge of this issue currently public?"
+    ],
+    "videoRequired": false,
+    "cvss": false,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 20,
+      "maxEndpoints": 40,
+      "timeoutMinutes": 60,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos",
+      "includeTags": "access-control,clickjacking,cookies,cors,csp,race,recon,redirect",
+      "libraryClasses": [
+        "Access control",
+        "API",
+        "Injection",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jndi,bypass_403,jwt,graphql,xss,nosqli,proto,crlf,cors,cloud_meta",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [],
+    "reportGate": {
+      "excludedClasses": [],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Affected target, feature, or URL",
+        "Description of problem",
+        "Impact of the issue",
+        "Steps to reproduce",
+        "Proof of Concept",
+        "Is knowledge of this issue currently public?"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "security-headers",
+      "clickjacking",
+      "http-method-tamper",
+      "cors-misconfig",
+      "host-header-injection",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "directory-listing",
+      "source-map-exposure",
+      "secret-in-js",
+      "api-key-leak",
+      "open-redirect",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "xss-reflect",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "request-smuggling",
+      "nextjs-middleware-bypass",
+      "cve-inventory"
+    ],
+    "libraryCount": 26
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: bug-bounty-api.k8s.tools-001.d-use-1.braze-dev.com. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Affected target, feature, or URL · Description of problem · Impact of the issue · Steps to reproduce · Proof of Concept · Is knowledge of this issue currently public?.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [
+    "No out-of-scope class was detected; the report gate will only apply the generic HackerOne list."
+  ],
+  "platform": "hackerone",
+  "sourceUrl": "https://hackerone.com/braze_inc",
+  "outOfScope": {
+    "hosts": [],
+    "shadowedWildcards": [],
+    "paths": [],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social"
+    ],
+    "notes": []
+  },
+  "artexSettings": {
+    "focus": "gaps",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s."
+    ],
+    "goalAddendum": "Program: Braze, Inc. (hackerone). Rate ceiling: stay at or below 20 req/s."
+  }
+}

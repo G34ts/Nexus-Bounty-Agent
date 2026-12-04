@@ -1,0 +1,247 @@
+{
+  "version": 1,
+  "name": "Tinder",
+  "slug": "tinder",
+  "generatedAt": "2026-12-02T03:08:07.783Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "*.gotinder.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "*.tinder.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "*.tinderops.net",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "*.tinderwebstaging.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "*.tstaging.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "*.tstaging.tools",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "547702041",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "com.tinder",
+        "type": "GOOGLE_PLAY_APP_ID"
+      }
+    ],
+    "references": [
+      "hackerone.com"
+    ],
+    "primaryAsset": "gotinder.com",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [],
+  "exclusions": [],
+  "report": {
+    "sections": [
+      "Affected target, feature, or URL",
+      "Description of problem",
+      "Impact of the issue",
+      "Steps to reproduce",
+      "Proof of Concept",
+      "Is knowledge of this issue currently public?"
+    ],
+    "videoRequired": false,
+    "cvss": false,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 10,
+      "maxEndpoints": 60,
+      "timeoutMinutes": 60,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos",
+      "includeTags": "access-control,recon,cors,cookies,race,redirect",
+      "libraryClasses": [
+        "Access control",
+        "API",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jndi,jwt,graphql,bypass_403",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "directory-listing",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "security-headers"
+    ],
+    "reportGate": {
+      "excludedClasses": [],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Affected target, feature, or URL",
+        "Description of problem",
+        "Impact of the issue",
+        "Steps to reproduce",
+        "Proof of Concept",
+        "Is knowledge of this issue currently public?"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "clickjacking",
+      "http-method-tamper",
+      "cors-misconfig",
+      "host-header-injection",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "source-map-exposure",
+      "secret-in-js",
+      "api-key-leak",
+      "open-redirect",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "xss-reflect",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "cve-inventory"
+    ],
+    "libraryCount": 23
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: gotinder.com. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Affected target, feature, or URL · Description of problem · Impact of the issue · Steps to reproduce · Proof of Concept · Is knowledge of this issue currently public?.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [
+    "No out-of-scope class was detected; the report gate will only apply the generic HackerOne list."
+  ],
+  "platform": "hackerone",
+  "sourceUrl": "https://hackerone.com/tinder",
+  "outOfScope": {
+    "hosts": [
+      "console.gotinder.com",
+      "go.tinder.com",
+      "gotinder.imgix.net",
+      "www.help.tinder.com",
+      "party.tinder.com",
+      "open.tinder.com",
+      "matchmaker.tinder.com"
+    ],
+    "shadowedWildcards": [],
+    "paths": [],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "rate_limit"
+    ],
+    "notes": [
+      "AppsFlyer Subdomains — The following assets are managed by AppsFlyer and are considered out of scope:\n* party.tinder.com\n* open.tinder.com\n* matchmaker.tinder.com",
+      "console.gotinder.com — This asset is not owned by us.\n```\ndig console.gotinder.com\n... CNAME app6.creatoriq.com.\n```",
+      "go.tinder.com — `go.tinder.com` is an asset belonging to Branch.io. - You can submit reports directly to Branch here: https://branch.io/security/",
+      "gotinder.imgix.net",
+      "www.help.tinder.com — `www.help.tinder.com` is an asset belonging to Zendesk - You can submit reports directly to Zendesk here: https://hackerone.com/zendesk",
+      "These are EXACT subdomains carved OUT of the in-scope *.tinder.com / *.gotinder.com wildcards; the parent wildcards remain in scope. Never add a parent wildcard to outOfScope.hosts.",
+      "party.tinder.com, open.tinder.com, matchmaker.tinder.com are AppsFlyer-managed - third party, do not test.",
+      "console.gotinder.com is not Tinder-owned (CNAME app6.creatoriq.com) - do not test.",
+      "go.tinder.com belongs to Branch.io - report directly to Branch, do not test here.",
+      "www.help.tinder.com is Zendesk-managed - report to Zendesk, do not test.",
+      "gotinder.imgix.net is an image CDN (Imgix) - out of scope.",
+      "No vulnerability classes were explicitly excluded in the pasted policy; DoS and rate-limiting reports are treated as out of scope as a safety default."
+    ]
+  },
+  "artexSettings": {
+    "focus": "gaps",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "STRICTLY OUT OF SCOPE HOSTS (NEVER TOUCH): console.gotinder.com, go.tinder.com, gotinder.imgix.net, www.help.tinder.com",
+      "STRICTLY OUT OF SCOPE (NEVER TOUCH): party.tinder.com, open.tinder.com, matchmaker.tinder.com (AppsFlyer), console.gotinder.com, go.tinder.com (Branch.io), gotinder.imgix.net, www.help.tinder.com (Zendesk).",
+      "These exact hosts are carved out of the in-scope *.tinder.com / *.gotinder.com wildcards; do not treat the parent wildcards as excluded.",
+      "Rate ceiling: stay at or below 10 req/s (conservative; program states no explicit limit).",
+      "No DoS, no rate-limit flooding, no intrusive/active exploit payloads against production.",
+      "Mobile apps (iOS 547702041, Android com.tinder) are in scope but out of Nexus web-scan reach; do not attempt to scan them here.",
+      "Do not submit to or interact with third-party infrastructure (AppsFlyer, Branch.io, Creatoriq, Zendesk, Imgix)."
+    ],
+    "goalAddendum": "Program: Tinder (hackerone). In-scope wildcards: *.gotinder.com, *.tinder.com, *.tinderops.net, *.tinderwebstaging.com, *.tstaging.com, *.tstaging.tools. STRICTLY OUT OF SCOPE (NEVER TOUCH): party.tinder.com, open.tinder.com, matchmaker.tinder.com, console.gotinder.com, go.tinder.com, gotinder.imgix.net, www.help.tinder.com. Stay at or below 10 req/s; no DoS/rate-limit testing; focus on access-control, API and auth/BOLA gaps and verification of scanner candidates."
+  }
+}

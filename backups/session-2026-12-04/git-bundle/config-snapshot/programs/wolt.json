@@ -1,0 +1,332 @@
+{
+  "version": 1,
+  "name": "Wolt",
+  "slug": "wolt",
+  "generatedAt": "2026-11-30T01:59:10.175Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "*.wolt.com",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "1477299281",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "943905271",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "authentication.wolt.com",
+        "type": "URL"
+      },
+      {
+        "host": "com.wolt.android",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "com.wolt.courierapp",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "corporate.wolt.com",
+        "type": "URL"
+      },
+      {
+        "host": "drive.wolt.com",
+        "type": "URL"
+      },
+      {
+        "host": "merchant.wolt.com",
+        "type": "URL"
+      },
+      {
+        "host": "ops.wolt.com",
+        "type": "URL"
+      },
+      {
+        "host": "restaurant-api.wolt.com",
+        "type": "URL"
+      },
+      {
+        "host": "wolt.com",
+        "type": "URL"
+      },
+      {
+        "host": "wolt.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "authentication.wolt.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "restaurant-api.wolt.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "corporate.wolt.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "drive.wolt.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "merchant.wolt.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "ops.wolt.com",
+        "type": "DOMAIN"
+      }
+    ],
+    "references": [
+      "hackerone.com",
+      "apps.apple.com",
+      "play.google.com"
+    ],
+    "primaryAsset": "wolt.com",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [],
+  "exclusions": [],
+  "report": {
+    "sections": [
+      "Affected target, feature, or URL",
+      "Description of problem",
+      "Impact of the issue",
+      "Steps to reproduce",
+      "Proof of Concept",
+      "Is knowledge of this issue currently public?"
+    ],
+    "videoRequired": false,
+    "cvss": false,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 10,
+      "maxEndpoints": 60,
+      "timeoutMinutes": 45,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos,bruteforce,rate-limit",
+      "includeTags": "access-control,recon,auth,api",
+      "libraryClasses": [
+        "API",
+        "Business logic",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jwt,graphql,bypass_403",
+      "cveMaxFamilies": 8,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "api-verbose-errors",
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "csp-weakness-audit",
+      "default-creds",
+      "directory-listing",
+      "family-host-header",
+      "family-open-redirect",
+      "family-xss",
+      "host-header-injection",
+      "host-header-routing",
+      "oauth-redirect",
+      "open-redirect",
+      "open-redirect-param-scan",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "reset-poisoning",
+      "security-headers",
+      "sri-missing",
+      "stored-xss-review",
+      "upload-stored-xss",
+      "xss-reflect"
+    ],
+    "reportGate": {
+      "excludedClasses": [],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Affected target, feature, or URL",
+        "Description of problem",
+        "Impact of the issue",
+        "Steps to reproduce",
+        "Proof of Concept",
+        "Is knowledge of this issue currently public?"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "cors-misconfig",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "source-map-exposure",
+      "secret-in-js",
+      "api-key-leak",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "403-bypass",
+      "api-auth-missing",
+      "bfla-method-version",
+      "idor-numeric",
+      "mass-assignment",
+      "jwt-none",
+      "jwt-alg-confusion",
+      "cve-inventory"
+    ],
+    "libraryCount": 26
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: wolt.com. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Affected target, feature, or URL · Description of problem · Impact of the issue · Steps to reproduce · Proof of Concept · Is knowledge of this issue currently public?.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [
+    "No out-of-scope class was detected; the report gate will only apply the generic HackerOne list."
+  ],
+  "platform": "hackerone",
+  "sourceUrl": "https://hackerone.com/wolt",
+  "outOfScope": {
+    "hosts": [
+      "*.pipedrive.com",
+      "blog.wolt.com",
+      "gettest.wolt.com",
+      "wolt.typeform.com",
+      "links.wolt.com",
+      "press.wolt.com",
+      "wolt.atlassian.net"
+    ],
+    "shadowedWildcards": [],
+    "paths": [
+      "merchant-onboarding-service.wolt.com/merchant-admin/inbound-merchant",
+      "merchant.wolt.com/api/merchant-onboarding/merchant-admin/inbound-merchant",
+      "merchant.wolt.com/app/partner-with-wolt",
+      "restaurant-api.wolt.com/v1/waw-api/corporate-leads",
+      "wolt.com/en/wolt-for-work-contact-request"
+    ],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "rate_limit",
+      "clickjacking",
+      "open_redirect",
+      "security_headers",
+      "directory_listing",
+      "host_header_injection",
+      "self_xss",
+      "spam",
+      "social_engineering"
+    ],
+    "notes": [
+      "*.pipedrive.com — Any Pipedrive forms linked from *.wolt.com domains are out of scope.",
+      "blog.wolt.com — Keywords: Third-party SaaS, WordPress\n* Used by: Wolt employees.\n* WordPress blog hosted by wpengine.com. wpengine.com owns the infrastructu",
+      "gettest.wolt.com",
+      "https://merchant-onboarding-service.wolt.com/merchant-admin/inbound-merchant — Do not POST data here, as it will be sent to a third-party system that is also out of scope.",
+      "https://merchant.wolt.com/api/merchant-onboarding/merchant-admin/inbound-merchant — Do not POST data here, as it will be sent to a third-party system that is also out of scope.",
+      "https://merchant.wolt.com/app/partner-with-wolt",
+      "https://restaurant-api.wolt.com/v1/waw-api/corporate-leads — Do not POST data here, as it will be sent to a third-party system that is also out of scope.",
+      "https://wolt.com/en/wolt-for-work-contact-request",
+      "https://wolt.typeform.com — Any Typeform forms linked from *.wolt.com domains are out of scope.",
+      "links.wolt.com",
+      "press.wolt.com — This is a third-party SaaS and we aren't authorized to test it.",
+      "wolt.atlassian.net",
+      "*.wolt.com is IN SCOPE — do not add it to outOfScope.hosts; only the specific excluded subdomains above are out.",
+      "Never POST to /merchant-admin/inbound-merchant, /waw-api/corporate-leads, /app/partner-with-wolt, or /en/wolt-for-work-contact-request (data forwarded to third parties).",
+      "blog.wolt.com (wpengine), press.wolt.com, typeform, pipedrive, and wolt.atlassian.net are third-party SaaS — no testing.",
+      "Excluded vulnerability classes are standard HackerOne/Wolt low-value defaults inferred because the pasted policy did not enumerate them — confirm on the live policy page.",
+      "Mobile app IDs are in scope for manual/ARTEX review; web scanner cannot reach them and courier accounts are not provided."
+    ]
+  },
+  "artexSettings": {
+    "focus": "auth-bola",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "STRICTLY OUT OF SCOPE HOSTS (NEVER TOUCH): *.pipedrive.com, blog.wolt.com, gettest.wolt.com, wolt.typeform.com, links.wolt.com, press.wolt.com, wolt.atlassian.net",
+      "STRICTLY OUT OF SCOPE PATHS (NEVER TOUCH): merchant-onboarding-service.wolt.com/merchant-admin/inbound-merchant, merchant.wolt.com/api/merchant-onboarding/merchant-admin/inbound-merchant, merchant.wolt.com/app/partner-with-wolt, restaurant-api.wolt.com/v1/waw-",
+      "STRICTLY OUT OF SCOPE: blog.wolt.com, gettest.wolt.com, links.wolt.com, press.wolt.com, wolt.typeform.com, wolt.atlassian.net, *.pipedrive.com.",
+      "STRICTLY OUT OF SCOPE PATHS: merchant-onboarding-service.wolt.com/merchant-admin/inbound-merchant, merchant.wolt.com/api/merchant-onboarding/merchant-admin/inbound-merchant, merchant.wolt.com/app/partner-with-wolt, restaurant-api.wolt.com/v1/waw-api/corporate-",
+      "No DoS, rate-limit abuse, brute-force/credential stuffing, clickjacking, open-redirect, self-XSS, or social engineering.",
+      "Respect rate limits (~10 req/s); avoid intrusive scans; identify with a researcher header.",
+      "Treat third-party SaaS (wpengine, typeform, pipedrive, atlassian) as untouchable."
+    ],
+    "goalAddendum": "Focus on authN/authZ and BOLA/IDOR across authentication.wolt.com (OAuth2/OIDC/JWT) and restaurant-api.wolt.com: test whether a regular customer JWT can reach corporate, merchant, drive, or ops functionality, and whether tenant/role boundaries between customers, store managers, delivery partners, and Wolt staff can be crossed. Never touch the listed out-of-scope hosts or no-POST paths. | STRICT OUT OF SCOPE: *.pipedrive.com, blog.wolt.com, gettest.wolt.com, wolt.typeform.com, links.wolt.com, press.wolt.com, wolt.atlassian.net"
+  }
+}

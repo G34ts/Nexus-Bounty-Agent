@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "name": "Northern.tech",
+  "slug": "northern-tech",
+  "generatedAt": "2026-12-02T08:52:12.887Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "CFEngine Enterprise",
+        "type": "EXECUTABLE"
+      },
+      {
+        "host": "staging.hosted.mender.io",
+        "type": "URL"
+      }
+    ],
+    "references": [
+      "hackerone.com"
+    ],
+    "primaryAsset": "staging.hosted.mender.io",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [],
+  "exclusions": [],
+  "report": {
+    "sections": [
+      "Affected target, feature, or URL",
+      "Description of problem",
+      "Impact of the issue",
+      "Steps to reproduce",
+      "Proof of Concept",
+      "Is knowledge of this issue currently public?"
+    ],
+    "videoRequired": false,
+    "cvss": false,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 20,
+      "maxEndpoints": 40,
+      "timeoutMinutes": 60,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos",
+      "includeTags": "access-control,api,auth,cookies,cors,csp,race,recon,redirect",
+      "libraryClasses": [
+        "API",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jwt,graphql,bypass_403",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "csp-weakness-audit",
+      "default-creds",
+      "directory-listing",
+      "family-open-redirect",
+      "oauth-redirect",
+      "open-redirect",
+      "open-redirect-param-scan",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "security-headers",
+      "source-map-exposure",
+      "sri-missing"
+    ],
+    "reportGate": {
+      "excludedClasses": [],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Affected target, feature, or URL",
+        "Description of problem",
+        "Impact of the issue",
+        "Steps to reproduce",
+        "Proof of Concept",
+        "Is knowledge of this issue currently public?"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "cors-misconfig",
+      "host-header-injection",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "secret-in-js",
+      "api-key-leak",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "xss-reflect",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "403-bypass",
+      "api-auth-missing",
+      "bfla-method-version",
+      "idor-numeric",
+      "mass-assignment",
+      "jwt-none",
+      "jwt-alg-confusion",
+      "cve-inventory"
+    ],
+    "libraryCount": 27
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: docs.cfengine.com. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Affected target, feature, or URL · Description of problem · Impact of the issue · Steps to reproduce · Proof of Concept · Is knowledge of this issue currently public?.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [
+    "No out-of-scope class was detected; the report gate will only apply the generic HackerOne list."
+  ],
+  "platform": "hackerone",
+  "sourceUrl": "https://hackerone.com/northerntechhq",
+  "outOfScope": {
+    "hosts": [],
+    "shadowedWildcards": [],
+    "paths": [
+      "/logout"
+    ],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "rate_limit",
+      "open_redirect",
+      "clickjacking",
+      "security-headers"
+    ],
+    "notes": [
+      "hosted.mender.io excluded for all OTHER subdomains — only explicitly named in-scope hosts (staging.hosted.mender.io) are permitted via exact-host allowlist.",
+      "hosted.mender.io — This is our production instance. Please test on staging.hosted.mender.io instead.",
+      "hosted.mender.io (production) is OUT OF SCOPE — test on staging.hosted.mender.io instead. It is the parent of the in-scope staging host, so it is listed here as a shadowed wildcard, never in outOfScope.hosts.",
+      "All other subdomains of hosted.mender.io and mender.io are out of scope; only the explicitly named staging.hosted.mender.io is permitted (exact-host allowlist).",
+      "Do not perform DoS / stress / rate-limit-bypass testing; single-threaded, low-volume probes only.",
+      "CFEngine Enterprise testing must be against a local/VM install — do not attack Northern.tech-hosted CFEngine infrastructure."
+    ]
+  },
+  "artexSettings": {
+    "focus": "auth-bola",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "EXACT-HOST-ONLY: hosted.mender.io is out of scope EXCEPT explicitly named in-scope hosts (https://staging.hosted.mender.io)",
+      "STRICTLY IN SCOPE: only https://staging.hosted.mender.io (exact host, self-signup enabled).",
+      "STRICTLY OUT OF SCOPE: hosted.mender.io (production) and ALL other *.hosted.mender.io / *.mender.io subdomains; never send traffic to them.",
+      "EXACT-HOST-ONLY: no subdomain brute-force, no wildcard expansion beyond the named staging host.",
+      "Rate ceiling: stay at or below 20 req/s; no DoS, stress, or rate-limit-exhaustion testing.",
+      "No destructive or state-changing actions against production-like data; prefer test accounts created via self-signup."
+    ],
+    "goalAddendum": "Program: Northern.tech (HackerOne). EXACT-HOST-ONLY: hosted.mender.io (production) and all other subdomains are OUT OF SCOPE — only https://staging.hosted.mender.io is permitted. Prioritize multi-tenant authorization flaws (BOLA/IDOR/BFLA) and business-logic abuse via self-signup, then fill recon gaps. Rate ceiling 20 req/s; no DoS/rate-limit testing. CFEngine Enterprise is manual/local-VM testing only, not a scan target."
+  }
+}

@@ -1,0 +1,145 @@
+{
+  "links": [
+    {
+      "scanId": "scan_mx708rcr_aa9b48",
+      "taskId": "24",
+      "taskName": "Nexus: krisp.ai (gaps)",
+      "target": "krisp.ai",
+      "focus": "gaps",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "timeoutSeconds": 7200,
+      "createdAt": "2026-12-03T03:55:16.982Z"
+    },
+    {
+      "scanId": "scan_mx6x8hud_8ae951",
+      "taskId": "23",
+      "taskName": "Nexus: api.vault.chiatest.net (business-logic)",
+      "target": "api.vault.chiatest.net",
+      "focus": "business-logic",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-12-03T02:18:25.803Z"
+    },
+    {
+      "scanId": "scan_mx5w4rrm_6f9db6",
+      "taskId": "22",
+      "taskName": "Nexus: staging.hosted.mender.io (auth-bola)",
+      "target": "staging.hosted.mender.io",
+      "focus": "auth-bola",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-12-02T09:13:43.481Z"
+    },
+    {
+      "scanId": "scan_mx5w4rrm_6f9db6",
+      "taskId": "21",
+      "taskName": "Nexus: staging.hosted.mender.io (auth-bola)",
+      "target": "staging.hosted.mender.io",
+      "focus": "auth-bola",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-12-02T09:06:27.164Z"
+    },
+    {
+      "scanId": "scan_mx5jrb7c_a0db0e",
+      "taskId": "20",
+      "taskName": "Nexus: gotinder.com (business-logic)",
+      "target": "gotinder.com",
+      "focus": "business-logic",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-12-02T04:05:28.723Z"
+    },
+    {
+      "scanId": "scan_mx4e809v_f85e02",
+      "taskId": "19",
+      "taskName": "Nexus: vimeo.com (business-logic)",
+      "target": "vimeo.com",
+      "focus": "business-logic",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-12-01T08:06:25.870Z"
+    },
+    {
+      "scanId": "scan_mx414ic6_cc2fbc",
+      "taskId": "18",
+      "taskName": "Nexus: api.aegeanair.com (gaps)",
+      "target": "api.aegeanair.com",
+      "focus": "gaps",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-12-01T02:09:10.271Z"
+    },
+    {
+      "scanId": "scan_mx2vfm5s_c7912c",
+      "taskId": "17",
+      "taskName": "Nexus: www.bumble.com (business-logic)",
+      "target": "www.bumble.com",
+      "focus": "business-logic",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-30T06:41:09.875Z"
+    },
+    {
+      "scanId": "scan_mx2mf4t8_d01d14",
+      "taskId": "16",
+      "taskName": "Nexus: wolt.com (business-logic)",
+      "target": "wolt.com",
+      "focus": "business-logic",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-30T02:29:56.022Z"
+    },
+    {
+      "scanId": "scan_mwydk4nf_7974b4",
+      "taskId": "15",
+      "taskName": "Nexus: www.onedoc.ch (gaps)",
+      "target": "www.onedoc.ch",
+      "focus": "gaps",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-27T02:56:14.982Z"
+    },
+    {
+      "scanId": "scan_mwx3679a_ddfdb5",
+      "taskId": "14",
+      "taskName": "Nexus: infomaniak.com (auth-bola)",
+      "target": "infomaniak.com",
+      "focus": "auth-bola",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-26T05:27:02.312Z"
+    },
+    {
+      "scanId": "scan_mwx3679a_ddfdb5",
+      "taskId": "13",
+      "taskName": "Nexus: infomaniak.com (auth-bola)",
+      "target": "infomaniak.com",
+      "focus": "auth-bola",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-26T05:26:57.259Z"
+    },
+    {
+      "scanId": "scan_mwvqpz1a_3dbfcd",
+      "taskId": "12",
+      "taskName": "Nexus: m.dana.id (auth-bola)",
+      "target": "m.dana.id",
+      "focus": "auth-bola",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-25T07:35:03.790Z"
+    },
+    {
+      "scanId": "scan_mwsq08yf_982407",
+      "taskId": "11",
+      "taskName": "Nexus: sumba-cuan.store (gaps)",
+      "target": "sumba-cuan.store",
+      "focus": "gaps",
+      "assetsPushed": 0,
+      "assetPushError": "ARTEX_HTTP_400: invalid task asset association: asset_ids is required",
+      "createdAt": "2026-11-25T02:07:45.800Z"
+    }
+  ]
+}

@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "name": "Chia Network",
+  "slug": "chia-network",
+  "generatedAt": "2026-12-03T02:07:53.082Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "api.vault.chiatest.net",
+        "type": "URL"
+      },
+      {
+        "host": "https://vault.chiatest.net/",
+        "type": "URL"
+      }
+    ],
+    "references": [
+      "hackerone.com"
+    ],
+    "primaryAsset": "api.vault.chiatest.net",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [],
+  "exclusions": [],
+  "report": {
+    "sections": [
+      "Affected target, feature, or URL",
+      "Description of problem",
+      "Impact of the issue",
+      "Steps to reproduce",
+      "Proof of Concept",
+      "Is knowledge of this issue currently public?"
+    ],
+    "videoRequired": false,
+    "cvss": false,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 20,
+      "maxEndpoints": 40,
+      "timeoutMinutes": 60,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos",
+      "includeTags": "access-control,recon,cors,cookies,race",
+      "libraryClasses": [
+        "Access control",
+        "API",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jwt,graphql,bypass_403",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "api-verbose-errors",
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "csp-weakness-audit",
+      "directory-listing",
+      "family-host-header",
+      "family-open-redirect",
+      "host-header-injection",
+      "host-header-routing",
+      "oauth-redirect",
+      "open-redirect",
+      "open-redirect-param-scan",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "reset-poisoning",
+      "security-headers",
+      "sri-missing"
+    ],
+    "reportGate": {
+      "excludedClasses": [],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Affected target, feature, or URL",
+        "Description of problem",
+        "Impact of the issue",
+        "Steps to reproduce",
+        "Proof of Concept",
+        "Is knowledge of this issue currently public?"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "cors-misconfig",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "source-map-exposure",
+      "secret-in-js",
+      "api-key-leak",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "xss-reflect",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "403-bypass",
+      "api-auth-missing",
+      "bfla-method-version",
+      "idor-numeric",
+      "mass-assignment",
+      "jwt-none",
+      "jwt-alg-confusion",
+      "cve-inventory"
+    ],
+    "libraryCount": 27
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: api.vault.chiatest.net. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Affected target, feature, or URL · Description of problem · Impact of the issue · Steps to reproduce · Proof of Concept · Is knowledge of this issue currently public?.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [
+    "No out-of-scope class was detected; the report gate will only apply the generic HackerOne list."
+  ],
+  "platform": "hackerone",
+  "sourceUrl": "https://hackerone.com/chia_network",
+  "outOfScope": {
+    "hosts": [],
+    "shadowedWildcards": [],
+    "paths": [],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "rate_limit",
+      "clickjacking",
+      "security-headers",
+      "open_redirect",
+      "directory-listing",
+      "host-header-injection"
+    ],
+    "notes": [
+      "No wildcard granted: test ONLY api.vault.chiatest.net and vault.chiatest.net. Do not enumerate or probe any other *.chiatest.net host.",
+      "Production/mainnet Chia assets (chia.net, *.chia.net) are NOT in scope.",
+      "No DoS, load, or rate-limit stress testing; stay at or below 20 req/s.",
+      "Crypto wallet: never initiate, sign, or move real funds; use testnet only and avoid destructive state changes."
+    ]
+  },
+  "artexSettings": {
+    "focus": "auth-bola",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "STRICTLY OUT OF SCOPE: any host other than api.vault.chiatest.net and vault.chiatest.net (no sibling *.chiatest.net subdomains, no production chia.net assets).",
+      "STRICTLY OUT OF SCOPE: denial-of-service, load, and rate-limit stress testing; keep pacing at or below 20 req/s.",
+      "Do not attempt to move, sign, or exfiltrate real funds; operate against testnet only and avoid destructive writes.",
+      "Excluded vulnerability classes: dos, rate_limit, clickjacking, security-headers, open_redirect, directory-listing, host-header-injection."
+    ],
+    "goalAddendum": "Program: Chia Network (HackerOne). Scope is EXACTLY api.vault.chiatest.net and vault.chiatest.net (testnet crypto wallet + API) — no wildcards, no other subdomains. Prioritize auth/BOLA, token/session, and access-control flaws in the wallet API. Rate ceiling: stay at or below 20 req/s. Do not test DoS/rate-limit/clickjacking/security-headers/open-redirect/directory-listing/host-header-injection, and never move or sign real funds."
+  }
+}

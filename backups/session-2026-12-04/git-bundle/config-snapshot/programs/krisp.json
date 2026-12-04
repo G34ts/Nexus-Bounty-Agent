@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "name": "Krisp",
+  "slug": "krisp",
+  "generatedAt": "2026-12-03T03:24:47.949Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "*.krisp.ai",
+        "type": "WILDCARD"
+      },
+      {
+        "host": "Other",
+        "type": "OTHER"
+      },
+      {
+        "host": "account.krisp.ai",
+        "type": "URL"
+      },
+      {
+        "host": "analytics.krisp.ai",
+        "type": "URL"
+      },
+      {
+        "host": "api.krisp.ai",
+        "type": "URL"
+      },
+      {
+        "host": "app.krisp.ai",
+        "type": "URL"
+      },
+      {
+        "host": "help-jp.krisp.ai",
+        "type": "URL"
+      },
+      {
+        "host": "help.krisp.ai",
+        "type": "URL"
+      },
+      {
+        "host": "krisp.ai",
+        "type": "URL"
+      },
+      {
+        "host": "resources.krisp.ai",
+        "type": "URL"
+      },
+      {
+        "host": "account.krisp.ai",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "api.krisp.ai",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "app.krisp.ai",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "analytics.krisp.ai",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "krisp.ai",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "help.krisp.ai",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "help-jp.krisp.ai",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "resources.krisp.ai",
+        "type": "DOMAIN"
+      }
+    ],
+    "references": [
+      "hackerone.com"
+    ],
+    "primaryAsset": "krisp.ai",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [],
+  "exclusions": [],
+  "report": {
+    "sections": [
+      "Affected target, feature, or URL",
+      "Description of problem",
+      "Impact of the issue",
+      "Steps to reproduce",
+      "Proof of Concept",
+      "Is knowledge of this issue currently public?"
+    ],
+    "videoRequired": false,
+    "cvss": false,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 10,
+      "maxEndpoints": 60,
+      "timeoutMinutes": 45,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1200,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos,rate_limit",
+      "includeTags": "access-control,recon,cookies,cors,csp",
+      "libraryClasses": [
+        "Access control",
+        "API",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jndi,bypass_403,jwt,graphql",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "directory-listing",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "security-headers",
+      "source-map-exposure"
+    ],
+    "reportGate": {
+      "excludedClasses": [],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Affected target, feature, or URL",
+        "Description of problem",
+        "Impact of the issue",
+        "Steps to reproduce",
+        "Proof of Concept",
+        "Is knowledge of this issue currently public?"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "cors-misconfig",
+      "host-header-injection",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "secret-in-js",
+      "api-key-leak",
+      "open-redirect",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "xss-reflect",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "cve-inventory"
+    ],
+    "libraryCount": 21
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: krisp.ai. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Affected target, feature, or URL · Description of problem · Impact of the issue · Steps to reproduce · Proof of Concept · Is knowledge of this issue currently public?.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [
+    "No out-of-scope class was detected; the report gate will only apply the generic HackerOne list."
+  ],
+  "platform": "hackerone",
+  "sourceUrl": "https://hackerone.com/krisp",
+  "outOfScope": {
+    "hosts": [
+      "collateral.krisp.ai",
+      "metabase.krisp.ai",
+      "sdk-docs.krisp.ai",
+      "url5145.krisp.ai",
+      "voice-ai-newsletter.krisp.ai",
+      "whatsnew.krisp.ai",
+      "download.krisp.ai"
+    ],
+    "shadowedWildcards": [],
+    "paths": [],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "rate_limit"
+    ],
+    "notes": [
+      "krisp.ai excluded for all OTHER subdomains — only explicitly named in-scope hosts (account.krisp.ai, analytics.krisp.ai, api.krisp.ai, app.krisp.ai, help-jp.krisp.ai, help.krisp.ai, krisp.ai, resources.krisp.ai) are permitted via exact-host",
+      "*dev*.krisp.ai — Development environment",
+      "collateral.krisp.ai",
+      "metabase.krisp.ai",
+      "sdk-docs.krisp.ai",
+      "url5145.krisp.ai",
+      "voice-ai-newsletter.krisp.ai",
+      "whatsnew.krisp.ai",
+      "Parent wildcard '*.krisp.ai' is in scope ONLY except named OOS hosts; do NOT put '*.krisp.ai' in hosts — enforce exact-host allowlist instead.",
+      "*dev*.krisp.ai — Development environment, strictly out of scope.",
+      "Named OOS hosts: collateral.krisp.ai, metabase.krisp.ai, sdk-docs.krisp.ai, url5145.krisp.ai, voice-ai-newsletter.krisp.ai, whatsnew.krisp.ai.",
+      "Electron apps (download.krisp.ai/mac, /win): bypassing free-minutes limitation via changing frontend application logic is OUT OF SCOPE.",
+      "help.krisp.ai, help-jp.krisp.ai, resources.krisp.ai are VDP/no-bounty — misconfigurations only.",
+      "dos/rate_limit listed as excluded classes for safety (not explicitly program-listed)."
+    ]
+  },
+  "artexSettings": {
+    "focus": "gaps",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "STRICTLY OUT OF SCOPE HOSTS (NEVER TOUCH): collateral.krisp.ai, metabase.krisp.ai, sdk-docs.krisp.ai, url5145.krisp.ai, voice-ai-newsletter.krisp.ai, whatsnew.krisp.ai",
+      "EXACT-HOST-ONLY: krisp.ai is out of scope EXCEPT explicitly named in-scope hosts (https://account.krisp.ai)",
+      "STRICTLY OUT OF SCOPE (NEVER TOUCH): collateral.krisp.ai, metabase.krisp.ai, sdk-docs.krisp.ai, url5145.krisp.ai, voice-ai-newsletter.krisp.ai, whatsnew.krisp.ai, and any *dev*.krisp.ai",
+      "EXACT-HOST-ONLY: do not enumerate or attack non-named krisp.ai subdomains; only account.krisp.ai, api.krisp.ai, app.krisp.ai, analytics.krisp.ai, krisp.ai, help.krisp.ai, help-jp.krisp.ai, resources.krisp.ai",
+      "Do NOT test Electron app free-minutes bypass via frontend logic (out of scope).",
+      "Rate ceiling: stay at or below 20 req/s (target 10 req/s).",
+      "No DoS/rate-limit stress testing."
+    ],
+    "goalAddendum": "Program: Krisp (hackerone). STRICTLY OUT OF SCOPE (NEVER TOUCH): collateral.krisp.ai, metabase.krisp.ai, sdk-docs.krisp.ai, url5145.krisp.ai, voice-ai-newsletter.krisp.ai, whatsnew.krisp.ai, any *dev*.krisp.ai | EXACT-HOST-ONLY: parent wildcard *.krisp.ai is NOT a blanket allow — only named hosts (account/api/app/analytics.krisp.ai, krisp.ai, help.krisp.ai, help-jp.krisp.ai, resources.krisp.ai) | Electron free-minutes frontend-logic bypass is out of scope | Rate ceiling <=20 req/s."
+  }
+}

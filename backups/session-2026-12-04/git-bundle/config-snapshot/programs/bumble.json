@@ -1,0 +1,593 @@
+{
+  "version": 1,
+  "name": "Bumble",
+  "slug": "bumble",
+  "generatedAt": "2026-11-30T06:11:42.029Z",
+  "assets": {
+    "assets": [
+      {
+        "host": "351331194",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "403684733",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "6444040977",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "930441707",
+        "type": "APPLE_STORE_APP_ID"
+      },
+      {
+        "host": "api.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "app.geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "app.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "badoocdn.com",
+        "type": "URL"
+      },
+      {
+        "host": "bma.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "bma.bumble.com",
+        "type": "URL"
+      },
+      {
+        "host": "ccardseu1.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "ccardsus1.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "chatdate.app",
+        "type": "URL"
+      },
+      {
+        "host": "com.badoo.mobile",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "com.badoo.twa",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "com.bumble.app",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "com.bumblebff.app",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "com.genevachat.staging",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "com.hotornot.app",
+        "type": "GOOGLE_PLAY_APP_ID"
+      },
+      {
+        "host": "corp.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "deeplinks.geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "deeplinks.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "eu1.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "gateway.geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "gateway.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "go.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "hotornot.com",
+        "type": "URL"
+      },
+      {
+        "host": "https://testflight.apple.com/join/Y4cHu289",
+        "type": "URL"
+      },
+      {
+        "host": "links.geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "links.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "m.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "meu1.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "mus1.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "payments.geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "payments.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "presence.geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "presence.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "router.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "social.geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "social.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "sockets.geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "sockets.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "translate.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "us1.badoo.com",
+        "type": "URL"
+      },
+      {
+        "host": "web.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "www.bumble.com",
+        "type": "URL"
+      },
+      {
+        "host": "www.geneva-staging.chat",
+        "type": "URL"
+      },
+      {
+        "host": "www.geneva-staging.com",
+        "type": "URL"
+      },
+      {
+        "host": "www.bumble.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "api.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "app.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "app.geneva-staging.chat",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "badoocdn.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "bma.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "bma.bumble.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "ccardseu1.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "ccardsus1.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "chatdate.app",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "corp.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "deeplinks.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "deeplinks.geneva-staging.chat",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "eu1.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "gateway.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "gateway.geneva-staging.chat",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "geneva-staging.chat",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "go.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "hotornot.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "links.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "links.geneva-staging.chat",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "m.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "meu1.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "mus1.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "payments.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "payments.geneva-staging.chat",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "presence.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "presence.geneva-staging.chat",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "router.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "social.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "social.geneva-staging.chat",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "sockets.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "sockets.geneva-staging.chat",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "translate.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "us1.badoo.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "web.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "www.geneva-staging.com",
+        "type": "DOMAIN"
+      },
+      {
+        "host": "www.geneva-staging.chat",
+        "type": "DOMAIN"
+      }
+    ],
+    "references": [
+      "hackerone.com",
+      "apps.apple.com",
+      "play.google.com"
+    ],
+    "primaryAsset": "www.bumble.com",
+    "testSite": null
+  },
+  "uploads": {
+    "inScope": false,
+    "allowedExtensions": [],
+    "bypassSystem": false,
+    "contentMarker": "",
+    "contentDetection": false,
+    "shouldRender": false,
+    "impactRequired": false
+  },
+  "auth": {
+    "twoFactor": false,
+    "codeGuessingRequested": false,
+    "lockoutRisk": false
+  },
+  "prohibitions": [],
+  "exclusions": [],
+  "report": {
+    "sections": [
+      "Affected target, feature, or URL",
+      "Description of problem",
+      "Impact of the issue",
+      "Steps to reproduce",
+      "Proof of Concept",
+      "Is knowledge of this issue currently public?"
+    ],
+    "videoRequired": false,
+    "cvss": false,
+    "safeHarbor": false,
+    "disclosureRestricted": false,
+    "duplicatePolicy": false,
+    "format": "hackerone"
+  },
+  "conflicts": [],
+  "config": {
+    "scanOptions": {
+      "rateLimit": 10,
+      "maxEndpoints": 50,
+      "timeoutMinutes": 45,
+      "scriptStage": false,
+      "scriptBudget": 400,
+      "libraryStage": true,
+      "libraryIntrusive": false,
+      "libraryBudget": 1000,
+      "activeProbe": false,
+      "excludeTags": "intrusive,dos,rate-limit",
+      "includeTags": "access-control,recon",
+      "libraryClasses": [
+        "API",
+        "CVE library"
+      ],
+      "cveYears": ">=2021",
+      "cveKevOnly": true,
+      "cveFamily": "sqli,ssrf,lfi,cmdi,deser,xxe,ssti,jwt,graphql,bypass_403,cors",
+      "cveMaxFamilies": 6,
+      "jsMine": true
+    },
+    "blockedTemplates": [
+      "api-verbose-errors",
+      "cache-key-poisoning-detect",
+      "cache-poisoning",
+      "clickjacking",
+      "csp-weakness-audit",
+      "default-creds",
+      "directory-listing",
+      "family-host-header",
+      "family-open-redirect",
+      "host-header-injection",
+      "host-header-routing",
+      "oauth-redirect",
+      "open-redirect",
+      "open-redirect-param-scan",
+      "race-condition",
+      "race-single-packet",
+      "rate-limit-login",
+      "request-smuggling",
+      "reset-poisoning",
+      "security-headers",
+      "sri-missing"
+    ],
+    "reportGate": {
+      "excludedClasses": [],
+      "requirePoc": true,
+      "requireVideo": false,
+      "requiredSections": [
+        "Affected target, feature, or URL",
+        "Description of problem",
+        "Impact of the issue",
+        "Steps to reproduce",
+        "Proof of Concept",
+        "Is knowledge of this issue currently public?"
+      ]
+    },
+    "manualChecks": [],
+    "libraryScripts": [
+      "http-method-tamper",
+      "cors-misconfig",
+      "graphql-introspection",
+      "graphql-suggestions",
+      "exposed-files",
+      "source-map-exposure",
+      "secret-in-js",
+      "api-key-leak",
+      "ssrf-internal",
+      "lfi-traversal",
+      "sqli-error",
+      "sqli-boolean",
+      "xss-reflect",
+      "ssti",
+      "crlf-injection",
+      "xxe",
+      "deserialization-detect",
+      "prototype-pollution",
+      "nextjs-middleware-bypass",
+      "403-bypass",
+      "api-auth-missing",
+      "bfla-method-version",
+      "idor-numeric",
+      "mass-assignment",
+      "jwt-none",
+      "jwt-alg-confusion",
+      "cve-inventory"
+    ],
+    "libraryCount": 27
+  },
+  "plan": [
+    {
+      "id": "scope",
+      "title": "Confirm the asset is listed",
+      "detail": "Primary asset: api.geneva-staging.com. Anything outside the published scope is not eligible, even if it is reachable.",
+      "limits": [
+        "Do not touch excluded domains, employees, customers or third-party vendors."
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Passive and low-rate active mapping",
+      "detail": "Scan at 20 req/s with a 60-minute ceiling and 40 endpoints. The gates are the policy, not the tool defaults.",
+      "limits": [
+        "One host at a time.",
+        "No DoS, no flood, no credential stuffing."
+      ]
+    },
+    {
+      "id": "evidence",
+      "title": "Capture a reproducible proof",
+      "detail": "Save the request/response pair, the exact payload, the account used and a timestamp. If the program requires a video, record the full sequence before reporting.",
+      "limits": [
+        "No PII beyond your own test data.",
+        "Do not exfiltrate a database to prove access; demonstrate the first row or the index change."
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Write to the required format",
+      "detail": "Sections: Affected target, feature, or URL · Description of problem · Impact of the issue · Steps to reproduce · Proof of Concept · Is knowledge of this issue currently public?.",
+      "limits": [
+        "Video is optional unless the report needs it.",
+        "State honestly whether the issue is publicly known.",
+        "One root cause, one report; duplicates are closed."
+      ]
+    }
+  ],
+  "warnings": [
+    "No out-of-scope class was detected; the report gate will only apply the generic HackerOne list."
+  ],
+  "platform": "hackerone",
+  "sourceUrl": "https://hackerone.com/bumble",
+  "outOfScope": {
+    "hosts": [
+      "blog.bumble.com",
+      "brand.bumble.com",
+      "honey.bumble.com",
+      "shop.bumble.com",
+      "thebeehive.bumble.com"
+    ],
+    "shadowedWildcards": [],
+    "paths": [],
+    "cidrs": [],
+    "classes": [
+      "dos",
+      "social",
+      "rate_limit",
+      "clickjacking",
+      "open_redirect",
+      "security_headers",
+      "self_xss",
+      "social_engineering",
+      "host_header_injection",
+      "directory_listing"
+    ],
+    "notes": [
+      "blog.bumble.com",
+      "brand.bumble.com",
+      "honey.bumble.com",
+      "shop.bumble.com",
+      "thebeehive.bumble.com",
+      "Only the explicitly listed hosts are in scope; no wildcard/subdomain enumeration.",
+      "blog/brand/honey/shop/thebeehive.bumble.com are strictly out of scope.",
+      "Mobile app IDs require manual mobile testing, not Nexus web scanning.",
+      "No DoS, stress, brute-force or high-volume/flood testing.",
+      "No real payment transactions against payments.* staging endpoints.",
+      "No social engineering, phishing or physical testing."
+    ]
+  },
+  "artexSettings": {
+    "focus": "auth-bola",
+    "timeoutSeconds": 7200,
+    "constraints": [
+      "Excluded vulnerability classes (do not report): dos, social",
+      "Rate ceiling: stay at or below 20 req/s.",
+      "STRICTLY OUT OF SCOPE HOSTS (NEVER TOUCH): blog.bumble.com, brand.bumble.com, honey.bumble.com, shop.bumble.com, thebeehive.bumble.com",
+      "STRICTLY OUT OF SCOPE: blog.bumble.com, brand.bumble.com, honey.bumble.com, shop.bumble.com, thebeehive.bumble.com.",
+      "Only touch the explicit in-scope hosts — no wildcard subdomain discovery on *.bumble.com or *.badoo.com.",
+      "No DoS, stress, flooding, brute-force or rate-limit abuse.",
+      "Do not perform real charges or card flows on payments.geneva-staging.* endpoints.",
+      "No social engineering, phishing, or physical access testing.",
+      "Mobile app IDs (App Store / Play / TestFlight) are in scope but require manual mobile review, not web probing; staging BFF build access is via informational report only."
+    ],
+    "goalAddendum": "Pursue authN/authZ (BOLA/IDOR) and business-logic gaps on the named in-scope web/API hosts only; treat staging data as sensitive, never mass-create accounts, and reconfirm the host is on the explicit in-scope list before any active request. | STRICT OUT OF SCOPE: blog.bumble.com, brand.bumble.com, honey.bumble.com, shop.bumble.com, thebeehive.bumble.com"
+  }
+}
