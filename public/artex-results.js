@@ -269,7 +269,7 @@
   }
 
   async function loadSubmissionDraft(finding, btn, slot, platform = 'hackerone') {
-    const fid = finding && (finding.id || finding.findingId);
+    const fid = finding && (finding.findingId || finding.id);
     if (!fid || !slot) return;
     const orig = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = 'Drafting…'; }
@@ -337,7 +337,7 @@
   }
 
   async function checkFindingTraffic(finding, pillEl) {
-    const fid = finding && (finding.id || finding.findingId);
+    const fid = finding && (finding.findingId || finding.id);
     if (!fid || !pillEl) return;
     pillEl.textContent = 'Checking…';
     try {
@@ -356,7 +356,7 @@
   }
 
   async function retestArtexFinding(finding, btn) {
-    const fid = finding && (finding.id || finding.findingId);
+    const fid = finding && (finding.findingId || finding.id);
     if (!fid) return setStatus('Missing ARTEX finding id for retest.', true);
     const orig = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = 'Launching retest…'; }
