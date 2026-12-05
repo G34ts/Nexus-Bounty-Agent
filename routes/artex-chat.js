@@ -550,18 +550,38 @@ function registerArtexChatRoutes(app, {
     return res.json({ ok: true, findingId, count: (tr.bindings || []).length, bindings: tr.bindings || [] });
   }));
 
-  /* Trigger ARTEX native Retester to independently re-verify a finding & bind proxy traffic. */
+  /* Trigger ARTEX native Retester to independently re-verify a finding & bind proxy traffic.
+     Reliability guard (A1): flaky free public proxies chained behind 127.0.0.1:8788 caused
+     HTTP 502 Bad Gateway failures during Retests; default to clearing any non-private upstream
+     global_proxy (keeping local 127.0.0.1:8788 recording active) unless clearPublicProxy=false. */
   app.post('/api/artex/findings/:id/retest', asyncRoute(async (req, res) => {
     const findingId = String(req.params.id || '').trim();
     if (!findingId) return res.status(400).json({ ok: false, error: 'INVALID_FINDING_ID' });
     if (!artexUpstream.configured()) {
       return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
     }
+    let clearedPublicProxy = false;
+    const clearPublicProxy = !(req.body && req.body.clearPublicProxy === false);
+    if (clearPublicProxy && typeof artexUpstream.getProxyStatus === 'function' && typeof artexUpstream.setGlobalProxy === 'function') {
+      try {
+        const px = await artexUpstream.getProxyStatus();
+        const rawProxy = String((px.ok && px.data && (px.data.global_proxy || px.data.proxy || px.data.url)) || '').trim();
+        let isPrivateProfile = false;
+        if (rawProxy && egressProfiles && typeof egressProfiles.list === 'function') {
+          const profs = egressProfiles.list({ includeSecrets: false }) || [];
+          isPrivateProfile = profs.some((p) => p && p.host && rawProxy.includes(p.host));
+        }
+        if (rawProxy && !isPrivateProfile) {
+          const cleared = await artexUpstream.setGlobalProxy('');
+          if (cleared && cleared.ok) clearedPublicProxy = true;
+        }
+      } catch (_) { /* best effort; never block retest */ }
+    }
     const rt = typeof artexUpstream.retestFinding === 'function'
       ? await artexUpstream.retestFinding(findingId)
       : { ok: false, status: 501, error: 'UNSUPPORTED' };
     try {
-      store.audit('artex.finding.retest', { findingId, ok: Boolean(rt.ok), status: rt.status || 0 });
+      store.audit('artex.finding.retest', { findingId, ok: Boolean(rt.ok), status: rt.status || 0, clearedPublicProxy });
     } catch (_) { /* best effort */ }
     if (!rt.ok) {
       return res.status(rt.status >= 400 ? rt.status : 502).json({
@@ -570,7 +590,7 @@ function registerArtexChatRoutes(app, {
         detail: rt.detail || 'ARTEX retest launch failed',
       });
     }
-    return res.status(201).json({ ok: true, findingId, data: rt.data || null });
+    return res.status(201).json({ ok: true, findingId, clearedPublicProxy, data: rt.data || null });
   }));
 
   /* Generate a platform-ready submission draft (.md) from an ARTEX finding + bound traffic. */
@@ -941,7 +961,7 @@ function registerArtexChatRoutes(app, {
       return res.status(409).json({ ok: false, error: 'ARTEX_URL_UNSET', detail: 'ARTEX_URL is not configured' });
     }
     const body = req.body || {};
-    const preferFollowUp = body.asFollowUp === true;
+    const preferFollowUp = body.asFollowUp === true || Boolean(String(body.subsystemPin || '').trim());
     const timeoutSeconds = Math.max(1800, Math.min(86400, Number(body.timeoutSeconds) || Number(process.env.ARTEX_TASK_TIMEOUT_SECONDS) || 14400));
 
     const [tRes, iRes] = await Promise.all([
@@ -1062,12 +1082,28 @@ function registerArtexChatRoutes(app, {
     if (status === 'running' || status === 'created') {
       try { await artexUpstream.controlTask(taskId, 'pause'); } catch (_) {}
     }
-    const baseName = String(taskObj.name || `Task #${taskId}`).replace(/\s*\(cont(?:\.\s*\d+)?\)\s*$/i, '').trim();
+    const subsystemPin = String((req.body && req.body.subsystemPin) || '').trim().slice(0, 320);
+    const sniperRiskArea = String((req.body && req.body.riskArea) || '').trim().slice(0, 64);
+    const isSniper = Boolean(subsystemPin);
+    const effectiveTimeout = isSniper
+      ? Math.max(900, Math.min(7200, Number(req.body && req.body.timeoutSeconds) || 3600))
+      : timeoutSeconds;
+    const baseName = String(taskObj.name || `Task #${taskId}`).replace(/\s*\((?:cont(?:\.\s*\d+)?|sniper)\)\s*$/i, '').trim();
+    const sniperGoal = isSniper
+      ? [
+          `[SNIPER FOLLOW-UP — 1 SINGLE GOAL ONLY — DO NOT WIDEN SCOPE]`,
+          `Parent task: #${taskId}. Target lead: ${subsystemPin}${sniperRiskArea ? ` (risk area: ${sniperRiskArea})` : ''}.`,
+          `1. Focus 100% of worker turns exclusively on confirming or decisively falsifying this single surface/lead.`,
+          `2. Do NOT re-scan other hosts, marketing pages, or already ruled-out endpoints from task #${taskId}.`,
+          `3. Route final verification exchanges through local recording proxy http://127.0.0.1:8788 (with curl --no-keepalive -sk) and bind traffic_refs (baseline + proof + verification) before reporting.`,
+          `4. If confirmed via 3-pass gate, report immediately; if clearly blocked/non-exploitable, record a crisp fact and stop cleanly.`,
+        ].join('\n')
+      : String(taskObj.goal || `Continue the investigation from task #${taskId}, building on all inherited facts, assets, and coverage without repeating finished dead-ends.`);
     const created = await artexUpstream.createTask({
-      name: `${baseName} (cont.)`,
+      name: isSniper ? `${baseName} (sniper)` : `${baseName} (cont.)`,
       description: String(taskObj.description || `Continuation of ARTEX task #${taskId}`),
-      goal: String(taskObj.goal || `Continue the investigation from task #${taskId}, building on all inherited facts, assets, and coverage without repeating finished dead-ends.`),
-      timeoutSeconds,
+      goal: sniperGoal,
+      timeoutSeconds: effectiveTimeout,
       sourceTaskIds: [taskId],
       seedFirstIntent: true,
     });

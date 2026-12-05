@@ -28,9 +28,12 @@ const DB_FILE = path.join(TMP, 'smoke.db');
    host this suite used to hard-code. Use an in-scope host in that case and keep
    the NXDOMAIN fixture otherwise, so the suite exercises the same paths on an
    operator machine as on CI. */
+const SCOPE_TARGETS_FILE = process.env.NEXUS_SCOPE_TARGETS
+  ? path.resolve(process.env.NEXUS_SCOPE_TARGETS)
+  : path.join(__dirname, '..', 'config', 'scope-targets.json');
 const IMPORTED_SCOPE = (() => {
   try {
-    const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+    const doc = JSON.parse(fs.readFileSync(SCOPE_TARGETS_FILE, 'utf8'));
     if (doc && doc.enforced) {
       const entry = (doc.entries || []).find((row) => row.scannable && row.host && !row.wildcard);
       if (entry) return entry.host;
@@ -40,7 +43,7 @@ const IMPORTED_SCOPE = (() => {
 })();
 const SCOPE_HOSTS = (() => {
   try {
-    const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+    const doc = JSON.parse(fs.readFileSync(SCOPE_TARGETS_FILE, 'utf8'));
     if (!doc || !doc.enforced) return [];
     return [...new Set((doc.entries || [])
       .filter((row) => row.scannable && row.host && !row.wildcard && /^[a-z0-9.-]+$/i.test(row.host))
@@ -60,7 +63,7 @@ const PORT_TARGET_BASE = SCOPE_HOSTS[1] || SCOPE_HOSTS[0] || 'port.nexus.invalid
    entry's own path so the test exercises the URL form rather than the guard. */
 const PORT_TARGET_PATH = (() => {
   try {
-    const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+    const doc = JSON.parse(fs.readFileSync(SCOPE_TARGETS_FILE, 'utf8'));
     if (!doc || !doc.enforced) return '/admin';
     const row = (doc.entries || []).find((e) => e.scannable && e.host === PORT_TARGET_BASE && e.path);
     return row ? row.path : '/';
@@ -526,7 +529,7 @@ function watchScan(timeoutMs = 45000) {
       const endpointUrls = assets.filter((a) => a.kind === 'endpoint').map((a) => String(a.value || a.url || ''));
       const authorised = (() => {
         try {
-          const doc = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'scope-targets.json'), 'utf8'));
+          const doc = JSON.parse(fs.readFileSync(SCOPE_TARGETS_FILE, 'utf8'));
           return (doc.entries || []).filter((e) => e.scannable && e.path).map((e) => e.path);
         } catch (_) { return []; }
       })();

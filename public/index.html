@@ -58,7 +58,7 @@
         <span class="nav-label">Scripts</span>
         <span class="navcount" id="nav-scripts">0</span>
       </a>
-      <a href="#agent" data-view="agent" title="Agent">
+      <a href="#agent" data-view="agent" title="Agent (legacy)" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6"/></svg>
         <span class="nav-label">Agent</span>
         <span class="navdot" id="agent-live" hidden aria-label="scan running"></span>
@@ -68,7 +68,7 @@
         <span class="nav-label">ARTEX</span>
         <span class="navdot" id="artex-dot" hidden aria-label="ARTEX bridge enabled"></span>
       </a>
-      <a href="#burp" data-view="burp" title="Burp Suite">
+      <a href="#burp" data-view="burp" title="Burp Suite (legacy)" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
         <span class="nav-label">Burp</span>
         <span class="navdot" id="burp-dot" hidden aria-label="burp connected"></span>
@@ -2143,6 +2143,24 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
           <div class="tool-status" id="tool-status"></div>
         </section>
 
+        <section class="card" aria-labelledby="opt-tools-title">
+          <div class="card-head"><h2 id="opt-tools-title">Optional enrichers &amp; OOB poller</h2><span class="badge neutral">zero-token</span></div>
+          <div class="guard-list" id="optional-tools-list">
+            <div class="guard-row"><span>Loading optional binaries…</span></div>
+          </div>
+          <div class="guard-list" style="margin-top:10px">
+            <div class="guard-row"><span>Interactsh Poller</span><code id="oob-poller-status-text">Checking…</code></div>
+            <div class="guard-row"><span>Active OOB Domain</span><code id="oob-poller-domain">—</code></div>
+            <div class="guard-row"><span>Correlated Inbox</span><span id="oob-poller-counts">—</span></div>
+          </div>
+          <div class="multi-row" style="margin-top:10px">
+            <button class="btn primary sm" id="btn-oob-poller-start" type="button">Start OOB Poller</button>
+            <button class="btn ghost sm" id="btn-oob-poller-stop" type="button">Stop</button>
+            <button class="btn ghost sm" id="btn-oob-domain-copy" type="button">Copy Domain</button>
+            <button class="btn ghost sm" id="btn-oob-poller-refresh" type="button">Refresh</button>
+          </div>
+        </section>
+
         <section class="card" aria-labelledby="storage-title">
           <div class="card-head"><h2 id="storage-title">Storage</h2></div>
           <div class="guard-list" id="storage-list"></div>
@@ -2290,6 +2308,7 @@ Header Authorization: Bearer &lt;same token&gt;</pre>
   <script src="/artex-chat.js" defer></script>
   <script src="/program-chat.js" defer></script>
   <script src="/radar.js" defer></script>
+  <script src="/oob-ui.js" defer></script>
 
 
   <div class="modal burp-settings-modal" id="burp-settings-modal" hidden>

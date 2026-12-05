@@ -165,6 +165,23 @@ function readSseUntil(port, pathname, headers = {}, stopFn = () => false, timeou
   );
   wd.clearAuthAlert();
 
+  for (let i = 0; i < 5; i += 1) {
+    wd.recordActivity({ session: 'intent:10', kind: 'tool_result', content: '{"errors":[{"extensions":{"code":"UNAUTHENTICATED"}}]}' });
+  }
+  const sGql = wd.snapshot();
+  check('flags auth_expired on repeated GraphQL UNAUTHENTICATED responses',
+    sGql.status === 'auth_expired' && sGql.authExpired === true && sGql.auth401Count === 5,
+  );
+  wd.clearAuthAlert();
+
+  wd.recordActivity({ session: 'intent:11', kind: 'tool_result', content: 'curl: (56) Received HTTP code 502 from proxy after CONNECT' });
+  wd.recordActivity({ session: 'intent:11', kind: 'tool_result', content: 'PROXY_502_UPSTREAM_DEAD via 127.0.0.1:8788' });
+  const sPx = wd.snapshot();
+  check('flags proxy_dead & drop_proxy when upstream recording proxy returns repeated 502',
+    sPx.status === 'proxy_dead' && sPx.proxyDead === true && sPx.proxy502Count === 2 && sPx.recommendedAction === 'drop_proxy',
+  );
+  wd.clearProxyAlert();
+
   /* -------------------------------------------- 2. Live HTTP + SSE tests */
   const controlCalls = [];
   const intentMsgs = [];

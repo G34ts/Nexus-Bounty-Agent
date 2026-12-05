@@ -526,6 +526,49 @@
         oc.textContent = e.outcome;
         top.appendChild(oc);
       }
+      if (String(e.outcome || '').toLowerCase() === 'needs_follow_up' && e.surface) {
+        const sniperBtn = document.createElement('button');
+        sniperBtn.type = 'button';
+        sniperBtn.className = 'artex-pill-btn';
+        sniperBtn.textContent = 'Sniper 60m';
+        sniperBtn.title = 'Spawn a focused 60-minute single-goal Sniper task targeting only this lead';
+        sniperBtn.addEventListener('click', async () => {
+          const tid = activeTaskId();
+          if (!tid) return;
+          const orig = sniperBtn.textContent;
+          sniperBtn.disabled = true;
+          sniperBtn.textContent = 'Launching…';
+          try {
+            const res = await fetch(`/api/artex/tasks/${encodeURIComponent(tid)}/continue`, {
+              method: 'POST',
+              headers: authHeaders(true),
+              body: JSON.stringify({
+                asFollowUp: true,
+                timeoutSeconds: 3600,
+                subsystemPin: String(e.surface || '').slice(0, 320),
+                riskArea: String(e.risk_area || '').slice(0, 64),
+              }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.ok) {
+              setStatus(`Sniper launch failed: ${data.detail || data.error || res.status}`, true);
+              sniperBtn.textContent = orig;
+              sniperBtn.disabled = false;
+              return;
+            }
+            setStatus(`Sniper 60m task #${data.continuedTaskId} launched for "${String(e.surface).slice(0, 60)}"`);
+            sniperBtn.textContent = `Task #${data.continuedTaskId} ✓`;
+            if (typeof window.nexusArtexSelectTask === 'function' && data.continuedTaskId) {
+              window.nexusArtexSelectTask(String(data.continuedTaskId));
+            }
+          } catch (err) {
+            setStatus(`Sniper error: ${err.message}`, true);
+            sniperBtn.textContent = orig;
+            sniperBtn.disabled = false;
+          }
+        });
+        top.appendChild(sniperBtn);
+      }
       const title = document.createElement('div');
       title.className = 'artex-finding-title';
       title.textContent = e.surface || 'Tested surface';

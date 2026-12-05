@@ -2008,6 +2008,9 @@ const PAGES = {
           }
         }
       }
+      if ((focus === 'auth-bola' || focus === 'business-logic') && !rolesPayload) {
+        toast('Heads-up: 0 Nexus Roles attached for auth/logic sprint — add 1–2 test accounts in ARTEX Task Credentials right after launch so workers do not stall on an auth wall.');
+      }
       const res = await fetch('/api/artex/handoff', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

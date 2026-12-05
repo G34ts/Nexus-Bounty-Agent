@@ -2007,6 +2007,11 @@
       el.style.color = '#38bdf8';
       el.title = 'Workers are in their conclude/flush grace window before pausing';
       if (concludeBtn) concludeBtn.classList.remove('artex-pill-btn--warn');
+    } else if (wd.proxyDead) {
+      el.textContent = `PROXY 502 (${wd.proxy502Count || 2}×) · ${rateTxt}`;
+      el.style.color = '#fca5a5';
+      el.title = 'Upstream public proxy returned HTTP 502 behind 127.0.0.1:8788 — click Direct (off) in Bridge state to restore recording proxy';
+      if (concludeBtn) concludeBtn.classList.add('artex-pill-btn--warn');
     } else if (stalled.length) {
       el.textContent = `STALLED (${stalled.length}) · ${rateTxt}`;
       el.style.color = 'var(--warn, #f5b942)';
@@ -2033,16 +2038,21 @@
     const authTitle = byId('artex-auth-title');
     const tid = activeTaskId();
     if (authBanner) {
-      if (wd.authExpired && tid && !dismissedAuthAlertTasks.has(tid)) {
+      if (wd.proxyDead && tid) {
         authBanner.hidden = false;
         if (authTitle) {
-          authTitle.textContent = `⚠ Session token may have expired (${wd.auth401Count || 5}× 401/expired responses on task #${tid})`;
+          authTitle.textContent = `⚠ Recording proxy upstream returned ${wd.proxy502Count || 2}× HTTP 502 on task #${tid} — switch ARTEX egress to Direct (off) to stop voiding requests`;
+        }
+      } else if (wd.authExpired && tid && !dismissedAuthAlertTasks.has(tid)) {
+        authBanner.hidden = false;
+        if (authTitle) {
+          authTitle.textContent = `⚠ Session token may have expired or auth wall hit (${wd.auth401Count || 5}× 401/UNAUTHENTICATED on task #${tid})`;
         }
         if (!seenAuthAlertTasks.has(tid)) {
           seenAuthAlertTasks.add(tid);
           playAlertChime('approval');
         }
-      } else if (!wd.authExpired) {
+      } else if (!wd.authExpired && !wd.proxyDead) {
         authBanner.hidden = true;
       }
     }
