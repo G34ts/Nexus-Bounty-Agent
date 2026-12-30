@@ -40,6 +40,7 @@ NexusBountyAgent/
 │  ├─ index.html          operator console (semantic HTML, no inline script/style)
 │  ├─ app.css / app.js    design tokens, layout & console logic (vanilla, CSP 'self')
 │  ├─ artex-{chat,graph,results}.js  ARTEX split-pane live SSE terminal, graph & results UI
+│  ├─ oob-ui.js           Interactsh / Correlated OOB Callback Inbox UI
 │  ├─ radar.js            Bounty Target Radar UI
 │  └─ docs.html / docs.css / artex.html  pipeline & ARTEX operator documentation
 ├─ config/
@@ -706,21 +707,23 @@ with **ARTEX 0.7.0** over both a **14-tool Streamable HTTP MCP bridge**
   with yellow alert banner & live timeout countdown, and linked continuation
   for timed-out/terminal tasks.
 - **Guardrails, Watchdogs & Cost/Quality Controls:**
-  - **Sprint timeout presets**, **Subsystem Pin**, strict `target_gate`, and
-    opt-in **Roles credential handoff** to ARTEX workers.
+  - **Sprint & Sniper 60m timeout presets**, **Subsystem Pin**, strict
+    `target_gate`, and opt-in **Roles credential handoff** to ARTEX workers.
   - **Multi-LLM worker rotation** (`PUT /api/artex/tasks/:id/llm`) and a
     **3-pass self-confirmation & skeptical falsification gate** for low-cost
     DeepSeek routing.
-  - **Burn-rate, stall & anti-snowball watchdog** (`lib/artex-watchdog.js`)
-    with task pause/resume, **T-3m auto-flush**, and **401 auth watchdog**.
+  - **Burn-rate, stall, anti-snowball, proxy-502 & auth-wall watchdogs**
+    (`lib/artex-watchdog.js`) with task pause/resume, **T-3m auto-flush**, and
+    **401 auth watchdog**.
 - **Bidirectional Workflows & Proof Promotion:**
   - **HAR / OpenAPI / GraphQL importer** to seed ARTEX tasks with captured
     browser/API traffic.
   - **One-click ARTEX → Nexus Proof Lab promotion** (`lib/artex-promote.js`)
     so confirmed ARTEX findings enter Nexus's evidence ledger and report flow.
-  - **Retest & submission drafts** (resolving standalone `findingId` cleanly
-    for retests, traffic playback, and platform exports) plus a shared
-    **Target Recon Scratchpad** readable by ARTEX via MCP.
+  - **Direct retests & submission drafts** (resolving standalone `findingId`
+    cleanly for retests, traffic playback, and platform exports), portable
+    `evidence-and-workflow-discipline` skill, decluttered sidebar navigation,
+    and a shared **Target Recon Scratchpad** readable by ARTEX via MCP.
 
 Full setup, every case and troubleshooting: **[docs/ARTEX.md](docs/ARTEX.md)**
 or `/artex.html`.
@@ -1355,9 +1358,10 @@ console and the ARTEX MCP surface:
   `routes/auth-matrix.js`) — cross-account authorization matrix testing across
   multiple configured roles with built-in OPSEC and SSRF guards.
 - **Correlated OOB Callback Inbox** (`lib/oob-inbox.js`,
-  `lib/interactsh-poller.js`, `routes/oob-inbox.js`) — issues per-finding OOB
-  correlation tokens, polls Interactsh/webhooks, and surfaces matched DNS/HTTP
-  callbacks in the console and via `nexus_oob_status`.
+  `lib/interactsh-poller.js`, `routes/oob-inbox.js`, `public/oob-ui.js`) —
+  issues per-finding OOB correlation tokens, polls Interactsh/webhooks, and
+  surfaces matched DNS/HTTP callbacks in a dedicated Interactsh UI and via
+  `nexus_oob_status`.
 - **Deterministic $0-Token Attack Playbooks** (`lib/report-playbook.js`,
   `nexus_playbooks`) — generates structured verification playbooks and surface
   focus chains from completed scans without spending LLM tokens, respecting
