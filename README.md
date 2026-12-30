@@ -1,9 +1,11 @@
 # NEXUS-BOUNTY — scope-guarded bug bounty orchestration backend
 
-Local control plane that drives `subfinder` → `dnsx` → `httpx` → `katana` →
-`nuclei` against an **authorised** apex domain, streams a quiet counter view plus
-raw tool output to the browser, persists findings in SQLite, and refuses to run
-anything outside the declared scope.
+Local control plane (**v0.7.3**) that drives `subfinder` → `dnsx` → `httpx` → `katana` →
+`nuclei` (plus optional `gau`, `jsluice`, `trufflehog`, `interactsh-client`, `ffuf`, and `arjun`)
+against an **authorised** apex domain, streams a quiet counter view plus raw tool output to the
+browser, persists findings and evidence in SQLite, refuses to run anything outside the declared
+scope, and orchestrates live autonomous pentesting with **ARTEX 0.7.0** over a **14-tool MCP
+bridge + REST/SSE console**.
 
 ```
 NexusBountyAgent/
@@ -12,33 +14,41 @@ NexusBountyAgent/
 ├─ database/
 │  ├─ db.js               schema + prepared statements (better-sqlite3, node:sqlite fallback)
 │  └─ nexus.db            created on first boot (WAL)
+├─ routes/
+│  ├─ artex-{chat,stream,proxy,promote}.js  ARTEX 0.7.0 SSE terminal, handoff & Proof Lab promotion
+│  ├─ auth-matrix.js      Role Access Matrix (BOLA/BFLA) with OPSEC & SSRF guards
+│  ├─ bounty-radar.js     Bounty Target Radar feeds & scope change tracking
+│  ├─ egress-profiles.js  private egress profiles & authenticated-traffic OPSEC guard
+│  ├─ oob-inbox.js        correlated Interactsh / webhook OOB callback inbox
+│  └─ scope.js / burp-rag.js / cve-kb.js / profile.js / scripts-catalog.js
 ├─ lib/
+│  ├─ scope-firewall.js / toolchain.js / endpoint-funnel.js  extracted core pipeline modules
+│  ├─ mcp-bridge.js       14-tool Streamable HTTP MCP bridge for ARTEX (/mcp)
+│  ├─ artex-{client,promote,watchdog}.js  REST/SSE client, Proof Lab promotion & burn/stall watchdog
+│  ├─ intake/             multi-platform (20+) + LLM-assisted bug bounty program intake
+│  ├─ gau-stage.js / jsluice-enricher.js / trufflehog-stage.js / interactsh-poller.js
+│  ├─ surface-diff.js / schema-mine.js / auth-matrix.js / oob-inbox.js / report-presets.js / cvss.js
 │  ├─ hunt.js             payload forge (19 families) + rule packs (12 intents)
 │  ├─ waf.js              F5/Imperva coverage model: 16 evidence-backed gaps
 │  ├─ lifecycle.js        finding fingerprint, dedupe and retest diff
-│  ├─ probe-stage.js      scan active-probe stage (store/broadcaster injected)
-│  └─ endpoints.js        scanner endpoint -> hostname (network templates)
+│  └─ probe-stage.js      scan active-probe stage (store/broadcaster injected)
 ├─ tools/
-│  └─ build-waf-profile.py   exports -> config/waf-profile.json
+│  ├─ build-waf-profile.py   exports -> config/waf-profile.json
+│  ├─ sync-knowledge.js      knowledge base & template sync (`npm run kb:enrich`)
+│  └─ install-optional-tools.ps1  optional gau/jsluice/trufflehog/interactsh installer
 ├─ public/
 │  ├─ index.html          operator console (semantic HTML, no inline script/style)
-│  ├─ app.css             design tokens + layout + motion
-│  ├─ app.js              console logic (vanilla, CSP 'self')
-│  ├─ docs.html           pipeline documentation (what each tool touches)
-│  └─ docs.css            documentation layout
+│  ├─ app.css / app.js    design tokens, layout & console logic (vanilla, CSP 'self')
+│  ├─ artex-{chat,graph,results}.js  ARTEX split-pane live SSE terminal, graph & results UI
+│  ├─ radar.js            Bounty Target Radar UI
+│  └─ docs.html / docs.css / artex.html  pipeline & ARTEX operator documentation
 ├─ config/
 │  ├─ scope.json          out-of-scope list + blocked CIDRs  ← edit before each engagement
-│  └─ tools.json          absolute paths to the five binaries (optional)
+│  ├─ artex/skills/       ARTEX skills (`nexus-bounty`, `evidence-and-workflow-discipline`)
+│  └─ tools.json          absolute paths to the recon binaries (optional)
 ├─ logs/                  per-stage stdout/stderr captures (${scanId}.${stage}.log)
 ├─ security-reports/      threat model, attack surface, secrets, checklist
-└─ tests/
-   ├─ smoke-test.js       end-to-end suite (HTTP + WS + kill switch + redaction)
-   ├─ dnsx-parse-test.js  regression fixtures for the dnsx output parser
-   ├─ diagnosis-test.js   operator-facing error explanations
-   ├─ nuclei-endpoints-test.js  endpoint selection + -stats-json parsing
-   ├─ target-parse-test.js      host / host:port / URL grammar
-   ├─ hunt-test.js        payload forge + rule pack bounds (18 assertions)
-   └─ mocks/              dev-only fake CLIs for every pipeline stage
+└─ tests/                 143 automated suites (smoke, proof lab, MCP, ARTEX, intake, OOB, BOLA)
 ```
 
 ## Quick start
@@ -46,11 +56,13 @@ NexusBountyAgent/
 ```bash
 npm install
 npm start            # http://localhost:3000  ·  docs at /docs.html
-npm run smoke        # 106 assertions against a throwaway DB
+npm run smoke        # smoke, integration, browser, findings panel, real-FP & WAF block suites
 npm run parse        # 6 fixture cases for the dnsx parser
-npm test             # 2,175 assertions across 105 suites: endpoints, parsers, lab sinks, lifecycle, injector, seeding, script library, scripts, family probes, CVE explorer, program intake, writeup export, evidence/coverage ledger, proof gate, proof lab, precision, net harvest, proof provenance, repro export, smoke
+npm test             # 143 chained suites (parsers, proof gate, lab sinks, MCP, ARTEX, intake, auth-matrix, OOB, report presets, smoke)
 npm run prove        # 230/232 payloads against the vulnerability lab
 npm run prove:json   # …and write tests/payload-proof.json
+npm run artex:wire   # one-command NEXUS <-> ARTEX 0.7.0 MCP auto-wiring & agent visibility setup
+npm run kb:enrich    # sync knowledge base / CVE / ATT&CK / D3FEND enrichment data
 npm run advanced -- --list   # the ten second-generation templates
 ```
 
@@ -201,6 +213,17 @@ The pipeline needs ProjectDiscovery's `subfinder`, `dnsx`, `httpx`, `katana` and
 rather than silently mis-invoked. Nuclei needs templates:
 `nuclei -update-templates` (or a shallow clone of `nuclei-templates`).
 
+Optional enrichment binaries (auto-detected on `PATH` or `config/tools.json`,
+installable on Windows with `tools/install-optional-tools.ps1`):
+
+| Optional binary | Role |
+|---|---|
+| `gau` | Passive historical URL mining (`lib/gau-stage.js`, zero target traffic) |
+| `jsluice` | Offline AST JavaScript endpoint & parameter extraction (`lib/jsluice-enricher.js`) |
+| `trufflehog` | Offline + live-verified secret detection across mined bundles (`lib/trufflehog-stage.js`) |
+| `interactsh-client` | Live OOB DNS/HTTP callback poller feeding the Correlated OOB Inbox (`lib/interactsh-poller.js`) |
+| `ffuf` / `arjun` | Policy-gated, rate-limited route & hidden parameter discovery |
+
 Optional environment:
 
 | Variable | Default | Purpose |
@@ -208,8 +231,10 @@ Optional environment:
 | `PORT` | `3000` | HTTP/WS port |
 | `NEXUS_BIND` | `127.0.0.1` | keep on loopback; never expose this to a network |
 | `NEXUS_API_TOKEN` | unset | if set, mutating routes require `X-Nexus-Token` |
-| `ARTEX_BRIDGE_TOKEN` | unset | if set, enables the read-only `POST /mcp` bridge for ARTEX; Bearer token |
-| `ARTEX_URL` | unset | optional ARTEX base URL shown on the bridge page; REST sync is not wired |
+| `ARTEX_BRIDGE_TOKEN` | unset | if set, enables the 14-tool `POST /mcp` bridge for ARTEX; Bearer token |
+| `ARTEX_URL` | unset | ARTEX 0.7.0 base URL (e.g. `http://127.0.0.1:8787`) for live REST/SSE orchestration |
+| `ARTEX_TOKEN` / `ARTEX_USER` / `ARTEX_PASSWORD` | unset | ARTEX JWT or login helper credentials for task handoff, live SSE chat, retest & MCP wiring |
+| `ARTEX_LLM_PROFILE_IDS` / `ARTEX_LLM_ROTATE` | unset | Multi-LLM worker rotation profile IDs and rotation policy applied on ARTEX task handoff |
 | `NEXUS_ALLOWED_HOSTS` | unset | extra comma-separated `host:port` values accepted by the Host guard (reverse proxy, Docker bridge) |
 | `NEXUS_OUT_OF_SCOPE` | from `config/scope.json` | comma-separated override |
 | `NEXUS_MAX_SCANS` | `2` | concurrent pipelines |
@@ -332,6 +357,13 @@ NEXUS_PROXY=http://127.0.0.1:8080 npm start
 # or a WireGuard/OpenVPN tunnel is already up: no option needed, but set
 # NEXUS_PROXY only when you actually route through a local proxy.
 ```
+
+**Private Egress Profiles & OPSEC Guard:** `lib/egress-profiles.js` and
+`routes/egress-profiles.js` manage named private/residential egress profiles and
+verified proxy pool rotation (`lib/proxy-pool.js`) shared between Nexus and
+ARTEX. An **authenticated-traffic OPSEC guard** refuses to route credentialed
+sessions (cookies, Bearer tokens, or role identities) over untrusted public
+proxies so session tokens cannot leak to third-party relays.
 
 Every stage reports `[nexus] <stage> working · Ns elapsed · N result(s) so far`
 while it runs. Nuclei is the exception that matters: it runs with `-stats-json`,
@@ -650,18 +682,48 @@ body bobs one pixel on the passing frame, and the arms swing opposite the legs.
 `tests/office-assets-test.js` asserts the grid, that no frame has ink on a cell
 border, and that the walk columns actually differ.
 
-### ARTEX bridge — read-only MCP
+### ARTEX 0.7.0 integration — 14-tool MCP bridge & live orchestration console
 
-ARTEX is a separate LLM-driven planner. Nexus exposes five read-only tools over
-`POST /mcp` — `nexus_scan_list`, `nexus_findings`, `nexus_scan_coverage`,
-`nexus_scan_candidates` and `nexus_reconstruct` — so an ARTEX worker can list
-scans, inspect findings, read the coverage ledger, the reportable/withheld split
-and one finding's attempt/review evidence before it
-spends a turn on its own scanner. Set `ARTEX_BRIDGE_TOKEN` to enable it; the
-**ARTEX** sidebar page shows setup, state, tool schemas, live previews and recent
-calls. Full setup, every case and troubleshooting: **[docs/ARTEX.md](docs/ARTEX.md)**
-or `/artex.html`. The bridge never starts a scan, writes a review or imports
-ARTEX findings.
+ARTEX is a separate LLM-driven autonomous pentesting engine. Nexus integrates
+with **ARTEX 0.7.0** over both a **14-tool Streamable HTTP MCP bridge**
+(`POST /mcp`, Bearer `ARTEX_BRIDGE_TOKEN`) and a **live REST/SSE control plane**
+(`routes/artex-{chat,stream,proxy,promote}.js`, `public/artex-{chat,graph,results}.js`):
+
+- **14 MCP tools** (13 read-only + 1 human-reviewed proposal tool):
+  `nexus_scan_list`, `nexus_findings`, `nexus_scan_coverage`,
+  `nexus_scan_candidates`, `nexus_reconstruct`, `nexus_scan_surface`,
+  `nexus_target_profile`, `nexus_finding_repro`, `nexus_payload_pack`,
+  `nexus_kev_lookup`, `nexus_script_catalog`, `nexus_script_propose`,
+  `nexus_oob_status`, and `nexus_playbooks`.
+- **One-command auto-wiring:** `npm run artex:wire` (`scripts/wire-artex.js`)
+  registers the Nexus MCP server in ARTEX, refreshes its 14-tool cache, grants
+  visibility to `worker`, `planner`, `mainagent`, and `goals`, and installs the
+  `nexus-bounty` and `evidence-and-workflow-discipline` skills.
+- **Live Split-Pane Terminal & Exploration Graph:** Streams live ARTEX SSE
+  events, horizontal exploration graph, token telemetry, **Drop Hint** live
+  steering, **Cairn conclude-flush**, **Operator Requests (`ask_operator`)**
+  banner with session-aware worker chat routing, v0.7.0 approval translation
+  with yellow alert banner & live timeout countdown, and linked continuation
+  for timed-out/terminal tasks.
+- **Guardrails, Watchdogs & Cost/Quality Controls:**
+  - **Sprint timeout presets**, **Subsystem Pin**, strict `target_gate`, and
+    opt-in **Roles credential handoff** to ARTEX workers.
+  - **Multi-LLM worker rotation** (`PUT /api/artex/tasks/:id/llm`) and a
+    **3-pass self-confirmation & skeptical falsification gate** for low-cost
+    DeepSeek routing.
+  - **Burn-rate, stall & anti-snowball watchdog** (`lib/artex-watchdog.js`)
+    with task pause/resume, **T-3m auto-flush**, and **401 auth watchdog**.
+- **Bidirectional Workflows & Proof Promotion:**
+  - **HAR / OpenAPI / GraphQL importer** to seed ARTEX tasks with captured
+    browser/API traffic.
+  - **One-click ARTEX → Nexus Proof Lab promotion** (`lib/artex-promote.js`)
+    so confirmed ARTEX findings enter Nexus's evidence ledger and report flow.
+  - **Retest & submission drafts** (resolving standalone `findingId` cleanly
+    for retests, traffic playback, and platform exports) plus a shared
+    **Target Recon Scratchpad** readable by ARTEX via MCP.
+
+Full setup, every case and troubleshooting: **[docs/ARTEX.md](docs/ARTEX.md)**
+or `/artex.html`.
 
 ### Burp bridge — Proxy, Repeater, Intruder
 
@@ -1275,17 +1337,61 @@ business-impact sentences, negative controls, authorisation line — rather than
 invented. The written guide, with what a triager reads first and what gets a
 report closed, is [`docs/report-template-critical.md`](docs/report-template-critical.md).
 
+### High-ROI AppSec & Bug Bounty Workbench Modules
+
+Recent releases add a set of complementary operator modules wired into both the
+console and the ARTEX MCP surface:
+
+- **Bounty Target Radar** (`lib/bounty-radar.js`, `routes/bounty-radar.js`,
+  `public/radar.js`) — tracks public bug bounty programs and newly added scope
+  targets across major platforms.
+- **New-Deploy JS & Route Diff Watcher** (`lib/surface-diff.js`) — diffs mined
+  JS bundles and routes between scans on the same target to highlight newly
+  deployed code and feed a `new-deploy` focus directly to ARTEX.
+- **OpenAPI / Swagger / GraphQL Schema Extractor** (`lib/schema-mine.js`) —
+  discovers and parses API schemas into structured endpoints/parameters exposed
+  through `nexus_scan_surface`.
+- **Role Access Matrix (BOLA / BFLA)** (`lib/auth-matrix.js`,
+  `routes/auth-matrix.js`) — cross-account authorization matrix testing across
+  multiple configured roles with built-in OPSEC and SSRF guards.
+- **Correlated OOB Callback Inbox** (`lib/oob-inbox.js`,
+  `lib/interactsh-poller.js`, `routes/oob-inbox.js`) — issues per-finding OOB
+  correlation tokens, polls Interactsh/webhooks, and surfaces matched DNS/HTTP
+  callbacks in the console and via `nexus_oob_status`.
+- **Deterministic $0-Token Attack Playbooks** (`lib/report-playbook.js`,
+  `nexus_playbooks`) — generates structured verification playbooks and surface
+  focus chains from completed scans without spending LLM tokens, respecting
+  active program exclusions.
+- **Platform Export Presets & CVSS 3.1 / CWE Tagger** (`lib/report-presets.js`,
+  `lib/cvss.js`) — one-click formatted report exports tailored to **YesWeHack**,
+  **HackerOne**, **Bugcrowd**, and **Intigriti** with automated CVSS 3.1 vector
+  calculation and CWE tagging.
+- **Companion Purple Team SIEM Lab** ([G34ts/Purple-Team-SIEM-Lab](https://github.com/G34ts/Purple-Team-SIEM-Lab)) —
+  self-contained loopback-isolated dual-target verification range (**OWASP Juice
+  Shop** + **AegisCloud CyberRange**) with Wazuh Manager, Filebeat,
+  Elasticsearch/Kibana Elastic Security, toggleable ModSecurity OWASP CRS WAF,
+  Mini-SOAR virtual patching, container runtime monitoring, and quantitative
+  Recall/FP/MTTD scoring.
+
 ### Program policy intake
 
-A pasted bug-bounty policy is a rules-of-engagement document, so it is parsed
-into limits before a scan starts. `POST /api/program/intake` is a pure local
-read (no fetch, no request) that extracts the scope hosts, upload extension
-list and content marker, 2FA surface, prohibitions, excluded classes, required
-report sections and video requirement, then returns a scan-option patch, a
-library-template allowlist and a step-by-step safe plan. Conflicts resolve
-conservatively: the ALSCO scope says "try brute force the code" while Program
-Rules say "do not brute force credentials", so the matcher caps the test at
-five attempts, 2 s apart, and records the conflict instead of automating it.
+Program intake supports both **local pasted policies** (`POST /api/program/intake`,
+`lib/program-policy.js`) and **multi-platform URL + LLM-assisted intake**
+(`lib/intake/*`, `lib/program-intake-llm.js`) covering **20+ bug bounty
+platforms** — **HackerOne**, **Bugcrowd**, **Intigriti**, **YesWeHack**,
+**Immunefi**, **Federacy**, **HackenProof**, **Yogosha**, **OpenBugBounty**,
+**Cantina**, **Huntr**, **BugRap**, **BugBase**, **Code4rena**, **Sherlock**,
+**Patchstack**, **Synack**, **Cobalt**, **Inspectiv**, **StandOff365**, RFC
+9116 `security.txt`, and custom HTTPS policy URLs — with clean paste fallback
+for private/invite-only programs.
+
+The parser extracts in-scope assets, upload extension lists and content markers,
+2FA surfaces, prohibitions, excluded classes, required report sections and video
+requirements, then returns a scan-option patch, a library-template allowlist and
+a step-by-step safe plan. Conflicts resolve conservatively: the ALSCO scope says
+"try brute force the code" while Program Rules say "do not brute force
+credentials", so the matcher caps the test at five attempts, 2 s apart, and
+records the conflict instead of automating it.
 
 **Program conditions** on the Scope intake card opens the modal: paste the
 policy, press **Match configuration**, review the limits, then **Apply to
